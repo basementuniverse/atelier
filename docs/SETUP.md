@@ -40,6 +40,7 @@ Check that `.env` is **not** in the commit (`git ls-files | grep env` should lis
 ```bash
 cd ~/Projects/atelier
 npm install      # installs dependencies and builds dist/ (the "prepare" script)
+npm run prepare  # only if ignore-scripts=true or for some other reason the "prepare" script wasn't run automatically
 npm test         # 18 tests, no network needed
 npm link         # puts the `atelier` command on your PATH
 atelier          # prints help
