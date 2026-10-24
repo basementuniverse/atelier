@@ -1,0 +1,22 @@
+import path from 'node:path';
+import { KEYS } from '../src/core/env.js';
+
+/**
+ * Runs before every test file (see vitest.config.ts). `npm test` must never
+ * reach a real provider: point the env loader at a file that doesn't exist
+ * (so the developer's real .env is never read) and drop any keys already in
+ * the shell environment. Providers then only exist when a test injects one.
+ */
+process.env.ATELIER_ENV_FILE = path.join(import.meta.dirname, '__no_such_dir__', '.env');
+for (const name of Object.values(KEYS)) delete process.env[name];
+
+/** Belt and braces: any un-faked request to a non-local host fails loudly. */
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const realFetch = globalThis.fetch;
+globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.protocol.startsWith('http') && !LOCAL_HOSTS.has(url.hostname)) {
+    return Promise.reject(new Error(`Test tried to reach a real host: ${url.origin}. Inject a fake fetch instead.`));
+  }
+  return realFetch(input, init);
+}) as typeof fetch;
