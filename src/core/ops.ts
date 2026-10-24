@@ -2,19 +2,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Project, type FrameStage } from './project.js';
 import type { AnimationSpec, AssetRecord } from './schema.js';
-import type { ProviderName } from './env.js';
+import { log, type ProviderName } from './env.js';
 import { ROUTES, type Providers } from '../providers/registry.js';
-import { generatedDirections, toProviderDirection } from './directions.js';
+import { fromProviderDirection, generatedDirections, toProviderDirection } from './directions.js';
 import {
   DEFAULT_STAND_ANIMATION,
   applyMirror,
   buildPrompt,
+  mergeResults,
   runOp,
   workingSize,
   type OpResult,
 } from './pipeline.js';
 import { generateCharacterFromImage } from './generate.js';
-import { extractCharacterId } from '../providers/pixellab.js';
+import { PixelLabError, extractCharacterId } from '../providers/pixellab.js';
+import { sleep } from '../providers/provider.js';
 import { normaliseFrames, type NormaliseReport } from '../image/normalise.js';
 import { decode, encode } from '../image/raw.js';
 import { contactSheet, sliceGrid, type ContactRow } from '../image/sheet.js';
@@ -183,43 +185,120 @@ async function animatePixelLab(project: Project, providers: Providers, asset: As
 
   const groupOf = (response: unknown) => {
     const g = (response as Record<string, unknown>)?.animation_group_id;
-    return typeof g === 'string' ? g : existingGroup;
+    return typeof g === 'string' ? g : undefined;
   };
-  return runOp(project, providers, {
-    asset,
-    provider: client,
-    op: 'animate_from_prompt',
-    kind: 'animation',
-    timeoutSec: opts.timeoutSec ?? 180,
-    note: `${opts.animation}: ${opts.action ?? opts.template}`,
-    submit: async () => {
-      const sub = await client.animateCharacter({
+  const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  const labelOf = (dirs: string[]) => dirs.map(d => fromProviderDirection(d, asset.directions) ?? d).join(', ');
+  const timeoutSec = opts.timeoutSec ?? 180;
+  const deadline = Date.now() + timeoutSec * 1000;
+
+  // 429 means another job is still running (the free tier runs one at a time):
+  // back off and retry until the deadline
+  const isBusy = (e: unknown) => e instanceof PixelLabError && e.status === 429;
+  const send = async (dirs: string[], animationGroupId?: string) => {
+    for (let delay = client.pollInterval; ; delay = Math.min(delay * 2, 30_000)) {
+      try {
+        return await client.animateCharacter({
+          characterId,
+          mode: opts.template ? 'template' : 'v3',
+          actionDescription: opts.action ? (prefix ? `${opts.action}. Style: ${prefix}` : opts.action) : undefined,
+          templateAnimationId: opts.template,
+          frameCount: frames,
+          directions: dirs,
+          animationName: `${asset.id}-${opts.animation}`,
+          animationGroupId,
+          keepFirstFrame: opts.keepFirstFrame,
+          seed: opts.seed,
+        });
+      } catch (e) {
+        if (!isBusy(e) || Date.now() + delay > deadline) throw e;
+        log(`PixelLab is busy; retrying ${labelOf(dirs)} in ${Math.round(delay / 1000)}s`);
+        await sleep(delay);
+      }
+    }
+  };
+
+  let group: string | undefined;
+  // Each request is its own op, recorded before it is waited on, so nothing paid for is lost
+  const animateOnce = (dirs: string[], animationGroupId?: string) =>
+    runOp(project, providers, {
+      asset,
+      provider: client,
+      op: 'animate_from_prompt',
+      kind: 'animation',
+      timeoutSec: Math.max(0, (deadline - Date.now()) / 1000),
+      note: `${opts.animation} (${labelOf(dirs)}): ${opts.action ?? opts.template}`,
+      submit: async () => {
+        const sub = await send(dirs, animationGroupId);
+        // If the API returned jobs without directions, assume request order
+        sub.jobs = sub.jobs.map((j, i) => ({ ...j, direction: j.direction ?? dirs[i] }));
+        return sub;
+      },
+      onSubmitted: sub => {
+        group ??= groupOf(sub.response);
+        const g = group ?? existingGroup;
+        if (g) project.updateAsset(asset.id, { provider: { pixellab: { animationGroups: { [opts.animation]: g } } } });
+      },
+      extra: sub => ({
+        animation: opts.animation,
         characterId,
-        mode: opts.template ? 'template' : 'v3',
-        actionDescription: opts.action ? (prefix ? `${opts.action}. Style: ${prefix}` : opts.action) : undefined,
-        templateAnimationId: opts.template,
-        frameCount: frames,
-        directions: providerDirs,
-        animationName: `${asset.id}-${opts.animation}`,
+        animationGroupId: groupOf(sub.response) ?? existingGroup,
+        frameCount: opts.template ? undefined : frames,
         keepFirstFrame: opts.keepFirstFrame,
-        seed: opts.seed,
-      });
-      // If the API returned jobs without directions, assume request order
-      sub.jobs = sub.jobs.map((j, i) => ({ ...j, direction: j.direction ?? providerDirs[i] }));
-      return sub;
-    },
-    onSubmitted: sub => {
-      const g = groupOf(sub.response);
-      if (g) project.updateAsset(asset.id, { provider: { pixellab: { animationGroups: { [opts.animation]: g } } } });
-    },
-    extra: sub => ({
-      animation: opts.animation,
-      characterId,
-      animationGroupId: groupOf(sub.response),
-      frameCount: opts.template ? undefined : frames,
-      keepFirstFrame: opts.keepFirstFrame,
-    }),
-  });
+      }),
+    });
+
+  // PixelLab only starts as many directions of a request as the account may run
+  // at once (one on the free tier) and refuses new jobs while one runs, so v3
+  // directions go one at a time: each is sent once the previous one has finished,
+  // joining the first request's animation group.
+  const batches = opts.template ? [providerDirs] : providerDirs.map(d => [d]);
+  const warnings: string[] = [];
+  const results: OpResult[] = [];
+  let unsent: string[][] = [];
+  let firstError: unknown;
+  for (const [i, dirs] of batches.entries()) {
+    // the previous direction is still running at the deadline: sending more would only be refused
+    if (results.at(-1)?.pending.length) {
+      unsent = batches.slice(i);
+      break;
+    }
+    let result: OpResult | undefined;
+    try {
+      result = await animateOnce(dirs, group);
+    } catch (e) {
+      firstError ??= e;
+      if (isBusy(e)) {
+        warnings.push(`${labelOf(dirs)}: PixelLab was still busy at the timeout (${message(e)})`);
+        unsent = batches.slice(i);
+        break;
+      }
+      if (group) {
+        // joining the group was refused: animate this direction on its own instead
+        warnings.push(`${labelOf(dirs)}: adding to animation group ${group} failed (${message(e)}); sent on its own.`);
+        try {
+          result = await animateOnce(dirs);
+        } catch (e2) {
+          warnings.push(`${labelOf(dirs)}: animate request failed: ${message(e2)}`);
+        }
+      } else {
+        warnings.push(`${labelOf(dirs)}: animate request failed: ${message(e)}`);
+      }
+    }
+    if (result) results.push(result);
+  }
+  // nothing was submitted (or paid for): fail outright
+  if (!results.length && firstError) throw firstError;
+  if (unsent.length) {
+    const names = unsent.flat().map(d => fromProviderDirection(d, asset.directions) ?? d);
+    warnings.push(
+      `Not sent within the ${timeoutSec}s timeout: ${names.join(', ')}. Once the pending job is collected (job_wait), ` +
+        `call animate_from_prompt again with directions: [${names.map(n => `"${n}"`).join(', ')}].`
+    );
+  }
+  for (const w of warnings) log(w);
+  const merged = mergeResults(asset.id, results);
+  return { ...merged, warnings: [...warnings, ...merged.warnings] };
 }
 
 async function animateWithImageProvider(project: Project, providers: Providers, asset: AssetRecord, opts: AnimateOptions): Promise<OpResult> {

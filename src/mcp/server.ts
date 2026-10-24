@@ -497,7 +497,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Animate',
       description:
-        'Animate an asset. PixelLab (pixel default when the asset has a PixelLab character): an action ("walking, arms swinging") for custom v3 animation (frames: even, 4-16) or a template id (e.g. "walking-8-frames"). Ludo (painted default, or any asset with still poses): animates each direction\'s raw/<fromAnimation>/<dir> pose into a sprite sheet (frames is a maximum: 4, 9, 16, 25, 36…). Only non-mirrored directions are generated. Describe concrete pose beats for PixelLab; for Ludo, name the motion without restating the character.',
+        'Animate an asset. PixelLab (pixel default when the asset has a PixelLab character): an action ("walking, arms swinging") for custom v3 animation (frames: even, 4-16) or a template id (e.g. "walking-8-frames"). Ludo (painted default, or any asset with still poses): animates each direction\'s raw/<fromAnimation>/<dir> pose into a sprite sheet (frames is a maximum: 4, 9, 16, 25, 36…). Only non-mirrored directions are generated. PixelLab v3 animates them one after another (the free tier runs one job at a time), so timeoutSec covers the whole sequence: allow about 120 per direction. Describe concrete pose beats for PixelLab; for Ludo, name the motion without restating the character.',
       inputSchema: {
         assetId: z.string(),
         animation: z.string().describe('Our name for it, e.g. "walk", "idle", "attack"'),

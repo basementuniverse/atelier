@@ -47,6 +47,21 @@ describe('response parsing', () => {
     expect(extractCharacterId({ character_id: 'c9' })).toBe('c9');
   });
 
+  it('takes animation frames from one copy of a v3 job result', async () => {
+    const { animationImages } = await import('../src/providers/pixellab.js');
+    const png = (await figurePng({ size: 16 })).toString('base64');
+    // the live shape: inline images (reference frame + 2) and storage URLs (2)
+    const payload = {
+      direction: 'south',
+      frame_count: 2,
+      images: [0, 1, 2].map(() => ({ type: 'base64', base64: png })),
+      storage_urls: { frames: ['https://storage.test/a.png', 'https://storage.test/b.png'] },
+    };
+    expect(animationImages(payload).map(i => i.path)).toEqual(['images[0]', 'images[1]', 'images[2]']);
+    // storage URLs are used when there are no inline images
+    expect(animationImages({ storage_urls: payload.storage_urls }).map(i => i.url)).toEqual(payload.storage_urls.frames);
+  });
+
   it('matches the longest direction token', () => {
     expect(matchDirection('rotations/north-east.png')).toBe('north-east');
     expect(matchDirection('animations/walk/north/frame_001.png')).toBe('north');
@@ -73,11 +88,33 @@ describe('response parsing', () => {
   });
 });
 
-/** A tiny fake of the PixelLab API: jobs finish on their second poll. */
-function fakePixelLab(opts: { size: number }) {
+/**
+ * A tiny fake of the PixelLab API on the free tier: jobs finish on their
+ * `donePolls`th poll (default 2) and only one may run at a time. Like the live
+ * API, a request made while a job is running gets a 429, a v3 animate request
+ * only starts its first direction, and an animation job carries the frames
+ * twice (inline with the reference frame first, and as storage URLs).
+ * `busyFor` refuses the first n animate requests with a 429 (a job running
+ * elsewhere), `skip` lists directions that get no job at all, `reject`
+ * directions whose request fails, and `rejectGroups` refuses any request that
+ * joins an existing animation group.
+ */
+function fakePixelLab(opts: {
+  size: number;
+  donePolls?: number;
+  busyFor?: number;
+  skip?: string[];
+  reject?: string[];
+  rejectGroups?: boolean;
+}) {
   const jobs = new Map<string, { polls: number; result: unknown }>();
   const calls: { method: string; url: string; body?: any }[] = [];
+  const donePolls = opts.donePolls ?? 2;
   let n = 0;
+  let groups = 0;
+  let busy = opts.busyFor ?? 0;
+  const running = () => [...jobs.values()].some(j => j.polls < donePolls);
+  const busyReply = () => ({ detail: 'Maximum 1 concurrent background jobs allowed (Tier 0). You have 1 active jobs.' });
 
   const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
     const url = String(input);
@@ -98,22 +135,39 @@ function fakePixelLab(opts: { size: number }) {
       return json(200, { character_id: 'char-1', background_job_id: id, status: 'processing' });
     }
     if (url.endsWith('/animate-character')) {
+      if (running()) return json(429, busyReply());
+      if (busy > 0) {
+        busy--;
+        return json(429, busyReply());
+      }
+      if (opts.rejectGroups && body.animation_group_id) return json(422, { detail: 'animation_group_id not allowed' });
+      if (body.directions.some((d: string) => opts.reject?.includes(d))) return json(422, { detail: 'bad direction' });
+      const group = body.animation_group_id ?? `group${++groups}`;
+      const dirs: string[] = (body.mode === 'v3' ? body.directions.slice(0, 1) : body.directions).filter(
+        (d: string) => !opts.skip?.includes(d)
+      );
       const ids: string[] = [];
-      for (const d of body.directions) {
+      for (const d of dirs) {
         const id = `job${++n}`;
-        // v3 includes the reference frame first unless keep_first_frame is false
-        const frames = await walkFrames(body.frame_count + (body.keep_first_frame === false ? 0 : 1), opts.size, { ox: -2 });
-        jobs.set(id, { polls: 0, result: { images: frames.map(b64) } });
+        if (body.mode === 'v3') {
+          // the reference frame comes first in `images` whatever keep_first_frame says
+          const frames = await walkFrames(body.frame_count + 1, opts.size, { ox: -2 });
+          const storage = frames.slice(1).map((_, i) => `https://storage.test/${id}/${i}.png`);
+          jobs.set(id, { polls: 0, result: { direction: d, frame_count: body.frame_count, images: frames.map(b64), storage_urls: { frames: storage } } });
+        } else {
+          const frames = await walkFrames(8, opts.size, { ox: -2 });
+          jobs.set(id, { polls: 0, result: { images: frames.map(b64) } });
+        }
         ids.push(id);
       }
-      return json(200, { background_job_ids: ids, directions: body.directions, status: 'processing' });
+      return json(200, { background_job_ids: ids, directions: dirs, animation_group_id: group, status: 'processing' });
     }
     const m = url.match(/\/background-jobs\/(.+)$/);
     if (m) {
       const job = jobs.get(m[1]);
       if (!job) return json(404, { detail: 'not found' });
       job.polls++;
-      return json(200, job.polls < 2 ? { id: m[1], status: 'processing' } : { id: m[1], status: 'completed', last_response: job.result });
+      return json(200, job.polls < donePolls ? { id: m[1], status: 'processing' } : { id: m[1], status: 'completed', last_response: job.result });
     }
     if (url.endsWith('/balance')) return json(200, { usd: 1.23 });
     return json(404, { detail: `no route ${method} ${url}` });
@@ -145,12 +199,17 @@ describe('PixelLab pipeline (mocked API)', () => {
 
     const anim = await animateFromPrompt(project, providers, { assetId: 'hero', animation: 'walk', action: 'walking', frames: 8, timeoutSec: 5 });
     expect(anim.warnings).toEqual([]);
-    const animCall = calls.find(c => c.url.endsWith('/animate-character'))!;
-    // east-facing directions are mirrored, not generated
-    expect(animCall.body.directions.sort()).toEqual(['north', 'north-west', 'south', 'south-west', 'west']);
+    // one v3 request per direction; east-facing directions are mirrored, not generated
+    const animCalls = calls.filter(c => c.url.endsWith('/animate-character'));
+    expect(animCalls.map(c => c.body.directions)).toEqual([['south'], ['south-west'], ['west'], ['north-west'], ['north']]);
+    // the first request starts the animation group, the rest join it
+    expect(animCalls.map(c => c.body.animation_group_id)).toEqual([undefined, 'group1', 'group1', 'group1', 'group1']);
+    expect(project.asset('hero').provider.pixellab?.animationGroups?.walk).toBe('group1');
     const walk = project.framesOnDisk('hero', 'raw').walk;
     expect(Object.keys(walk).sort()).toEqual(['e', 'n', 'ne', 'nw', 's', 'se', 'sw', 'w']);
-    expect(walk.s).toHaveLength(8); // keep_first_frame: false
+    // inline frames only (not the storage URL copies), reference frame dropped
+    for (const d of Object.keys(walk)) expect(walk[d]).toHaveLength(8);
+    expect(calls.some(c => c.url.startsWith('https://storage.test/'))).toBe(false);
     expect(project.asset('hero').animations.walk).toMatchObject({ frames: 8, fps: 10, mode: 'repeat' });
 
     const results = await normaliseAsset(project, { assetId: 'hero' });
@@ -158,7 +217,12 @@ describe('PixelLab pipeline (mocked API)', () => {
     expect(project.listFrameFiles('hero', 'frames', 'walk', 'e')).toHaveLength(8);
 
     // provenance + sources kept
-    expect(project.provenance('hero').map(e => e.op)).toEqual(['generate_character', 'animate_from_prompt', 'normalise_frames']);
+    // one animate op per generated direction
+    expect(project.provenance('hero').map(e => e.op)).toEqual([
+      'generate_character',
+      ...Array(5).fill('animate_from_prompt'),
+      'normalise_frames',
+    ]);
     expect(fs.existsSync(path.join(project.assetDir('hero'), 'sources'))).toBe(true);
   });
 
@@ -176,6 +240,99 @@ describe('PixelLab pipeline (mocked API)', () => {
     expect(later.pending).toHaveLength(0);
     expect(project.pending('slime')).toHaveLength(0);
     expect(Object.keys(project.framesOnDisk('slime', 'raw').stand).sort()).toEqual(['e', 'n', 's', 'w']);
+  });
+
+  it('warns about directions that come back with no animation', async () => {
+    const project = new Project(tempDir());
+    project.init({});
+    project.createAsset({ id: 'hero', description: 'knight', canvas: { width: 48, height: 48 }, directions: '8' });
+    const { providers } = fakePixelLab({ size: 48, skip: ['north'] });
+    await generateCharacter(project, providers, { assetId: 'hero', timeoutSec: 5 });
+    const anim = await animateFromPrompt(project, providers, { assetId: 'hero', animation: 'walk', action: 'walking', frames: 8, timeoutSec: 5 });
+    expect(anim.warnings).toEqual(['No animation returned for: n']);
+    expect(Object.keys(project.framesOnDisk('hero', 'raw').walk).sort()).toEqual(['e', 'ne', 'nw', 's', 'se', 'sw', 'w']);
+  });
+
+  it('sends a direction on its own when joining the group is refused, and keeps going past failures', async () => {
+    const project = new Project(tempDir());
+    project.init({});
+    project.createAsset({ id: 'hero', description: 'knight', canvas: { width: 48, height: 48 }, directions: '8' });
+    const { providers, calls } = fakePixelLab({ size: 48, rejectGroups: true, reject: ['west'] });
+    await generateCharacter(project, providers, { assetId: 'hero', timeoutSec: 5 });
+    const anim = await animateFromPrompt(project, providers, { assetId: 'hero', animation: 'walk', action: 'walking', frames: 8, timeoutSec: 5 });
+    // sw, nw, n: group refused; w: group refused, then its own request failed too
+    expect(anim.warnings).toHaveLength(5);
+    expect(anim.warnings[0]).toMatch(/^sw: adding to animation group group1 failed \(.*animation_group_id not allowed.*\); sent on its own\.$/);
+    expect(anim.warnings[2]).toMatch(/^w: animate request failed: .*bad direction/);
+    // 1 + (sw, w, nw, n) × (with group, then without)
+    expect(calls.filter(c => c.url.endsWith('/animate-character'))).toHaveLength(9);
+    const walk = project.framesOnDisk('hero', 'raw').walk;
+    expect(Object.keys(walk).sort()).toEqual(['n', 'ne', 'nw', 's', 'se', 'sw']);
+    for (const d of Object.keys(walk)) expect(walk[d]).toHaveLength(8);
+  });
+
+  it('backs off and retries while PixelLab is busy with another job', async () => {
+    const project = new Project(tempDir());
+    project.init({});
+    project.createAsset({ id: 'hero', description: 'knight', canvas: { width: 48, height: 48 }, directions: '8' });
+    const { providers, calls } = fakePixelLab({ size: 48, busyFor: 2 });
+    await generateCharacter(project, providers, { assetId: 'hero', timeoutSec: 5 });
+    const anim = await animateFromPrompt(project, providers, { assetId: 'hero', animation: 'walk', action: 'walking', frames: 8, timeoutSec: 5 });
+    expect(anim.warnings).toEqual([]);
+    expect(calls.filter(c => c.url.endsWith('/animate-character'))).toHaveLength(7); // 2 refused + 5
+    const walk = project.framesOnDisk('hero', 'raw').walk;
+    expect(Object.keys(walk).sort()).toEqual(['e', 'n', 'ne', 'nw', 's', 'se', 'sw', 'w']);
+  });
+
+  it('stops sending at the timeout and leaves the running direction pending', async () => {
+    const project = new Project(tempDir());
+    project.init({});
+    project.createAsset({ id: 'hero', description: 'knight', canvas: { width: 48, height: 48 }, directions: '8' });
+    const { providers, calls } = fakePixelLab({ size: 48, donePolls: 4 });
+    await generateCharacter(project, providers, { assetId: 'hero', timeoutSec: 5 });
+    const anim = await animateFromPrompt(project, providers, { assetId: 'hero', animation: 'walk', action: 'walking', frames: 8, timeoutSec: 0 });
+    expect(calls.filter(c => c.url.endsWith('/animate-character'))).toHaveLength(1);
+    expect(anim.pending).toHaveLength(1);
+    expect(anim.warnings).toEqual([
+      'Not sent within the 0s timeout: sw, w, nw, n. Once the pending job is collected (job_wait), call animate_from_prompt again with directions: ["sw", "w", "nw", "n"].',
+    ]);
+    // the running direction is kept and can be collected later
+    const later = await collectPending(project, providers, 'hero', 5);
+    expect(later.pending).toHaveLength(0);
+    expect(Object.keys(project.framesOnDisk('hero', 'raw').walk)).toEqual(['s']);
+  });
+
+  it('fails outright when PixelLab stays busy past the timeout', async () => {
+    const project = new Project(tempDir());
+    project.init({});
+    project.createAsset({ id: 'hero', description: 'knight', canvas: { width: 48, height: 48 }, directions: '4' });
+    const { providers } = fakePixelLab({ size: 48, busyFor: 1000 });
+    await generateCharacter(project, providers, { assetId: 'hero', timeoutSec: 5 });
+    await expect(animateFromPrompt(project, providers, { assetId: 'hero', animation: 'walk', action: 'walking', frames: 8, timeoutSec: 0 })).rejects.toThrow(/HTTP 429/);
+    expect(project.pending('hero')).toHaveLength(0);
+  });
+
+  it('fails the op when no direction could be submitted', async () => {
+    const project = new Project(tempDir());
+    project.init({});
+    project.createAsset({ id: 'hero', description: 'knight', canvas: { width: 48, height: 48 }, directions: '4' });
+    const { providers } = fakePixelLab({ size: 48, reject: ['south', 'west', 'north'] });
+    await generateCharacter(project, providers, { assetId: 'hero', timeoutSec: 5 });
+    await expect(animateFromPrompt(project, providers, { assetId: 'hero', animation: 'walk', action: 'walking', frames: 8, timeoutSec: 5 })).rejects.toThrow(/bad direction/);
+    expect(project.pending('hero')).toHaveLength(0);
+  });
+
+  it('sends template animations as one request', async () => {
+    const project = new Project(tempDir());
+    project.init({});
+    project.createAsset({ id: 'hero', description: 'knight', canvas: { width: 48, height: 48 }, directions: '4' });
+    const { providers, calls } = fakePixelLab({ size: 48 });
+    await generateCharacter(project, providers, { assetId: 'hero', timeoutSec: 5 });
+    const anim = await animateFromPrompt(project, providers, { assetId: 'hero', animation: 'walk', template: 'walking-8-frames', timeoutSec: 5 });
+    expect(anim.warnings).toEqual([]);
+    const animCalls = calls.filter(c => c.url.endsWith('/animate-character'));
+    expect(animCalls).toHaveLength(1);
+    expect(animCalls[0].body.directions).toEqual(['south', 'west', 'north']);
   });
 
   it('explains HTTP errors', async () => {

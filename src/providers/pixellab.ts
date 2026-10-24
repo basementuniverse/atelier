@@ -465,6 +465,19 @@ export function imagesByDirection(payload: unknown) {
   return out;
 }
 
+/**
+ * Frame images of a finished /animate-character job. A v3 job's last_response
+ * carries the frames twice: inline as `images` (reference frame first, even
+ * with keep_first_frame: false) and as `storage_urls.frames` (generated frames
+ * only). Use the inline copy when there is one, so frames aren't counted twice
+ * and nothing needs downloading.
+ */
+export function animationImages(payload: unknown): FoundImage[] {
+  const found = collectImages(payload);
+  const inline = found.filter(img => !img.path.startsWith('storage_urls'));
+  return inline.length ? inline : found;
+}
+
 /** Longest-match direction token in a string ("north-east" before "north"). */
 export function matchDirection(s: string | undefined): string | undefined {
   if (!s) return undefined;

@@ -10,12 +10,13 @@ import type { Providers } from '../providers/registry.js';
 import type { JobState, Provider, ResultImage, Submitted } from '../providers/provider.js';
 import {
   PixelLabClient,
+  animationImages,
   detailAnimationFrames,
   detailRotations,
   imagesByDirection,
   parseCharacterZip,
 } from '../providers/pixellab.js';
-import { collectImages, redactImages } from '../providers/images.js';
+import { redactImages } from '../providers/images.js';
 import { decode, encode, flipAroundColumn, flipHorizontal } from '../image/raw.js';
 import { fitToCanvas } from '../image/fit.js';
 import { sliceGrid } from '../image/sheet.js';
@@ -494,7 +495,7 @@ async function importPixelLabAnimation(
     const providerDir = op.jobs.find(j => j.jobId === job.id)?.direction ?? singleDir;
     // A payload may hold one direction (one job per direction) or several keyed by direction.
     let found = 0;
-    for (const img of collectImages(payload)) {
+    for (const img of animationImages(payload)) {
       const d = directionKeyInPath(img.path) ?? providerDir;
       if (!d) continue;
       if (!keyed.has(d)) keyed.set(d, []);
@@ -502,7 +503,8 @@ async function importPixelLabAnimation(
       found++;
     }
     if (!found && providerDir) empty.push(providerDir);
-    else if (!found) warnings.push(`Job ${job.id} finished but returned no images.`);
+    // (a response with no jobs at all is reported below as a missing direction)
+    else if (!found && op.jobs.some(j => j.jobId === job.id)) warnings.push(`Job ${job.id} finished but returned no images.`);
   }
 
   // Documented fallback: frame URLs under GET /characters/{id} → animations[]
@@ -525,10 +527,22 @@ async function importPixelLabAnimation(
     const ours = fromProviderDirection(pDir, asset.directions);
     if (!ours) continue;
     let list = frames;
-    // v3 can include the reference frame before the generated ones (we ask it not to)
+    // v3 includes the reference frame before the generated ones, even with keep_first_frame: false
     if (!op.keepFirstFrame && op.frameCount && list.length === op.frameCount + 1) list = list.slice(1);
+    if (op.frameCount && list.length !== op.frameCount && list.length !== op.frameCount + 1) {
+      warnings.push(`${ours}: asked for ${op.frameCount} frames, got ${list.length}.`);
+    }
     project.writeFrames(assetId, 'raw', anim, ours, list);
     list.forEach((b, i) => saveSource(project, assetId, op.id, `${pDir}-${String(i + 1).padStart(3, '0')}.png`, b));
+  }
+
+  // Directions asked for (over one request or several) that got no job at all
+  const requested = [op.request]
+    .flat()
+    .flatMap(b => ((b as Record<string, unknown> | undefined)?.directions as string[] | undefined) ?? []);
+  const missing = requested.filter(d => !keyed.has(d) && !empty.includes(d));
+  if (missing.length) {
+    warnings.push(`No animation returned for: ${missing.map(d => fromProviderDirection(d, asset.directions) ?? d).join(', ')}`);
   }
 
   const counts = Object.values(project.framesOnDisk(assetId, 'raw')[anim] ?? {}).map(f => f.length);
