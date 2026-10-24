@@ -1,0 +1,295 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { AddressInfo } from 'node:net';
+import type { Project } from '../core/project.js';
+import { ATELIER_ROOT, keyStatus, log } from '../core/env.js';
+import { budgetStatus } from '../core/costs.js';
+import { cancelRequest, submitRequest } from '../core/human.js';
+import { listCandidates } from '../core/generate.js';
+import { normaliseAsset } from '../core/ops.js';
+import { qaReport } from '../core/qa.js';
+import { Vec2, SpriteMode } from '../core/schema.js';
+import type { Providers } from '../providers/registry.js';
+import { IMAGE_PROVIDERS } from '../providers/registry.js';
+import { redactImages } from '../providers/images.js';
+import { z } from 'zod';
+
+/**
+ * The companion web app: a small JSON API over the same Project and database
+ * as the MCP tools, plus a Preact client (web/) served without a build step.
+ * Bound to 127.0.0.1 only, with Host and Origin checks against DNS rebinding.
+ */
+
+export type WebServer = { url: string; port: number; close(): Promise<void> };
+
+const STATIC_DIR = path.join(ATELIER_ROOT, 'web');
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.hex': 'text/plain; charset=utf-8',
+};
+
+function vendorFile(specifier: string): string {
+  return fileURLToPath(import.meta.resolve(specifier));
+}
+
+const VENDOR: Record<string, string> = {
+  'preact.mjs': 'preact',
+  'hooks.mjs': 'preact/hooks',
+  'htm.mjs': 'htm',
+};
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+const AssetPatch = z
+  .object({
+    pivot: Vec2.optional(),
+    baselineY: z.number().int().nonnegative().optional(),
+    attachmentPoints: z.record(z.string(), Vec2.nullable()).optional(),
+    status: z.enum(['draft', 'approved', 'rejected']).optional(),
+    defaultAnimation: z.string().optional(),
+    defaultDirection: z.string().optional(),
+    animations: z
+      .record(
+        z.string(),
+        z.object({
+          fps: z.number().positive().optional(),
+          mode: SpriteMode.optional(),
+          contacts: z.array(z.number().int().nonnegative()).nullable().optional(),
+        })
+      )
+      .optional(),
+  })
+  .strict();
+
+export async function startWebServer(
+  project: Project,
+  providers: Providers,
+  opts: { port: number; host?: string; maxTries?: number }
+): Promise<WebServer> {
+  const host = opts.host ?? '127.0.0.1';
+  let balanceCache: { time: number; value: unknown } | undefined;
+
+  const fileUrl = (abs: string) => `/files/${path.relative(project.art, abs).split(path.sep).map(encodeURIComponent).join('/')}`;
+
+  const framesOf = (assetId: string, stage: 'raw' | 'frames') =>
+    Object.fromEntries(
+      Object.entries(project.framesOnDisk(assetId, stage)).map(([anim, dirs]) => [
+        anim,
+        Object.fromEntries(Object.entries(dirs).map(([d, files]) => [d, files.map(fileUrl)])),
+      ])
+    );
+
+  const thumbnail = (assetId: string) => {
+    const a = project.asset(assetId);
+    for (const stage of ['frames', 'raw'] as const) {
+      const onDisk = project.framesOnDisk(assetId, stage);
+      const anim = (a.defaultAnimation && onDisk[a.defaultAnimation] ? a.defaultAnimation : Object.keys(onDisk)[0]) as string | undefined;
+      if (!anim) continue;
+      const dir = (a.defaultDirection && onDisk[anim][a.defaultDirection] ? a.defaultDirection : a.directions.find(d => onDisk[anim][d])) as string | undefined;
+      if (dir) return fileUrl(onDisk[anim][dir][0]);
+    }
+    return undefined;
+  };
+
+  async function api(method: string, parts: string[], query: URLSearchParams, body: unknown): Promise<unknown> {
+    const [resource, id, sub] = parts;
+    if (!project.isInitialised()) throw new HttpError(409, `No Atelier project at ${project.root}`);
+    const db = project.db();
+
+    if (resource === 'status' && method === 'GET') {
+      const style = project.styleGuide();
+      return {
+        project: { name: project.config().name, root: project.root },
+        style: { render: style.render, projection: style.projection, promptPrefix: style.promptPrefix },
+        budget: budgetStatus(project),
+        keys: keyStatus(),
+        pendingJobs: db.jobs({ status: 'pending' }).length,
+        openRequests: db.requests({ status: 'pending' }).length,
+        assets: project.listAssets().length,
+      };
+    }
+    if (resource === 'balance' && method === 'GET') {
+      if (!balanceCache || Date.now() - balanceCache.time > 60_000 || query.get('refresh')) {
+        const value: Record<string, unknown> = {};
+        for (const name of IMAGE_PROVIDERS) {
+          if (!providers.has(name)) continue;
+          try {
+            value[name] = redactImages(await providers.get(name).balance());
+          } catch (e) {
+            value[name] = { error: e instanceof Error ? e.message : String(e) };
+          }
+        }
+        balanceCache = { time: Date.now(), value };
+      }
+      return balanceCache.value;
+    }
+    if (resource === 'jobs' && method === 'GET') {
+      return db.jobs({ limit: Number(query.get('limit') ?? 50) }).map(j => ({ ...j, op: { ...j.op, request: undefined } }));
+    }
+    if (resource === 'ledger' && method === 'GET') {
+      return db.ledger({ limit: Number(query.get('limit') ?? 100), sessionId: query.get('session') ?? undefined });
+    }
+    if (resource === 'history' && method === 'GET') {
+      return project.provenance(query.get('assetId') ?? undefined).slice(-200).reverse().map(e => ({ ...e, request: undefined }));
+    }
+
+    if (resource === 'requests') {
+      if (!id && method === 'GET') {
+        const status = query.get('status') as 'pending' | 'done' | 'cancelled' | null;
+        return db.requests({ status: status ?? undefined, limit: 100 });
+      }
+      const req = id ? db.request(id) : undefined;
+      if (!req) throw new HttpError(404, `No request ${id}`);
+      if (!sub && method === 'GET') {
+        const candidates = req.kind === 'pick' ? (req.payload.candidates as string[]).map(rel => fileUrl(path.join(project.root, rel))) : undefined;
+        return { ...req, candidates };
+      }
+      if (!sub && method === 'POST') return submitRequest(project, id, body);
+      if (sub === 'cancel' && method === 'POST') return { cancelled: cancelRequest(project, id) };
+    }
+
+    if (resource === 'assets') {
+      if (!id && method === 'GET') {
+        return project.listAssets().map(a => ({
+          id: a.id,
+          kind: a.kind,
+          status: a.status,
+          canvas: a.canvas,
+          animations: Object.keys(a.animations),
+          directions: a.directions,
+          thumbnail: thumbnail(a.id),
+        }));
+      }
+      if (!id || !project.hasAsset(id)) throw new HttpError(404, `No asset ${id}`);
+      if (!sub && method === 'GET') {
+        return {
+          asset: project.asset(id),
+          frames: framesOf(id, 'frames'),
+          raw: framesOf(id, 'raw'),
+          candidates: listCandidates(project, id).map(c => ({ ...c, files: c.files.map(fileUrl) })),
+          pending: project.pending(id).map(p => ({ id: p.id, kind: p.kind, provider: p.provider, animation: p.animation })),
+        };
+      }
+      if (!sub && method === 'PATCH') {
+        const patch = AssetPatch.parse(body);
+        const next = project.updateAsset(id, patch);
+        project.record({ assetId: id, op: 'web_edit', note: Object.keys(patch).join(', ') });
+        return next;
+      }
+      if (sub === 'normalise' && method === 'POST') {
+        const results = await normaliseAsset(project, { assetId: id });
+        return results.map(r => ({ animation: r.animation, direction: r.direction, frames: r.frames, mirroredFrom: r.mirroredFrom, flags: r.report?.flags }));
+      }
+      if (sub === 'qa' && method === 'GET') return qaReport(project, id);
+    }
+    throw new HttpError(404, `No route ${method} /api/${parts.join('/')}`);
+  }
+
+  function send(res: http.ServerResponse, status: number, body: string | Buffer, type: string) {
+    res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.end(body);
+  }
+
+  function sendFile(res: http.ServerResponse, file: string) {
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return send(res, 404, 'Not found', 'text/plain');
+    send(res, 200, fs.readFileSync(file), MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream');
+  }
+
+  function within(base: string, rel: string): string {
+    const resolved = path.resolve(base, rel);
+    if (resolved !== base && !resolved.startsWith(base + path.sep)) throw new HttpError(403, 'Outside the project');
+    return resolved;
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const hostHeader = (req.headers.host ?? '').replace(/:\d+$/, '');
+      if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostHeader)) throw new HttpError(403, 'Bad Host');
+      const url = new URL(req.url ?? '/', `http://${req.headers.host}`);
+      const method = req.method ?? 'GET';
+      if (method !== 'GET' && method !== 'HEAD') {
+        const origin = req.headers.origin;
+        if (origin && new URL(origin).host !== req.headers.host) throw new HttpError(403, 'Cross-origin request refused');
+        if (!(req.headers['content-type'] ?? '').includes('application/json')) throw new HttpError(415, 'Send JSON');
+      }
+
+      if (url.pathname.startsWith('/api/')) {
+        let body: unknown;
+        if (method !== 'GET') {
+          const chunks: Buffer[] = [];
+          for await (const c of req) chunks.push(c as Buffer);
+          const text = Buffer.concat(chunks).toString('utf8');
+          body = text ? JSON.parse(text) : {};
+        }
+        const parts = url.pathname.slice(5).split('/').filter(Boolean).map(decodeURIComponent);
+        const result = await api(method, parts, url.searchParams, body);
+        return send(res, 200, JSON.stringify(result ?? null), MIME['.json']);
+      }
+      if (url.pathname.startsWith('/files/')) {
+        const rel = url.pathname.slice(7).split('/').map(decodeURIComponent).join(path.sep);
+        return sendFile(res, within(project.art, rel));
+      }
+      if (url.pathname.startsWith('/vendor/')) {
+        const spec = VENDOR[url.pathname.slice(8)];
+        if (!spec) throw new HttpError(404, 'Not found');
+        return sendFile(res, vendorFile(spec));
+      }
+      if (url.pathname === '/' || url.pathname === '/index.html') return sendFile(res, path.join(STATIC_DIR, 'index.html'));
+      return sendFile(res, within(STATIC_DIR, url.pathname.slice(1)));
+    } catch (e) {
+      const status = e instanceof HttpError ? e.status : e instanceof z.ZodError || e instanceof SyntaxError ? 400 : 500;
+      const message = e instanceof z.ZodError ? z.prettifyError(e) : e instanceof Error ? e.message : String(e);
+      if (status === 500) log('web:', message);
+      send(res, status, JSON.stringify({ error: message }), MIME['.json']);
+    }
+  });
+
+  const tries = opts.maxTries ?? 20;
+  for (let i = 0; i <= tries; i++) {
+    const port = opts.port === 0 ? 0 : opts.port + i;
+    const ok = await new Promise<boolean>((resolve, reject) => {
+      const onError = (e: NodeJS.ErrnoException) => {
+        server.off('listening', onListening);
+        if (e.code === 'EADDRINUSE' && opts.port !== 0) resolve(false);
+        else reject(e);
+      };
+      const onListening = () => {
+        server.off('error', onError);
+        resolve(true);
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(port, host);
+    });
+    if (ok) break;
+    if (i === tries) throw new Error(`No free port in ${opts.port}–${opts.port + tries}`);
+  }
+  const port = (server.address() as AddressInfo).port;
+  const url = `http://127.0.0.1:${port}`;
+  return {
+    url,
+    port,
+    close: () =>
+      new Promise<void>(resolve => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}

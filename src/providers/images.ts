@@ -24,6 +24,7 @@ export function collectImages(value: unknown, path = '', key?: string): FoundIma
   if (value == null) return [];
   if (typeof value === 'string') {
     if (looksLikeBase64Image(value)) return [{ path, key, base64: value }];
+    if (/^https?:\/\/\S+\.(png|webp|jpg|jpeg|gif)(\?|$)/i.test(value)) return [{ path, key, url: value }];
     return [];
   }
   if (Array.isArray(value)) {

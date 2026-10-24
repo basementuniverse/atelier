@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createServer } from '../src/mcp/server.js';
+import { createServer, type ServerOptions } from '../src/mcp/server.js';
+import { Providers } from '../src/providers/registry.js';
 import { tempDir } from './helpers.js';
+import { fakeLudo } from './fakes.js';
 
-async function connect(root: string) {
-  const server = createServer(root);
+async function connect(root: string, opts: ServerOptions = {}) {
+  const server = createServer(root, opts);
   const client = new Client({ name: 'test', version: '0' });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(a), client.connect(b)]);
@@ -15,11 +17,12 @@ async function connect(root: string) {
 const textOf = (r: any) => r.content.filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n');
 
 describe('MCP server', () => {
-  it('lists the Phase 0 tools', async () => {
+  it('lists the tools', async () => {
     const client = await connect(tempDir());
     const { tools } = await client.listTools();
     expect(tools.map(t => t.name).sort()).toEqual(
       [
+        // Phase 0
         'animate_from_prompt',
         'asset_collect',
         'asset_create',
@@ -37,8 +40,60 @@ describe('MCP server', () => {
         'style_guide_get',
         'style_guide_update',
         'usage_balance',
+        // Phase 1
+        'animate_from_keyframes',
+        'animate_retime',
+        'candidate_select',
+        'edit_image',
+        'export_project',
+        'generate_image',
+        'generate_rotation',
+        'generate_variations',
+        'human_pick',
+        'human_review',
+        'job_cancel',
+        'job_status',
+        'job_wait',
+        'palette_extract',
+        'preview_gif',
+        'project_config_update',
+        'qa_report',
+        'qa_walk_cycle',
+        'quantise_palette',
+        'remove_background',
+        'usage_report',
+        'web_app',
       ].sort()
     );
+  });
+
+  it('runs variations → human_pick → job_wait end to end', async () => {
+    const root = tempDir();
+    const { client: ludo } = fakeLudo();
+    const client = await connect(root, { providers: Providers.of({ ludo }) });
+    await client.callTool({ name: 'project_init', arguments: { name: 'e2e', render: 'painted' } });
+    await client.callTool({ name: 'project_config_update', arguments: { patch: { web: { port: 0 } } } });
+    await client.callTool({ name: 'asset_create', arguments: { id: 'chest', description: 'chest', canvas: { width: 32, height: 32 }, directions: '1', kind: 'prop' } });
+    const vars = await client.callTool({ name: 'generate_variations', arguments: { assetId: 'chest', n: 2, timeoutSec: 5 } });
+    expect(vars.isError).toBeFalsy();
+    expect((vars.content as any[]).some(c => c.type === 'image')).toBe(true);
+
+    const pick = await client.callTool({ name: 'human_pick', arguments: { assetId: 'chest' } });
+    const url = textOf(pick).match(/http:\/\/127\.0\.0\.1:\d+\/#\/request\/(hum_\w+)/)!;
+    expect(url).toBeTruthy();
+    const id = url[1];
+    const base = url[0].split('/#')[0];
+    const status = await client.callTool({ name: 'job_status', arguments: {} });
+    expect(JSON.parse(textOf(status)).humanRequests[0].id).toBe(id);
+
+    // the user picks in the browser
+    await fetch(`${base}/api/requests/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ index: 2 }) });
+    const waited = await client.callTool({ name: 'job_wait', arguments: { id, timeoutSec: 5 } });
+    expect(JSON.parse(textOf(waited))).toMatchObject({ id, status: 'done', result: { index: 2, direction: 'default' } });
+
+    const usage = await client.callTool({ name: 'usage_report', arguments: {} });
+    expect(JSON.parse(textOf(usage)).session.units).toEqual({ 'ludo:credits': 2 });
+    await client.close();
   });
 
   it('initialises a project and creates an asset', async () => {

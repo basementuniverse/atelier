@@ -1,0 +1,680 @@
+// Atelier companion web app. Preact + htm, served without a build step.
+import { h, render } from 'preact';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import htm from 'htm';
+
+const html = htm.bind(h);
+
+// -----------------------------------------------------------------------------
+// Data
+// -----------------------------------------------------------------------------
+
+async function api(path, opts = {}) {
+  const res = await fetch(`/api/${path}`, {
+    method: opts.method ?? 'GET',
+    headers: opts.body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
+  return data;
+}
+
+function useApi(path, { interval } = {}) {
+  const [state, setState] = useState({ data: undefined, error: undefined });
+  const load = useCallback(async () => {
+    if (!path) return;
+    try {
+      setState({ data: await api(path), error: undefined });
+    } catch (e) {
+      setState(s => ({ data: s.data, error: e.message }));
+    }
+  }, [path]);
+  useEffect(() => {
+    load();
+    if (!interval) return;
+    const t = setInterval(load, interval);
+    return () => clearInterval(t);
+  }, [load, interval]);
+  return { ...state, reload: load };
+}
+
+function useRoute() {
+  const [hash, setHash] = useState(location.hash || '#/');
+  useEffect(() => {
+    const on = () => setHash(location.hash || '#/');
+    addEventListener('hashchange', on);
+    return () => removeEventListener('hashchange', on);
+  }, []);
+  return hash.slice(1).split('/').filter(Boolean);
+}
+
+const fmtUsd = n => `$${(n ?? 0).toFixed(2)}`;
+const fmtTime = t => (t ? new Date(t).toLocaleString() : '');
+const unitsText = units =>
+  Object.entries(units ?? {})
+    .map(([k, v]) => `${Math.round(v * 1000) / 1000} ${k}`)
+    .join(' · ') || 'nothing yet';
+
+// -----------------------------------------------------------------------------
+// Shell
+// -----------------------------------------------------------------------------
+
+function App() {
+  const route = useRoute();
+  const status = useApi('status', { interval: 5000 });
+  const page = route[0] ?? '';
+  let body;
+  if (page === '') body = html`<${Dashboard} status=${status} />`;
+  else if (page === 'inbox') body = html`<${Inbox} />`;
+  else if (page === 'assets') body = html`<${Assets} />`;
+  else if (page === 'asset') body = html`<${AssetPage} id=${route[1]} key=${route[1]} />`;
+  else if (page === 'request') body = html`<${RequestPage} id=${route[1]} key=${route[1]} onDone=${status.reload} />`;
+  else body = html`<p>Not found</p>`;
+  const open = status.data?.openRequests ?? 0;
+  const nav = (href, label, extra) =>
+    html`<a href=${href} class=${(href === '#/' ? page === '' : `#/${page}` === href) ? 'active' : ''}>${label}${extra}</a>`;
+  return html`
+    <header class="top">
+      <span class="brand">Atelier<small>${status.data?.project.name ?? ''}</small></span>
+      <nav>
+        ${nav('#/', 'Dashboard')} ${nav('#/inbox', 'Inbox', open ? html`<span class="badge">${open}</span>` : null)}
+        ${nav('#/assets', 'Assets')}
+      </nav>
+      ${status.error && html`<span class="error-box">${status.error}</span>`}
+    </header>
+    <main>${body}</main>
+  `;
+}
+
+// -----------------------------------------------------------------------------
+// Dashboard
+// -----------------------------------------------------------------------------
+
+function Dashboard({ status }) {
+  const s = status.data;
+  const jobs = useApi('jobs?limit=15', { interval: 5000 });
+  const ledger = useApi('ledger?limit=15', { interval: 10000 });
+  const [balance, setBalance] = useState();
+  const [balanceError, setBalanceError] = useState();
+  const checkBalance = async () => {
+    setBalanceError(undefined);
+    try {
+      setBalance(await api('balance?refresh=1'));
+    } catch (e) {
+      setBalanceError(e.message);
+    }
+  };
+  if (!s) return html`<p class="muted">Loading…</p>`;
+  const b = s.budget;
+  return html`
+    <h1>Dashboard</h1>
+    <div class="grid">
+      <div class="card">
+        <h2>This session</h2>
+        <div class="stat">${fmtUsd(b.session.usd)}</div>
+        <div class="muted">${b.session.calls} paid call(s) · ${unitsText(b.session.units)}</div>
+        <div class="muted" style="margin-top:6px">
+          Cap: ${b.caps.perSessionUsd != null ? fmtUsd(b.caps.perSessionUsd) : 'none'}
+          ${Object.entries(b.caps.perSessionUnits).map(([k, v]) => html` · ${k} ≤ ${v}`)}
+        </div>
+        ${b.exceeded.length > 0 && html`<p class="error-box">Reached: ${b.exceeded.join(', ')}</p>`}
+      </div>
+      <div class="card">
+        <h2>All time</h2>
+        <div class="stat">${fmtUsd(b.allTime.usd)}</div>
+        <div class="muted">${b.allTime.calls} paid call(s) · ${unitsText(b.allTime.units)}</div>
+        <p class="muted" style="margin:6px 0 0">USD for credits and generations uses budgets.usdPerUnit in atelier.json.</p>
+      </div>
+      <div class="card">
+        <h2>Providers</h2>
+        <dl class="kv">
+          ${Object.entries(s.keys).map(([k, v]) => html`<dt>${k}</dt><dd>${v ? 'key set' : html`<span class="muted">no key</span>`}</dd>`)}
+        </dl>
+        <div class="row" style="margin-top:10px">
+          <button onClick=${checkBalance}>Check balances</button>
+        </div>
+        ${balanceError && html`<p class="error-box">${balanceError}</p>`}
+        ${balance && html`<pre style="font-size:12px;white-space:pre-wrap">${JSON.stringify(balance, null, 2)}</pre>`}
+      </div>
+      <div class="card">
+        <h2>Work</h2>
+        <dl class="kv">
+          <dt>Assets</dt><dd><a href="#/assets">${s.assets}</a></dd>
+          <dt>Pending jobs</dt><dd>${s.pendingJobs}</dd>
+          <dt>Open requests</dt><dd><a href="#/inbox">${s.openRequests}</a></dd>
+          <dt>Render</dt><dd>${s.style.render} · ${s.style.projection}</dd>
+        </dl>
+      </div>
+    </div>
+    <div class="grid" style="margin-top:16px;grid-template-columns:repeat(auto-fill,minmax(480px,1fr))">
+      <div class="card">
+        <h2>Recent jobs</h2>
+        <table>
+          <tr><th>Job</th><th>Asset</th><th>Kind</th><th>Provider</th><th>Status</th></tr>
+          ${(jobs.data ?? []).map(
+            j => html`<tr>
+              <td title=${fmtTime(j.createdAt)}>${j.id}</td>
+              <td><a href=${`#/asset/${j.assetId}`}>${j.assetId}</a></td>
+              <td>${j.kind}</td>
+              <td>${j.provider}</td>
+              <td><span class=${`pill ${j.status}`} title=${j.error ?? ''}>${j.status}</span></td>
+            </tr>`
+          )}
+        </table>
+      </div>
+      <div class="card">
+        <h2>Cost ledger</h2>
+        <table>
+          <tr><th>When</th><th>Provider</th><th>Op</th><th>Amount</th><th>USD</th></tr>
+          ${(ledger.data ?? []).map(
+            e => html`<tr>
+              <td>${fmtTime(e.time)}</td>
+              <td>${e.provider}</td>
+              <td>${e.op}${e.assetId ? html` · <a href=${`#/asset/${e.assetId}`}>${e.assetId}</a>` : ''}</td>
+              <td>${Math.round(e.amount * 1000) / 1000} ${e.unit}</td>
+              <td>${e.usd == null ? '—' : fmtUsd(e.usd)}${e.estimated ? '*' : ''}</td>
+            </tr>`
+          )}
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+// -----------------------------------------------------------------------------
+// Inbox
+// -----------------------------------------------------------------------------
+
+function Inbox() {
+  const open = useApi('requests?status=pending', { interval: 3000 });
+  const all = useApi('requests', { interval: 10000 });
+  const done = (all.data ?? []).filter(r => r.status !== 'pending').slice(0, 20);
+  return html`
+    <h1>Inbox</h1>
+    <div class="card">
+      <h2>Waiting for you</h2>
+      ${!open.data?.length && html`<p class="muted">Nothing to do. Claude will send you links here when it needs a pick or a review.</p>`}
+      <table>
+        ${(open.data ?? []).map(
+          r => html`<tr>
+            <td><a href=${`#/request/${r.id}`}>${r.title}</a></td>
+            <td>${r.kind}</td>
+            <td class="muted">${fmtTime(r.createdAt)}</td>
+          </tr>`
+        )}
+      </table>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <h2>Recent</h2>
+      <table>
+        ${done.map(
+          r => html`<tr>
+            <td><a href=${`#/request/${r.id}`}>${r.title}</a></td>
+            <td><span class=${`pill ${r.status}`}>${r.status}</span></td>
+            <td class="muted">${fmtTime(r.updatedAt)}</td>
+          </tr>`
+        )}
+      </table>
+    </div>
+  `;
+}
+
+// -----------------------------------------------------------------------------
+// Assets
+// -----------------------------------------------------------------------------
+
+function Assets() {
+  const assets = useApi('assets', { interval: 10000 });
+  if (assets.error) return html`<p class="error-box">${assets.error}</p>`;
+  return html`
+    <h1>Assets</h1>
+    <div class="thumbs">
+      ${(assets.data ?? []).map(
+        a => html`<a class="thumb" href=${`#/asset/${a.id}`}>
+          <div class="img checker">${a.thumbnail ? html`<img src=${a.thumbnail} alt="" />` : html`<span class="muted">no frames</span>`}</div>
+          <div class="row" style="justify-content:space-between;margin-top:6px">
+            <strong>${a.id}</strong><span class=${`pill ${a.status}`}>${a.status}</span>
+          </div>
+          <div class="muted">${a.canvas.width}×${a.canvas.height} · ${a.animations.length} anim · ${a.directions.length} dir</div>
+        </a>`
+      )}
+    </div>
+  `;
+}
+
+function AssetPage({ id }) {
+  return html`<${AssetEditor} assetId=${id} />`;
+}
+
+// -----------------------------------------------------------------------------
+// Requests
+// -----------------------------------------------------------------------------
+
+function RequestPage({ id, onDone }) {
+  const req = useApi(`requests/${id}`);
+  if (req.error) return html`<p class="error-box">${req.error}</p>`;
+  const r = req.data;
+  if (!r) return html`<p class="muted">Loading…</p>`;
+  const finished = r.status !== 'pending';
+  return html`
+    <div class="row" style="justify-content:space-between">
+      <h1>${r.title}</h1>
+      <span class=${`pill ${r.status}`}>${r.status}</span>
+    </div>
+    ${r.payload?.focus && html`<p>${r.payload.focus}</p>`}
+    ${finished &&
+    html`<div class="notice" style="margin-bottom:16px">
+      ${r.status === 'done' ? 'Submitted — Claude will pick this up with job_wait.' : 'This request was cancelled.'}
+      ${r.result && html`<pre style="margin:8px 0 0;font-size:12px">${JSON.stringify(r.result, null, 2)}</pre>`}
+    </div>`}
+    ${r.kind === 'pick'
+      ? html`<${Gallery} req=${r} disabled=${finished} onSubmitted=${() => (req.reload(), onDone?.())} />`
+      : html`<${AssetEditor} assetId=${r.assetId} review=${finished ? undefined : r} onReviewed=${() => (req.reload(), onDone?.())} />`}
+  `;
+}
+
+function Gallery({ req, disabled, onSubmitted }) {
+  const [sel, setSel] = useState(req.result?.index ?? null);
+  const [note, setNote] = useState('');
+  const [error, setError] = useState();
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const onKey = e => {
+      const n = Number(e.key);
+      if (!disabled && n >= 1 && n <= req.candidates.length && e.target.tagName !== 'TEXTAREA') setSel(n);
+    };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  }, [disabled, req.candidates.length]);
+  const submit = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await api(`requests/${req.id}`, { method: 'POST', body: { index: sel, note: note || undefined } });
+      onSubmitted();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const t = req.payload.target ?? {};
+  return html`
+    <p class="muted">
+      Goes to <strong>${t.animation ?? 'stand'} / ${t.direction ?? '—'}</strong>${t.provider ? ` · from ${t.provider}` : ''}. Click a candidate (or press
+      1–${req.candidates.length}).
+    </p>
+    <div class="gallery">
+      ${req.candidates.map(
+        (src, i) => html`<div class=${`cand ${sel === i + 1 ? 'sel' : ''}`} onClick=${() => !disabled && setSel(i + 1)}>
+          <img class="pix checker" src=${src} alt=${`candidate ${i + 1}`} />
+          <div>${i + 1}</div>
+        </div>`
+      )}
+    </div>
+    ${!disabled &&
+    html`<div class="card stack" style="margin-top:16px">
+      <label>Note for Claude (optional)<textarea value=${note} onInput=${e => setNote(e.target.value)} placeholder="e.g. good silhouette, but make the shield bigger" /></label>
+      <div class="row">
+        <button class="primary" disabled=${!sel || busy} onClick=${submit}>Use candidate ${sel ?? ''}</button>
+        <button class="danger" disabled=${busy} onClick=${async () => (await api(`requests/${req.id}/cancel`, { method: 'POST', body: {} }), onSubmitted())}>
+          None of these
+        </button>
+      </div>
+      ${error && html`<p class="error-box">${error}</p>`}
+    </div>`}
+  `;
+}
+
+// -----------------------------------------------------------------------------
+// Asset editor: playback, onion skin, pivot / baseline / attachment points, QA
+// -----------------------------------------------------------------------------
+
+function loadImages(urls) {
+  return Promise.all(
+    urls.map(
+      src =>
+        new Promise(resolve => {
+          const img = new Image();
+          img.onload = () => resolve(img);
+          img.onerror = () => resolve(null);
+          img.src = src;
+        })
+    )
+  );
+}
+
+function AssetEditor({ assetId, review, onReviewed }) {
+  const data = useApi(`assets/${assetId}`);
+  const [stage, setStage] = useState();
+  const [anim, setAnim] = useState();
+  const [dir, setDir] = useState();
+  const [frame, setFrame] = useState(0);
+  const [playing, setPlaying] = useState(true);
+  const [onion, setOnion] = useState(false);
+  const [scale, setScale] = useState(6);
+  const [tool, setTool] = useState('pivot');
+  const [pointName, setPointName] = useState('hand-right');
+  const [draft, setDraft] = useState();
+  const [qa, setQa] = useState();
+  const [message, setMessage] = useState();
+  const [error, setError] = useState();
+  const [notes, setNotes] = useState('');
+  const [images, setImages] = useState([]);
+  const canvasRef = useRef();
+
+  const d = data.data;
+  const asset = d?.asset;
+
+  // initialise selections and the editable draft when the asset loads
+  useEffect(() => {
+    if (!d) return;
+    const st = stage ?? (Object.keys(d.frames).length ? 'frames' : 'raw');
+    const set = d[st];
+    const a = anim && set[anim] ? anim : asset.defaultAnimation && set[asset.defaultAnimation] ? asset.defaultAnimation : Object.keys(set)[0];
+    const dirs = a ? set[a] : {};
+    const dd = dir && dirs[dir] ? dir : asset.defaultDirection && dirs[asset.defaultDirection] ? asset.defaultDirection : asset.directions.find(x => dirs[x]);
+    setStage(st);
+    setAnim(a);
+    setDir(dd);
+    if (!draft) {
+      setDraft({
+        pivot: { ...asset.pivot },
+        baselineY: asset.baselineY,
+        attachmentPoints: JSON.parse(JSON.stringify(asset.attachmentPoints ?? {})),
+        animations: Object.fromEntries(
+          Object.entries(asset.animations).map(([k, v]) => [k, { fps: v.fps, mode: v.mode, contacts: v.contacts ?? [] }])
+        ),
+      });
+    }
+  }, [d, stage]);
+
+  const urls = useMemo(() => (d && stage && anim && dir ? d[stage]?.[anim]?.[dir] ?? [] : []), [d, stage, anim, dir]);
+  useEffect(() => {
+    let live = true;
+    loadImages(urls).then(imgs => live && (setImages(imgs), setFrame(0)));
+    return () => (live = false);
+  }, [urls.join('|')]);
+
+  const spec = draft?.animations?.[anim];
+  // playback
+  useEffect(() => {
+    if (!playing || images.length < 2) return;
+    const t = setInterval(() => setFrame(f => (f + 1) % images.length), 1000 / (spec?.fps ?? 10));
+    return () => clearInterval(t);
+  }, [playing, images.length, spec?.fps]);
+
+  // draw
+  useEffect(() => {
+    const c = canvasRef.current;
+    if (!c || !asset || !draft) return;
+    const w = asset.canvas.width;
+    const hgt = asset.canvas.height;
+    const img = images[frame];
+    const sw = img && stage === 'raw' ? img.naturalWidth : w;
+    const sh = img && stage === 'raw' ? img.naturalHeight : hgt;
+    const k = stage === 'raw' ? (scale * w) / sw : scale;
+    c.width = Math.round(sw * k);
+    c.height = Math.round(sh * k);
+    const ctx = c.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    const cs = getComputedStyle(document.documentElement);
+    const tile = Math.max(4, scale * 2);
+    for (let y = 0; y < c.height; y += tile)
+      for (let x = 0; x < c.width; x += tile) {
+        ctx.fillStyle = ((x / tile + y / tile) % 2 ? cs.getPropertyValue('--cell2') : cs.getPropertyValue('--cell')).trim();
+        ctx.fillRect(x, y, tile, tile);
+      }
+    if (onion && images.length > 1) {
+      const prev = images[(frame - 1 + images.length) % images.length];
+      if (prev) {
+        ctx.globalAlpha = 0.3;
+        ctx.drawImage(prev, 0, 0, c.width, c.height);
+        ctx.globalAlpha = 1;
+      }
+    }
+    if (img) ctx.drawImage(img, 0, 0, c.width, c.height);
+    if (stage === 'frames') {
+      ctx.fillStyle = 'rgba(229,72,77,0.85)';
+      ctx.fillRect(0, (draft.baselineY + 1) * k, c.width, 1);
+      const px = (draft.pivot.x + 0.5) * k;
+      const py = (draft.pivot.y + 0.5) * k;
+      ctx.fillStyle = 'rgba(0,144,255,0.95)';
+      ctx.fillRect(px - 6, py, 13, 1.5);
+      ctx.fillRect(px, py - 6, 1.5, 13);
+      ctx.font = '11px system-ui';
+      for (const [name, p] of Object.entries(draft.attachmentPoints)) {
+        ctx.fillStyle = 'rgba(47,170,90,0.95)';
+        ctx.beginPath();
+        ctx.arc((p.x + 0.5) * k, (p.y + 0.5) * k, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillText(name, (p.x + 0.5) * k + 6, (p.y + 0.5) * k - 4);
+      }
+    }
+  }, [images, frame, onion, scale, draft, stage, asset]);
+
+  if (data.error) return html`<p class="error-box">${data.error}</p>`;
+  if (!d || !draft) return html`<p class="muted">Loading…</p>`;
+
+  const set = d[stage] ?? {};
+  const anims = Object.keys(set);
+  const dirs = anim ? asset.directions.filter(x => set[anim]?.[x]) : [];
+  const editable = stage === 'frames';
+
+  const onCanvasClick = e => {
+    if (!editable) return;
+    const rect = e.target.getBoundingClientRect();
+    const x = Math.floor(((e.clientX - rect.left) / rect.width) * asset.canvas.width);
+    const y = Math.floor(((e.clientY - rect.top) / rect.height) * asset.canvas.height);
+    setDraft(prev => {
+      const next = JSON.parse(JSON.stringify(prev));
+      if (tool === 'pivot') next.pivot = { x, y };
+      else if (tool === 'baseline') next.baselineY = y;
+      else if (pointName) next.attachmentPoints[pointName] = { x, y };
+      return next;
+    });
+  };
+
+  const toggleContact = i => {
+    setDraft(prev => {
+      const next = JSON.parse(JSON.stringify(prev));
+      const s = (next.animations[anim] ??= { contacts: [] });
+      s.contacts = s.contacts?.includes(i) ? s.contacts.filter(c => c !== i) : [...(s.contacts ?? []), i].sort((a, b) => a - b);
+      return next;
+    });
+  };
+
+  const setSpec = (key, value) =>
+    setDraft(prev => {
+      const next = JSON.parse(JSON.stringify(prev));
+      next.animations[anim] = { ...(next.animations[anim] ?? {}), [key]: value };
+      return next;
+    });
+
+  const removePoint = name =>
+    setDraft(prev => {
+      const next = JSON.parse(JSON.stringify(prev));
+      delete next.attachmentPoints[name];
+      return next;
+    });
+
+  const run = async (label, fn) => {
+    setError(undefined);
+    setMessage(undefined);
+    try {
+      const r = await fn();
+      setMessage(label);
+      return r;
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const geometryPatch = () => {
+    const removed = Object.keys(asset.attachmentPoints).filter(n => !(n in draft.attachmentPoints));
+    return {
+      pivot: draft.pivot,
+      baselineY: draft.baselineY,
+      attachmentPoints: { ...draft.attachmentPoints, ...Object.fromEntries(removed.map(n => [n, null])) },
+    };
+  };
+
+  const save = () =>
+    run('Saved.', async () => {
+      const animations = Object.fromEntries(
+        Object.entries(draft.animations).map(([k, v]) => [k, { fps: Number(v.fps), mode: v.mode, contacts: v.contacts?.length ? v.contacts : null }])
+      );
+      await api(`assets/${assetId}`, { method: 'PATCH', body: { ...geometryPatch(), animations } });
+      await data.reload();
+    });
+
+  const decide = decision =>
+    run('Review submitted. Claude will pick it up with job_wait.', async () => {
+      const g = geometryPatch();
+      await api(`requests/${review.id}`, {
+        method: 'POST',
+        body: {
+          decision,
+          notes: notes || undefined,
+          pivot: g.pivot,
+          baselineY: g.baselineY,
+          attachmentPoints: draft.attachmentPoints,
+        },
+      });
+      await data.reload();
+      onReviewed?.();
+    });
+
+  const geometryDirty =
+    draft.pivot.x !== asset.pivot.x ||
+    draft.pivot.y !== asset.pivot.y ||
+    draft.baselineY !== asset.baselineY ||
+    JSON.stringify(draft.attachmentPoints) !== JSON.stringify(asset.attachmentPoints);
+
+  return html`
+    ${!review &&
+    html`<div class="row" style="justify-content:space-between">
+      <h1>${asset.id}</h1>
+      <span class=${`pill ${asset.status}`}>${asset.status}</span>
+    </div>`}
+    <p class="muted" style="margin-top:0">${asset.description} · ${asset.canvas.width}×${asset.canvas.height} · ${asset.kind}</p>
+    ${asset.reviewNotes && html`<p>Last review: ${asset.reviewNotes}</p>`}
+    <div class="editor">
+      <div class="stack">
+        <div class="card">
+          <div class="row">
+            <span class="seg">
+              ${['frames', 'raw'].map(
+                s => html`<button class=${stage === s ? 'on' : ''} disabled=${!Object.keys(d[s]).length} onClick=${() => setStage(s)}>${s === 'frames' ? 'normalised' : 'raw'}</button>`
+              )}
+            </span>
+            <select value=${anim} onChange=${e => setAnim(e.target.value)}>${anims.map(a => html`<option value=${a}>${a}</option>`)}</select>
+            <select value=${dir} onChange=${e => setDir(e.target.value)}>
+              ${dirs.map(x => html`<option value=${x}>${x}${asset.mirror[x] ? ` (⇋${asset.mirror[x]})` : ''}</option>`)}
+            </select>
+            <button onClick=${() => setPlaying(p => !p)}>${playing ? 'Pause' : 'Play'}</button>
+            <label class="row" style="gap:4px"><input type="checkbox" checked=${onion} onChange=${e => setOnion(e.target.checked)} /> onion skin</label>
+            <label class="row" style="gap:4px">zoom <input type="range" min="1" max="12" value=${scale} onInput=${e => setScale(Number(e.target.value))} /></label>
+          </div>
+          <div class="stage">
+            ${images.length ? html`<canvas ref=${canvasRef} onClick=${onCanvasClick}></canvas>` : html`<p class="muted">No frames here yet.</p>`}
+          </div>
+          <div class="strip">
+            ${urls.map(
+              (src, i) => html`<div class=${`f ${i === frame ? 'cur' : ''} ${spec?.contacts?.includes(i) ? 'contact' : ''}`} onClick=${() => (setPlaying(false), setFrame(i))}>
+                <img class="pix checker" src=${src} alt="" />
+                <span>${i + 1}</span>
+                ${editable && html`<label style="display:block"><input type="checkbox" checked=${spec?.contacts?.includes(i)} onClick=${e => (e.stopPropagation(), toggleContact(i))} /> contact</label>`}
+              </div>`
+            )}
+          </div>
+        </div>
+        ${d.candidates?.length > 0 &&
+        html`<div class="card">
+          <h2>Candidates</h2>
+          ${d.candidates.map(
+            c => html`<div style="margin-bottom:8px">
+              <div class="muted">${c.genId} → ${c.target.animation ?? ''}/${c.target.direction ?? ''}</div>
+              <div class="row">${c.files.map(f => html`<img class="pix checker" src=${f} style="width:72px;height:72px;object-fit:contain;border-radius:4px" />`)}</div>
+            </div>`
+          )}
+        </div>`}
+      </div>
+      <div class="stack">
+        ${review &&
+        html`<div class="card stack">
+          <h2>Your review</h2>
+          <textarea value=${notes} onInput=${e => setNotes(e.target.value)} placeholder="Notes for Claude (what to change, what works)" />
+          <div class="row">
+            <button class="primary" onClick=${() => decide('approved')}>Approve</button>
+            <button onClick=${() => decide('changes')}>Request changes</button>
+            <button class="danger" onClick=${() => decide('rejected')}>Reject</button>
+          </div>
+          <p class="muted" style="margin:0">Pivot, baseline and attachment point edits are applied with your decision (frames are re-normalised if needed).</p>
+        </div>`}
+        <div class="card stack">
+          <h2>Geometry</h2>
+          ${!editable && html`<p class="muted" style="margin:0">Switch to normalised frames to edit.</p>`}
+          <span class="seg">
+            ${['pivot', 'baseline', 'point'].map(t => html`<button class=${tool === t ? 'on' : ''} onClick=${() => setTool(t)}>${t}</button>`)}
+          </span>
+          ${tool === 'point' &&
+          html`<label class="row">name <input type="text" value=${pointName} onInput=${e => setPointName(e.target.value.trim())} /></label>`}
+          <dl class="kv">
+            <dt>pivot</dt><dd>${draft.pivot.x}, ${draft.pivot.y}</dd>
+            <dt>baseline</dt><dd>${draft.baselineY}</dd>
+            ${Object.entries(draft.attachmentPoints).map(
+              ([n, p]) => html`<dt>${n}</dt><dd>${p.x}, ${p.y} <a href="javascript:void 0" onClick=${() => removePoint(n)}>remove</a></dd>`
+            )}
+          </dl>
+          <p class="muted" style="margin:0">Click the frame to place the selected tool. Blue cross = pivot (sprite origin), red line = baseline.</p>
+        </div>
+        ${spec &&
+        html`<div class="card stack">
+          <h2>Animation: ${anim}</h2>
+          <label class="row">fps <input type="number" min="1" max="60" value=${spec.fps} onInput=${e => setSpec('fps', Number(e.target.value))} style="width:80px" /></label>
+          <label class="row">
+            mode
+            <select value=${spec.mode} onChange=${e => setSpec('mode', e.target.value)}>
+              ${['repeat', 'play-once-and-stop', 'play-once-and-reset'].map(m => html`<option value=${m}>${m}</option>`)}
+            </select>
+          </label>
+          <div class="muted">contacts: ${spec.contacts?.length ? spec.contacts.join(', ') : 'none'} (tick frames in the strip)</div>
+        </div>`}
+        <div class="card stack">
+          <div class="row">
+            ${!review && html`<button class="primary" onClick=${save}>Save</button>`}
+            <button
+              disabled=${geometryDirty}
+              title=${geometryDirty ? 'Save first' : ''}
+              onClick=${() => run('Re-normalised.', async () => (await api(`assets/${assetId}/normalise`, { method: 'POST', body: {} }), await data.reload()))}
+            >
+              Re-normalise
+            </button>
+            <button onClick=${() => run('QA done.', async () => setQa(await api(`assets/${assetId}/qa`)))}>Run QA</button>
+          </div>
+          ${!review &&
+          html`<div class="row">
+            <button onClick=${() => run('Approved.', async () => (await api(`assets/${assetId}`, { method: 'PATCH', body: { status: 'approved' } }), await data.reload()))}>
+              Mark approved
+            </button>
+            <button onClick=${() => run('Back to draft.', async () => (await api(`assets/${assetId}`, { method: 'PATCH', body: { status: 'draft' } }), await data.reload()))}>
+              Mark draft
+            </button>
+          </div>`}
+          ${message && html`<div class="muted">${message}</div>`}
+          ${error && html`<div class="error-box">${error}</div>`}
+          ${qa &&
+          html`<div>
+            <div class="row"><strong>QA</strong><span class=${`pill ${qa.status}`}>${qa.status}</span></div>
+            <ul class="issues">${qa.issues.map(i => html`<li class=${i.level}>${i.where}: ${i.message}</li>`)}</ul>
+            ${!qa.issues.length && html`<p class="muted">No issues.</p>`}
+          </div>`}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+render(html`<${App} />`, document.getElementById('app'));

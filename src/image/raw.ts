@@ -130,3 +130,8 @@ export async function resize(
     .toBuffer({ resolveWithObject: true });
   return { width: info.width, height: info.height, data };
 }
+
+export async function imageSize(input: Buffer | string): Promise<{ width: number; height: number }> {
+  const meta = await sharp(input).metadata();
+  return { width: meta.width ?? 0, height: meta.height ?? 0 };
+}

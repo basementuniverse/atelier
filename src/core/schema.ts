@@ -40,8 +40,30 @@ export const ProjectConfig = z.object({
     .prefault({}),
   budgets: z
     .object({
-      /** Max provider spend per MCP session, in USD (enforced from Phase 1) */
+      /**
+       * Max provider spend per session (one MCP server process), in USD.
+       * Paid calls are refused once the session's estimated spend reaches it.
+       */
       perSessionUsd: z.number().nonnegative().optional(),
+      /**
+       * Caps per provider unit, e.g. { "ludo:credits": 200, "pixellab:generations": 40 }.
+       * Keys are "<provider>:<unit>"; units are usd, credits, generations.
+       */
+      perSessionUnits: z.record(z.string(), z.number().nonnegative()).default({}),
+      /**
+       * USD value of one provider unit, used to estimate spend for units that
+       * aren't dollars, e.g. { "ludo:credits": 0.01 }. Unknown rates count as $0
+       * against perSessionUsd (perSessionUnits still applies).
+       */
+      usdPerUnit: z.record(z.string(), z.number().nonnegative()).default({}),
+    })
+    .prefault({}),
+  /** Companion web app, served by the MCP process on 127.0.0.1 */
+  web: z
+    .object({
+      enabled: z.boolean().default(true),
+      /** First port to try; the next free one up to +20 is used if it's taken */
+      port: z.number().int().min(0).max(65535).default(4870),
     })
     .prefault({}),
 });
@@ -53,6 +75,12 @@ export type ProjectConfig = z.infer<typeof ProjectConfig>;
 
 export const RenderStyle = z.enum(['pixel', 'painted', 'prerendered-3d']);
 export const Projection = z.enum(['three-quarter', 'side', 'top-down', 'abstract']);
+
+/** PixelLab documents "high detail" for characters; accept the image endpoints' spelling too */
+const PixelLabDetail = z.preprocess(
+  v => (v === 'highly detailed' ? 'high detail' : v),
+  z.enum(['low detail', 'medium detail', 'high detail'])
+);
 
 export const PixelLabStyle = z.object({
   outline: z
@@ -72,11 +100,50 @@ export const PixelLabStyle = z.object({
       'highly detailed shading',
     ])
     .optional(),
-  detail: z.enum(['low detail', 'medium detail', 'highly detailed']).optional(),
+  detail: PixelLabDetail.optional(),
   view: z.enum(['side', 'low top-down', 'high top-down']).optional(),
   /** Palette image (relative to art/style/) sent as color_image */
   colorImage: z.string().optional(),
   forceColors: z.boolean().optional(),
+  /** Character creation mode: standard (1 generation) or pro (10-25 generations, higher quality) */
+  characterMode: z.enum(['standard', 'pro']).optional(),
+  /** generate_image endpoint: pixflux (synchronous, cheap) or pro (/generate-image-v2) */
+  imageModel: z.enum(['pixflux', 'pro']).default('pixflux'),
+});
+
+export const LudoArtStyle = z.enum([
+  'Any style', 'Cel-Shaded', 'Inked Painterly', 'Illustration', 'Western Cartoon', 'Anime/Manga', 'Chibi',
+  '8-Bit', '16-Bit', '32-Bit', 'Hi-Bit', 'Retro 2D', 'Hand-Painted', 'Digital Painting', 'Comic Book',
+  'Block Print', 'Sketch', 'Watercolor', 'Stylized 3D', 'Pixar Style', 'Low Poly', 'Photorealistic 3D',
+  'Voxel Art', 'Retro 3D', 'Flat Design', 'Minimalist', 'Silhouette', 'Noir', 'Neon', 'Glitch Art',
+  'Claymation', 'Paper Craft', 'Textile',
+]);
+
+export const LudoPerspective = z.enum([
+  'Any perspective', 'Side-Scroll', 'Isometric', 'High Angle', 'Top-Down', '2.5D', 'First-Person',
+  'Third-Person', 'Over-the-Shoulder', 'Free Camera',
+]);
+
+export const LudoStyle = z.object({
+  /** Defaults by render: pixel → 16-Bit, painted → Hand-Painted, prerendered-3d → Stylized 3D */
+  artStyle: LudoArtStyle.optional(),
+  /** Defaults by projection: three-quarter → High Angle, top-down → Top-Down, side → Side-Scroll */
+  perspective: LudoPerspective.optional(),
+  /** Style reference image (relative to art/style/); when set, images use /assets/image/style */
+  styleImage: z.string().optional(),
+  /** Sprite animation model: forge-pixel suits pixel art, forge is cheapest, hydra is most capable */
+  animateModel: z.enum(['hydra', 'hydra-plus', 'forge', 'forge-pixel', 'blitz', 'standard', 'eagle']).optional(),
+  /** Seconds of animation per request (the model decides the frame count up to `frames`) */
+  animateDuration: z.number().positive().optional(),
+});
+
+export const OpenAIStyle = z.object({
+  /** Image model for generate_image (needs transparent-background support) */
+  model: z.string().default('gpt-image-2.5-flare'),
+  /** Image model for edit_image */
+  editModel: z.string().default('gpt-image-2.5-sunburst'),
+  quality: z.enum(['auto', 'low', 'medium', 'high', 'xhigh', 'max']).default('medium'),
+  background: z.enum(['transparent', 'opaque', 'auto']).default('transparent'),
 });
 
 export const StyleGuide = z.object({
@@ -112,6 +179,8 @@ export const StyleGuide = z.object({
   providerStyle: z
     .object({
       pixellab: PixelLabStyle.prefault({}),
+      ludo: LudoStyle.prefault({}),
+      openai: OpenAIStyle.prefault({}),
     })
     .prefault({}),
   notes: z.string().default(''),
@@ -155,11 +224,15 @@ export const AssetRecord = z.object({
   animations: z.record(z.string(), AnimationSpec).default({}),
   attachmentPoints: z.record(z.string(), Vec2).default({}),
   status: z.enum(['draft', 'approved', 'rejected']).default('draft'),
+  /** Notes from the last human review */
+  reviewNotes: z.string().optional(),
   provider: z
     .object({
       pixellab: z
         .object({
           characterId: z.string().optional(),
+          /** our animation name → PixelLab animation_group_id */
+          animationGroups: z.record(z.string(), z.string()).optional(),
         })
         .optional(),
     })

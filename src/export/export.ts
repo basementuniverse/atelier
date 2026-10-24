@@ -184,3 +184,46 @@ export async function exportAsset(project: Project, assetId: string): Promise<Ex
     warnings,
   };
 }
+
+export type ProjectExportResult = {
+  exported: { assetId: string; result: ExportResult }[];
+  skipped: { assetId: string; reason: string }[];
+  /** combined content list: every exported asset's items, in asset order */
+  content: string;
+  items: ContentItem[];
+};
+
+/**
+ * Export every asset that has normalised frames (optionally only approved
+ * ones) and write a combined content list, exports/content.json, that the game
+ * can load in one go.
+ */
+export async function exportProject(
+  project: Project,
+  opts: { onlyApproved?: boolean; assets?: string[] } = {}
+): Promise<ProjectExportResult> {
+  const exported: ProjectExportResult['exported'] = [];
+  const skipped: ProjectExportResult['skipped'] = [];
+  for (const asset of project.listAssets()) {
+    if (opts.assets && !opts.assets.includes(asset.id)) continue;
+    if (opts.onlyApproved && asset.status !== 'approved') {
+      skipped.push({ assetId: asset.id, reason: `status is ${asset.status}` });
+      continue;
+    }
+    if (!Object.keys(project.framesOnDisk(asset.id, 'frames')).length) {
+      skipped.push({ assetId: asset.id, reason: 'no normalised frames' });
+      continue;
+    }
+    try {
+      exported.push({ assetId: asset.id, result: await exportAsset(project, asset.id) });
+    } catch (e) {
+      skipped.push({ assetId: asset.id, reason: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  const items = exported.flatMap(e => e.result.items);
+  fs.mkdirSync(project.exportDir(), { recursive: true });
+  const content = path.join(project.exportDir(), 'content.json');
+  fs.writeFileSync(content, JSON.stringify(items, null, 2) + '\n');
+  project.record({ op: 'export_project', outputs: [project.rel(content)], note: `${exported.length} asset(s)` });
+  return { exported, skipped, content, items };
+}

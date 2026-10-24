@@ -1,14 +1,34 @@
 import { unzipSync } from 'fflate';
-import { collectImages, findString, materialise, redactImages } from './images.js';
+import { collectImages, findString, materialise, redactImages, type FoundImage } from './images.js';
+import {
+  ProviderError,
+  pollJobs,
+  sleep,
+  stripUndefined,
+  type Capability,
+  type EditRequest,
+  type ImageRequest,
+  type JobState,
+  type Provider,
+  type RemoveBackgroundRequest,
+  type ResultImage,
+  type RotateRequest,
+  type Submitted,
+} from './provider.js';
+import type { Usage } from '../core/costs.js';
+import { imageSize } from '../image/raw.js';
+
+export type { JobState } from './provider.js';
 
 /**
- * Thin client for the PixelLab v2 REST API (https://api.pixellab.ai/v2/docs).
+ * Client for the PixelLab v2 REST API (https://api.pixellab.ai/v2/docs).
  *
- * Request field names follow the v2 OpenAPI spec as documented by the
- * community CLI map. Response shapes are parsed defensively (job ids and
- * images are located by searching the JSON) because the response schemas
- * aren't published in a stable, readable form. Every raw response is saved
- * by the caller so a mismatch is easy to diagnose.
+ * Request and response shapes follow the v2 OpenAPI spec
+ * (https://api.pixellab.ai/v2/openapi.json). A finished background job's
+ * `last_response` is untyped in the spec, so images are still located by
+ * searching the JSON; `GET /characters/{id}` (rotation_urls, animation frame
+ * URLs) and the character ZIP are the fallbacks. Every raw response is saved by
+ * the caller so a mismatch is easy to diagnose.
  */
 
 export const PIXELLAB_BASE_URL = 'https://api.pixellab.ai/v2';
@@ -24,29 +44,21 @@ export const PIXELLAB_DIRECTIONS = [
   'south-east',
 ] as const;
 
-export class PixelLabError extends Error {
-  constructor(
-    readonly status: number,
-    readonly body: string,
-    readonly endpoint: string
-  ) {
-    super(PixelLabError.describe(status, body, endpoint));
-  }
+const HINTS: Record<number, string> = {
+  401: 'invalid API key (check PIXELLAB_API_KEY in .env)',
+  402: 'not enough credits / generations on the PixelLab account',
+  403: 'resource belongs to another account',
+  404: 'not found',
+  409: 'conflict (e.g. that animation direction already exists)',
+  422: 'request validation failed',
+  423: 'resource still processing',
+  429: 'too many requests or concurrent jobs',
+  529: 'rate limited',
+};
 
-  static describe(status: number, body: string, endpoint: string): string {
-    const hint: Record<number, string> = {
-      401: 'invalid API key (check PIXELLAB_API_KEY in .env)',
-      402: 'not enough credits / generations on the PixelLab account',
-      403: 'resource belongs to another account',
-      404: 'not found',
-      409: 'conflict (e.g. that animation direction already exists)',
-      422: 'request validation failed',
-      423: 'resource still processing',
-      429: 'too many requests or concurrent jobs',
-      529: 'rate limited',
-    };
-    const detail = body.length > 800 ? body.slice(0, 800) + '…' : body;
-    return `PixelLab ${endpoint} → HTTP ${status}${hint[status] ? ` (${hint[status]})` : ''}: ${detail}`;
+export class PixelLabError extends ProviderError {
+  constructor(status: number, body: string, endpoint: string) {
+    super('PixelLab', status, body, endpoint, HINTS);
   }
 }
 
@@ -56,6 +68,8 @@ export type CharacterRequest = {
   description: string;
   imageSize: ImageSize;
   directions: 4 | 8;
+  /** standard = 1 generation; pro = higher quality, 10-25 generations */
+  mode?: 'standard' | 'pro';
   outline?: string;
   shading?: string;
   detail?: string;
@@ -77,15 +91,13 @@ export type AnimateRequest = {
   /** PixelLab direction names */
   directions?: string[];
   animationName?: string;
+  /** add directions to an existing animation instead of creating a new one */
+  animationGroupId?: string;
+  /** v3: keep the reference frame as frame 0 (PixelLab's default is true; ours is false) */
+  keepFirstFrame?: boolean;
   seed?: number;
   colorImage?: string;
   forceColors?: boolean;
-};
-
-export type JobState = {
-  id: string;
-  status: 'pending' | 'completed' | 'failed';
-  raw: unknown;
 };
 
 export type PixelLabClientOptions = {
@@ -99,11 +111,42 @@ export type PixelLabClientOptions = {
 const DONE = new Set(['completed', 'complete', 'succeeded', 'success', 'done', 'finished']);
 const FAILED = new Set(['failed', 'error', 'errored', 'cancelled', 'canceled']);
 
-export class PixelLabClient {
+const b64 = (buf: Buffer | string) => ({
+  type: 'base64',
+  base64: typeof buf === 'string' ? buf : buf.toString('base64'),
+  format: 'png',
+});
+
+/** PixelLab's `usage` object: { type: 'usd' | 'generations', usd, generations } */
+export function pixellabUsage(response: unknown): Usage | undefined {
+  const u = (response as Record<string, unknown> | undefined)?.usage as Record<string, unknown> | undefined;
+  if (!u || typeof u !== 'object') return undefined;
+  if (u.type === 'generations' && typeof u.generations === 'number') return { amount: u.generations, unit: 'generations' };
+  if (typeof u.usd === 'number') return { amount: u.usd, unit: 'usd', usd: u.usd };
+  if (typeof u.generations === 'number') return { amount: u.generations, unit: 'generations' };
+  return undefined;
+}
+
+/** The image endpoints spell the top detail level differently from the character endpoints */
+const imageDetail = (d?: string) => (d === 'high detail' ? 'highly detailed' : d);
+
+export class PixelLabClient implements Provider {
+  readonly name = 'pixellab' as const;
+  readonly capabilities: readonly Capability[] = [
+    'image',
+    'edit',
+    'remove-background',
+    'rotate',
+    'character',
+    'animate-character',
+    'balance',
+  ];
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
   readonly pollInterval: number;
+  /** style hints used by generateImage (set by the router from the style guide) */
+  imageStyle: { outline?: string; shading?: string; detail?: string; view?: string; model?: 'pixflux' | 'pro'; colorImage?: string } = {};
 
   constructor(opts: PixelLabClientOptions) {
     this.apiKey = opts.apiKey;
@@ -135,6 +178,11 @@ export class PixelLabClient {
     return { status: res.status, bytes: Buffer.from(await res.arrayBuffer()) };
   }
 
+  private async post(endpoint: string, body: Record<string, unknown>): Promise<Submitted> {
+    const { json } = await this.request('POST', endpoint, body);
+    return { endpoint, body, response: json, jobs: extractJobs(json), usage: pixellabUsage(json) };
+  }
+
   async balance(): Promise<unknown> {
     return (await this.request('GET', '/balance')).json;
   }
@@ -144,6 +192,7 @@ export class PixelLabClient {
     return stripUndefined({
       description: req.description,
       image_size: req.imageSize,
+      mode: req.mode,
       async_mode: true,
       outline: req.outline,
       shading: req.shading,
@@ -151,39 +200,36 @@ export class PixelLabClient {
       view: req.view,
       seed: req.seed,
       template_id: req.templateId,
-      color_image: req.colorImage ? { type: 'base64', base64: req.colorImage, format: 'png' } : undefined,
+      color_image: req.colorImage ? b64(req.colorImage) : undefined,
       force_colors: req.forceColors,
     });
   }
 
-  async createCharacter(req: CharacterRequest): Promise<{ endpoint: string; body: unknown; response: unknown }> {
-    const endpoint = `/create-character-with-${req.directions}-directions`;
-    const body = PixelLabClient.characterBody(req);
-    const { json } = await this.request('POST', endpoint, body);
-    return { endpoint, body, response: json };
+  async createCharacter(req: CharacterRequest): Promise<Submitted> {
+    return this.post(`/create-character-with-${req.directions}-directions`, PixelLabClient.characterBody(req));
   }
 
   static animateBody(req: AnimateRequest): Record<string, unknown> {
+    const v3 = req.mode === 'v3';
     return stripUndefined({
       character_id: req.characterId,
       mode: req.mode,
-      action_description: req.mode === 'v3' ? req.actionDescription : undefined,
-      template_animation_id: req.mode === 'template' ? req.templateAnimationId : undefined,
-      frame_count: req.mode === 'v3' ? req.frameCount : undefined,
+      action_description: v3 ? req.actionDescription : undefined,
+      template_animation_id: !v3 ? req.templateAnimationId : undefined,
+      frame_count: v3 ? req.frameCount : undefined,
+      keep_first_frame: v3 ? !!req.keepFirstFrame : undefined,
       directions: req.directions,
       animation_name: req.animationName,
+      animation_group_id: req.animationGroupId,
       async_mode: true,
       seed: req.seed,
-      color_image: req.colorImage ? { type: 'base64', base64: req.colorImage, format: 'png' } : undefined,
+      color_image: req.colorImage ? b64(req.colorImage) : undefined,
       force_colors: req.forceColors,
     });
   }
 
-  async animateCharacter(req: AnimateRequest): Promise<{ endpoint: string; body: unknown; response: unknown }> {
-    const endpoint = '/animate-character';
-    const body = PixelLabClient.animateBody(req);
-    const { json } = await this.request('POST', endpoint, body);
-    return { endpoint, body, response: json };
+  async animateCharacter(req: AnimateRequest): Promise<Submitted> {
+    return this.post('/animate-character', PixelLabClient.animateBody(req));
   }
 
   async getCharacter(characterId: string): Promise<unknown> {
@@ -197,27 +243,105 @@ export class PixelLabClient {
       id: jobId,
       status: DONE.has(status) ? 'completed' : FAILED.has(status) ? 'failed' : 'pending',
       raw: json,
+      usage: pixellabUsage(json),
     };
   }
 
   /** Poll until every job finishes or the deadline passes. */
-  async waitForJobs(
-    jobIds: string[],
-    timeoutMs: number,
-    onProgress?: (done: number, total: number) => void
-  ): Promise<{ finished: JobState[]; pending: string[] }> {
-    const deadline = Date.now() + timeoutMs;
-    const finished = new Map<string, JobState>();
-    let remaining = [...jobIds];
-    while (remaining.length) {
-      const states = await Promise.all(remaining.map(id => this.getJob(id)));
-      for (const s of states) if (s.status !== 'pending') finished.set(s.id, s);
-      remaining = remaining.filter(id => !finished.has(id));
-      onProgress?.(finished.size, jobIds.length);
-      if (!remaining.length || Date.now() + this.pollInterval > deadline) break;
-      await sleep(this.pollInterval);
+  waitForJobs(jobIds: string[], timeoutMs: number, onProgress?: (done: number, total: number) => void) {
+    return pollJobs(id => this.getJob(id), jobIds, timeoutMs, this.pollInterval, onProgress);
+  }
+
+  async cancelJob(jobId: string): Promise<void> {
+    await this.request('DELETE', `/background-jobs/${encodeURIComponent(jobId)}`);
+  }
+
+  jobPayload(job: JobState): unknown {
+    return jobPayload(job);
+  }
+
+  async resultImages(payload: unknown): Promise<ResultImage[]> {
+    const out: ResultImage[] = [];
+    for (const img of collectImages(payload)) {
+      out.push({ png: await this.materialise(img), direction: matchDirection(img.key) ?? matchDirection(img.path) });
     }
-    return { finished: jobIds.filter(id => finished.has(id)).map(id => finished.get(id)!), pending: remaining };
+    return out;
+  }
+
+  /** /create-image-pixflux (synchronous) or /generate-image-v2 (Pro, background job) */
+  async generateImage(req: ImageRequest): Promise<Submitted> {
+    const style = this.imageStyle;
+    const clamp = (n: number, max: number) => Math.max(16, Math.min(max, Math.round(n)));
+    if (style.model === 'pro' || req.styleImage || req.references?.length || req.palette?.length) {
+      const sized = async (buf: Buffer) => ({ image: b64(buf), size: await imageSize(buf) });
+      return this.post(
+        '/generate-image-v2',
+        stripUndefined({
+          description: req.prompt,
+          image_size: { width: clamp(req.size.width, 792), height: clamp(req.size.height, 688) },
+          seed: req.seed,
+          no_background: req.transparent ?? true,
+          reference_images: req.references?.length ? await Promise.all(req.references.slice(0, 4).map(sized)) : undefined,
+          style_image: req.styleImage ? await sized(req.styleImage) : undefined,
+          target_palette: req.palette?.length ? { colors: req.palette.slice(0, 256) } : undefined,
+        })
+      );
+    }
+    return this.post(
+      '/create-image-pixflux',
+      stripUndefined({
+        description: req.prompt,
+        image_size: { width: clamp(req.size.width, 400), height: clamp(req.size.height, 400) },
+        no_background: req.transparent ?? true,
+        outline: style.outline,
+        shading: style.shading,
+        detail: imageDetail(style.detail),
+        view: style.view,
+        direction: req.direction,
+        color_image: style.colorImage ? b64(style.colorImage) : undefined,
+        seed: req.seed,
+      })
+    );
+  }
+
+  /** /edit-image (background job). No mask support on this endpoint. */
+  async editImage(req: EditRequest): Promise<Submitted> {
+    if (req.mask) throw new Error('PixelLab /edit-image takes no mask; use provider "openai" or "ludo" for masked edits.');
+    const size = await imageSize(req.image);
+    return this.post(
+      '/edit-image',
+      stripUndefined({
+        image: b64(req.image),
+        image_size: size,
+        description: req.prompt,
+        width: Math.max(16, Math.min(400, req.size.width)),
+        height: Math.max(16, Math.min(400, req.size.height)),
+        seed: req.seed,
+        no_background: req.transparent ?? true,
+      })
+    );
+  }
+
+  /** /remove-background (synchronous) */
+  async removeBackground(req: RemoveBackgroundRequest): Promise<Submitted> {
+    const size = await imageSize(req.image);
+    return this.post(
+      '/remove-background',
+      stripUndefined({
+        image: b64(req.image),
+        image_size: size,
+        background_removal_task: 'remove_complex_background',
+        text: req.hint,
+      })
+    );
+  }
+
+  /** /generate-8-rotations-v3: all 8 directions from one reference frame (background job) */
+  async rotate(req: RotateRequest): Promise<Submitted> {
+    return this.post(
+      '/generate-8-rotations-v3',
+      stripUndefined({ first_frame: b64(req.image), description: req.description, no_background: true })
+    );
   }
 
   /** ZIP of the character with rotations and animations. Retries while 423 (still processing). */
@@ -237,7 +361,12 @@ export class PixelLabClient {
     }
   }
 
-  materialise = (img: Parameters<typeof materialise>[0]) => materialise(img, this.fetchImpl);
+  materialise = (img: FoundImage) => materialise(img, this.fetchImpl);
+
+  /** Download a plain URL (character detail frames) */
+  async download(url: string): Promise<Buffer> {
+    return materialise({ path: url, url }, this.fetchImpl);
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -265,6 +394,46 @@ export function extractJobs(response: unknown): { jobId: string; direction?: str
   if (!out.length) {
     const single = findString(r, ['background_job_id', 'job_id']);
     if (single) out.push({ jobId: single });
+  }
+  return out;
+}
+
+/**
+ * Rotation image URLs from GET /characters/{id}: { rotation_urls: { south: url, ... } }.
+ * Null until the character's status is 'completed'.
+ */
+export function detailRotations(detail: unknown): Map<string, string> {
+  const out = new Map<string, string>();
+  const urls = (detail as Record<string, unknown> | undefined)?.rotation_urls;
+  if (urls && typeof urls === 'object') {
+    for (const [k, v] of Object.entries(urls as Record<string, unknown>)) {
+      const dir = matchDirection(k);
+      if (dir && typeof v === 'string' && v) out.set(dir, v);
+    }
+  }
+  return out;
+}
+
+/**
+ * Frame URLs of one animation from GET /characters/{id}, by direction.
+ * Matches the animation_group_id when known, else the display name or type.
+ */
+export function detailAnimationFrames(
+  detail: unknown,
+  match: { groupId?: string; name?: string }
+): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const groups = (detail as Record<string, unknown> | undefined)?.animations;
+  if (!Array.isArray(groups)) return out;
+  const g = (groups as Record<string, unknown>[]).find(
+    a =>
+      (match.groupId && a.animation_group_id === match.groupId) ||
+      (!match.groupId && match.name && (a.display_name === match.name || a.animation_type === match.name))
+  );
+  if (!g || !Array.isArray(g.directions)) return out;
+  for (const d of g.directions as Record<string, unknown>[]) {
+    const dir = matchDirection(String(d.direction ?? ''));
+    if (dir && Array.isArray(d.frames)) out.set(dir, (d.frames as unknown[]).map(String));
   }
   return out;
 }
@@ -380,12 +549,3 @@ export function parseCharacterZip(zip: Buffer): ParsedCharacterZip {
   return result;
 }
 
-// -----------------------------------------------------------------------------
-
-function stripUndefined(o: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
-}
-
-function sleep(ms: number) {
-  return new Promise(r => setTimeout(r, ms));
-}

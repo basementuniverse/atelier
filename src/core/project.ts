@@ -8,6 +8,9 @@ import {
   type AnimationSpec,
 } from './schema.js';
 import { defaultMirror, resolveDirections } from './directions.js';
+import { AtelierDb, type PendingOp } from './db.js';
+
+export type { PendingOp } from './db.js';
 
 export type FrameStage = 'raw' | 'frames';
 
@@ -24,21 +27,9 @@ export type ProvenanceEntry = {
   cost?: unknown;
 };
 
-export type PendingOp = {
-  id: string;
-  kind: 'character' | 'animation';
-  provider: 'pixellab';
-  createdAt: string;
-  animation?: string;
-  /** provider direction name per job id */
-  jobs: { jobId: string; direction?: string }[];
-  characterId?: string;
-  frameCount?: number;
-  keepFirstFrame?: boolean;
-  request: unknown;
-};
-
 export const ART_DIR = 'art';
+
+const GITIGNORE_LINES = ['assets/*/sources/', '.atelier/*.db*'];
 
 export function newId(prefix: string): string {
   const t = Date.now().toString(36);
@@ -68,7 +59,8 @@ export function deepMerge<T>(base: T, patch: unknown): T {
   }
   const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
   for (const [k, v] of Object.entries(patch as Record<string, unknown>)) {
-    out[k] = v === null ? undefined : deepMerge(out[k], v);
+    if (v === null) delete out[k];
+    else out[k] = deepMerge(out[k], v);
   }
   return out as T;
 }
@@ -76,6 +68,8 @@ export function deepMerge<T>(base: T, patch: unknown): T {
 export class Project {
   readonly root: string;
   readonly art: string;
+  private _db?: AtelierDb;
+  private _sessionId?: string;
 
   constructor(root: string) {
     this.root = path.resolve(root);
@@ -118,6 +112,12 @@ export class Project {
   }
   sourcesDir(id: string, genId: string) {
     return path.join(this.assetDir(id), 'sources', genId);
+  }
+  candidatesDir(id: string, genId: string) {
+    return path.join(this.assetDir(id), 'candidates', genId);
+  }
+  get dbFile() {
+    return path.join(this.internalDir, 'atelier.db');
   }
   /** Path relative to the project root, for display */
   rel(p: string) {
@@ -184,12 +184,19 @@ export class Project {
       }
     }
     const gitignore = path.join(this.art, '.gitignore');
-    if (!fs.existsSync(gitignore)) {
-      // Provider downloads can be large; keep them out of git by default.
-      fs.writeFileSync(gitignore, '# Atelier\nassets/*/sources/\n');
-      created.push(this.rel(gitignore));
-    }
+    if (!fs.existsSync(gitignore)) created.push(this.rel(gitignore));
+    this.ensureGitignore();
     return { created };
+  }
+
+  /** Provider downloads can be large, and the job/ledger DB is local state: keep both out of git. */
+  private ensureGitignore(): void {
+    const gitignore = path.join(this.art, '.gitignore');
+    const current = fs.existsSync(gitignore) ? fs.readFileSync(gitignore, 'utf8') : '# Atelier\n';
+    const missing = GITIGNORE_LINES.filter(l => !current.split('\n').includes(l));
+    if (missing.length) {
+      fs.writeFileSync(gitignore, current.replace(/\n?$/, '\n') + missing.join('\n') + '\n');
+    }
   }
 
   config(): ProjectConfig {
@@ -200,6 +207,12 @@ export class Project {
   styleGuide(): StyleGuide {
     this.assertInitialised();
     return StyleGuide.parse(readJson(this.styleGuideFile));
+  }
+
+  updateConfig(patch: unknown): ProjectConfig {
+    const next = ProjectConfig.parse(deepMerge(this.config(), patch));
+    writeJson(this.configFile, next);
+    return next;
   }
 
   updateStyleGuide(patch: unknown): StyleGuide {
@@ -330,22 +343,58 @@ export class Project {
   }
 
   // ---------------------------------------------------------------------------
-  // Pending provider jobs
+  // Database: jobs, ledger, sessions, human requests
   // ---------------------------------------------------------------------------
 
-  pendingFile(id: string) {
-    return path.join(this.assetDir(id), 'pending.json');
+  /** The project's SQLite database, opened on first use. */
+  db(): AtelierDb {
+    if (!this._db) {
+      this.assertInitialised();
+      this.ensureGitignore();
+      this._db = new AtelierDb(this.dbFile);
+      this.migratePendingFiles(this._db);
+    }
+    return this._db;
   }
 
+  /** One session per Project instance (i.e. per MCP server process or CLI run); budgets apply per session. */
+  sessionId(): string {
+    if (!this._sessionId) {
+      this._sessionId = newId('ses');
+      this.db().startSession(this._sessionId);
+    }
+    return this._sessionId;
+  }
+
+  close(): void {
+    this._db?.close();
+    this._db = undefined;
+  }
+
+  /** Phase 0 kept pending jobs in assets/<id>/pending.json; move them into the jobs table. */
+  private migratePendingFiles(db: AtelierDb): void {
+    if (!fs.existsSync(this.assetsDir)) return;
+    for (const id of fs.readdirSync(this.assetsDir)) {
+      const f = path.join(this.assetDir(id), 'pending.json');
+      if (!fs.existsSync(f)) continue;
+      for (const op of readJson<PendingOp[]>(f)) db.putJob(id, op);
+      fs.rmSync(f);
+    }
+  }
+
+  /** Provider jobs not yet collected for an asset, oldest first */
   pending(id: string): PendingOp[] {
-    const f = this.pendingFile(id);
-    return fs.existsSync(f) ? readJson<PendingOp[]>(f) : [];
+    return this.db()
+      .jobs({ assetId: id, status: 'pending' })
+      .map(j => j.op);
   }
 
-  setPending(id: string, ops: PendingOp[]): void {
-    const f = this.pendingFile(id);
-    if (ops.length === 0) fs.rmSync(f, { force: true });
-    else writeJson(f, ops);
+  addPending(assetId: string, op: PendingOp): void {
+    this.db().putJob(assetId, op);
+  }
+
+  finishPending(op: PendingOp, status: 'done' | 'failed' | 'cancelled', error?: string): void {
+    this.db().setJobStatus(op.id, status, error);
   }
 
   // ---------------------------------------------------------------------------

@@ -1,8 +1,8 @@
 # Atelier — Specification
 
-Status as of 23 Oct 2026: **Phase 0 built; not yet run against the live PixelLab API.**
+Status as of 24 Oct 2026: **Phase 1 built.** It is tested offline against fake provider APIs built from each provider's published OpenAPI spec, and the web app was checked in a real browser. **No provider has been called live yet** (see §9 and §12).
 
-This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phase 0 is built, and the plan for Phase 1 onwards. For installing and configuring Atelier, see [SETUP.md](./SETUP.md).
+This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0 and 1 are built, and the plan for Phase 2 onwards. For installing and configuring Atelier, see [SETUP.md](./SETUP.md).
 
 ---
 
@@ -19,7 +19,7 @@ Atelier is a local MCP server for producing 2D game art with AI. It owns everyth
 
 Pixel generation is delegated to hosted providers. Atelier talks to them through their REST APIs, behind one tool surface.
 
-A companion web app (Phase 1) is served from the same process. It handles the steps that need a human: picking from a gallery, posing a skeleton, painting a mask, approving an asset, and checking usage.
+A companion web app is served from the same process. It handles the steps that need a human: picking from a gallery, approving an asset, dragging pivots, and checking usage. Posing a skeleton (Phase 3) and painting a mask (Phase 2) will join it.
 
 ### Goals
 
@@ -28,7 +28,7 @@ A companion web app (Phase 1) is served from the same process. It handles the st
 - Output drops straight into a game that uses `content-manager`, `texture-atlas`, `sprite`, `tile-map` and `animation`, with no hand-editing of JSON.
 - Consistency is enforced by the project, not by prompt wording: style guide, palette lock, fixed canvas, pivot and baseline per asset.
 - Human-in-the-loop is a first-class step.
-- Cost is visible and capped per session (Phase 1).
+- Cost is visible and capped per session.
 
 ### Non-goals (for now)
 
@@ -53,7 +53,10 @@ A companion web app (Phase 1) is served from the same process. It handles the st
 | Mirroring | By default, east-facing directions are horizontal flips of the west-facing ones (`{e: w, ne: nw, se: sw}`, `{right: left}`). It can be turned off per asset. |
 | Resolution | Each game's style guide sets `resolution.workingScale` and `downscaleKernel`. Providers draw at canvas × workingScale, and normalisation scales down. |
 | Licensing | Output is used only as game content. PixelLab forbids using its output to train other models; this is noted in the README. |
-| Persistence | Plain files in the game repo are the source of truth. Phase 0 uses JSONL for provenance; SQLite arrives in Phase 1 for jobs, the cost ledger and gallery sessions. |
+| Persistence | Plain files in the game repo are the source of truth. Provenance is JSONL (checked in). Jobs, the cost ledger, sessions and human requests are in SQLite (`art/.atelier/atelier.db`, gitignored), through `node:sqlite`, so there's no native build. |
+| Routing | `style.render` picks the provider: pixel → PixelLab, Ludo, OpenAI; painted / prerendered-3d → Ludo, OpenAI, PixelLab. The first provider in that order with a key and the capability wins. Every generation tool takes an optional `provider`. |
+| Web app | Runs inside the MCP process, on `127.0.0.1:4870` (or the next free port up to +20). `atelier web` runs it on its own when no MCP server is up. The client is Preact + htm loaded through an import map, with no build step. This replaces the earlier Vite plan: one less toolchain, and `npm install` still builds everything. |
+| Budgets | A session is one `Project` instance, i.e. one MCP server process or one CLI run. Caps are `budgets.perSessionUsd` and `budgets.perSessionUnits` (`"ludo:credits"`, `"pixellab:generations"`). Non-USD units convert to USD through `budgets.usdPerUnit`. |
 
 ---
 
@@ -61,52 +64,70 @@ A companion web app (Phase 1) is served from the same process. It handles the st
 
 ```
  Claude (agent)                         You (built-in browser)
-      │ tool calls (stdio)                    │ picks, poses, masks (HTTP, Phase 1)
+      │ tool calls (stdio)                    │ picks, reviews, pivots (HTTP)
 ┌─────▼────────────────────────────────────────▼──────────────┐
 │ Atelier: one Node process                                   │
-│  MCP tools  │ companion web app (localhost)                 │
+│  MCP tools  │ companion web app (127.0.0.1, same DB)        │
 │  ───────────┴────────────────────────────────────────────── │
 │  provider router │ image ops (local) │ QA + exporter        │
 └───────┬──────────────────────────────────────┬──────────────┘
         │ REST                                 │ writes
-  PixelLab · Ludo · OpenAI · Replicate   <game>/art/  →  game's content list
+  PixelLab · Ludo · OpenAI (· Replicate)  <game>/art/  →  game's content list
 ```
 
-- **Provider adapters** sit behind one router. The router picks a provider by the style guide's `render` value and by capability, injects the style guide, and (from Phase 1) records cost.
+- **Provider adapters** implement one `Provider` interface (`src/providers/provider.ts`) and sit behind a router (`Providers` in `registry.ts`). The router picks a provider by the style guide's `render` value and by capability, and copies the style guide's provider settings onto the client before each call.
+- **The pipeline** (`core/pipeline.ts`) wraps every paid call the same way. It checks the budget, submits, and saves the request and response to `sources/`. It records provenance and cost, then either imports a synchronous result or writes a pending job and waits. Finished results land in `raw/` or `candidates/`, mirrored.
 - **REST, not the vendors' MCP servers.** One MCP server calling another cannot share budgets, provenance or file paths, and Claude would see overlapping tool sets.
 - **Deterministic work runs locally and costs nothing:** normalise, mirror, slice, quantise, QA, export. It uses `sharp` plus hand-written RGBA loops where exactness matters.
 - **ML steps with no good JS option** (matting, depth → normals, layer decomposition) go to Replicate or, optionally, a Python sidecar.
 
 ---
 
-## 4. Code layout (Phase 0)
+## 4. Code layout
 
 ```
 src/
-  cli.ts                 atelier mcp | init | status | normalise | sheet | export | balance
-  mcp/server.ts          MCP tool registrations (zod schemas, text + image results)
+  cli.ts                 atelier mcp | web | init | status | normalise | sheet | qa | export | export-project | usage | balance
+  mcp/server.ts          MCP tool registrations (zod schemas, text + image results); starts the web app
   core/
     env.ts               .env loading (process.loadEnvFile), key lookup, stderr logger
-    schema.ts            zod schemas: ProjectConfig, StyleGuide, AssetRecord, AnimationSpec
-    project.ts           Project class: paths, init, config/style/asset IO, frames IO, pending ops, provenance
+    schema.ts            zod schemas: ProjectConfig, StyleGuide (+ ludo/openai provider styles), AssetRecord, AnimationSpec
+    project.ts           Project class: paths, init, config/style/asset IO, frames IO, DB + session, provenance
+    db.ts                SQLite (node:sqlite): jobs, ledger, sessions, human_requests; PendingOp / JobTarget types
+    costs.ts             Usage type, recordCost, budgetStatus, assertBudget (BudgetError)
+    pipeline.ts          runOp / collectPending / cancelPending; result importers (generic images, sheets,
+                         PixelLab characters + animations with documented fallbacks); fit, mirror, prompts
+    ops.ts               generateCharacter, animateFromPrompt (PixelLab or Ludo), animateFromKeyframes, importFrames,
+                         normaliseAsset (+ palette enforcement), contact sheet, quantise, palette extract, GIF, retime
+    generate.ts          generateImage / variations, candidates, generateRotation, editImage, removeBackground,
+                         generateCharacterFromImage (non-PixelLab characters)
+    qa.ts                qaWalkCycle, qaReport
+    human.ts             pick / review requests: create, submit (applies the result), wait, cancel
     directions.ts        presets, provider direction mapping, default mirror map
-    ops.ts               workflows: generateCharacter, animateFromPrompt, collectPending,
-                         importFrames, normaliseAsset, applyMirror, assetContactSheet
   providers/
-    pixellab.ts          PixelLab v2 client, job polling, response parsing, character ZIP parsing
+    provider.ts          Provider interface, capabilities, request types, pollJobs, ProviderError
+    registry.ts          Providers: lazy clients from .env keys, routing by render + capability, style injection
+    pixellab.ts          PixelLab v2 client (Provider + character endpoints), usage, character detail parsing, ZIP
+    ludo.ts              Ludo client: images, edit, background removal, rotate, animate (+ keyframes)
+    openai.ts            OpenAI Images client: generate, edit (multipart), token-priced usage
     images.ts            find/decode images in loosely typed provider JSON
   image/
-    raw.ts               RGBA decode/encode, alpha bbox, blit, flips, resize
+    raw.ts               RGBA decode/encode, alpha bbox, blit, flips, resize, imageSize
     normalise.ts         frame normalisation + drift report
+    fit.ts               fit any-size provider output onto the working canvas (trim, scale, stand on the baseline)
+    palette.ts           palette files, median-cut extraction, quantise (redmean), off-palette / soft-alpha ratios
+    gif.ts               animated GIF (sharp join)
     sheet.ts             grid slicing/assembly, contact sheets
   export/
-    export.ts            sheet + texture-atlas/sprite options + content list fragment
+    export.ts            sheet + texture-atlas/sprite options + content list fragment; exportProject
     preview.ts           standalone preview HTML using the real packages
-test/                    vitest: normalise, PixelLab pipeline (mocked API), export naming, MCP tools
+  web/server.ts          node:http JSON API + static client; Host/Origin checks
+web/                     client: index.html (import map), app.js (Preact + htm), style.css
+test/                    vitest, no network: fakes.ts (Ludo, OpenAI), pixellab, ludo, openai, qa, web, export, normalise, mcp
 scripts/verify-preview.mjs   headless check of a preview page (needs Playwright)
 ```
 
-Stack: Node ≥ 20.12, ESM, TypeScript (strict, NodeNext), `@modelcontextprotocol/sdk` 1.x, `zod` 4, `sharp`, `fflate`, `vitest`.
+Stack: Node ≥ 22.13 (`node:sqlite`), ESM, TypeScript (strict, NodeNext), `@modelcontextprotocol/sdk` 1.x, `zod` 4, `sharp`, `fflate`, `preact` + `htm` (client only), `vitest`.
 
 ---
 
@@ -118,20 +139,23 @@ Stack: Node ≥ 20.12, ESM, TypeScript (strict, NodeNext), `@modelcontextprotoco
   .gitignore                       ignores assets/*/sources/
   style/style-guide.json           StyleGuide
   style/refs/                      reference images
+  style/palette.hex, palette.png   palette (palette_extract), optional
   assets/<id>/
     asset.json                     AssetRecord
-    pending.json                   provider jobs not yet collected (absent when none)
     sources/<genId>/               request.json, response.json, job-*.json, downloaded PNGs/ZIPs — never modified
-    raw/<anim>/<dir>/0001.png      frames as generated or imported
+    candidates/<genId>/01.png …    variations waiting to be picked, + target.json (where a pick goes)
+    raw/<anim>/<dir>/0001.png      frames as generated or imported (provider output fitted to canvas × workingScale)
     frames/<anim>/<dir>/0001.png   normalised frames: fixed canvas, pivot, baseline
-  exports/<id>/                    <id>.png, <id>.content.json, <id>.preview.html
-  .atelier/provenance.jsonl        one JSON line per generation/operation
+  exports/<id>/                    <id>.png, <id>.content.json, <id>.preview.html, <id>_<anim>_<dir>.gif
+  exports/content.json             export_project: every exported asset's items
+  .atelier/provenance.jsonl        one JSON line per generation/operation (checked in)
+  .atelier/atelier.db              jobs, cost ledger, sessions, human requests (gitignored)
 ```
 
 **Pipeline stages:**
 
 1. `sources/` keeps provider output exactly as received.
-2. `raw/` holds frames split by animation and direction, unaligned.
+2. `raw/` holds frames split by animation and direction, unaligned. Output from providers that can't draw at an exact size (Ludo, OpenAI) is trimmed, scaled to fit canvas × `workingScale` (90% fill) and stood on the scaled pivot/baseline (`image/fit.ts`). Images that are already the right size are left exactly as they are.
 3. `frames/` holds frames that are normalised and ready to pack.
 4. `exports/` holds the game-ready output.
 
@@ -152,13 +176,18 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
     "imageUrlPrefix": "./art/exports/",
     "processors": { "textureAtlas": "textureAtlas", "sprite": "sprite", "tileMap": "tileMap" }
   },
-  "budgets": { "perSessionUsd": 5 }
+  "budgets": {
+    "perSessionUsd": 5,
+    "perSessionUnits": { "ludo:credits": 200, "pixellab:generations": 40 },
+    "usdPerUnit": { "ludo:credits": 0.02 }
+  },
+  "web": { "enabled": true, "port": 4870 }
 }
 ```
 
 - `imageUrlPrefix` is how the game requests the sheet PNG, relative to the page that loads the content list.
 - `processors` holds the names the game registered in `ContentManager.initialise({ processors })`.
-- `budgets` is parsed now and enforced from Phase 1.
+- `budgets` are enforced per session (see §2). Units without a `usdPerUnit` rate count as $0 against `perSessionUsd`, but `perSessionUnits` still caps them. `project_config_update` edits this file.
 
 ### 6.2 `style/style-guide.json` (StyleGuide)
 
@@ -174,7 +203,10 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
   "resolution": { "workingScale": 1, "downscaleKernel": "nearest" },
   "references": [],
   "providerStyle": {
-    "pixellab": { "outline": "selective outline", "shading": "basic shading", "detail": "medium detail", "view": "low top-down", "colorImage": "palette.png", "forceColors": false }
+    "pixellab": { "outline": "selective outline", "shading": "basic shading", "detail": "medium detail", "view": "low top-down",
+                  "colorImage": "palette.png", "forceColors": false, "characterMode": "standard", "imageModel": "pixflux" },
+    "ludo": { "artStyle": "Hand-Painted", "perspective": "High Angle", "styleImage": "refs/look.png", "animateModel": "forge", "animateDuration": 3 },
+    "openai": { "model": "gpt-image-2.5-flare", "editModel": "gpt-image-2.5-sunburst", "quality": "medium", "background": "transparent" }
   },
   "notes": ""
 }
@@ -182,8 +214,10 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 
 - `render`: `pixel | painted | prerendered-3d`.
 - `projection`: `three-quarter | side | top-down | abstract`.
-- `palette.enforce`: `quantise | warn | off`. Enforcement is not implemented yet (Phase 1).
-- PixelLab enums are validated by zod. Add `providerStyle.ludo` and `providerStyle.openai` in Phase 1.
+- `palette.enforce`: `quantise | warn | off`. With `quantise`, `normalise_frames` snaps every normalised frame to the palette (and alpha to 0/255 for pixel art). With `warn`, it flags frames with more than 1% off-palette pixels. `qa_report` checks either way.
+- PixelLab `detail` follows the character endpoints (`low detail | medium detail | high detail`); `highly detailed` is accepted and mapped. `characterMode: pro` costs 10–25 generations per character. `imageModel: pro` uses `/generate-image-v2`, which also takes `target_palette`, style images and references.
+- Ludo `artStyle` / `perspective` default from `render` / `projection` (pixel → 16-Bit, painted → Hand-Painted, prerendered-3d → Stylized 3D; three-quarter → High Angle, top-down → Top-Down, side → Side-Scroll). `styleImage` routes images through `/assets/image/style`.
+- OpenAI models must support `background: transparent`. `gpt-image-2` does not; the 2.5 models do.
 
 ### 6.3 `assets/<id>/asset.json` (AssetRecord)
 
@@ -205,24 +239,45 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
   },
   "attachmentPoints": { "hand-right": { "x": 44, "y": 40 } },
   "status": "draft",
-  "provider": { "pixellab": { "characterId": "…" } },
+  "reviewNotes": "make the shield bigger",
+  "provider": { "pixellab": { "characterId": "…", "animationGroups": { "walk": "…" } } },
   "history": ["gen_…", "op_…"]
 }
 ```
 
 - **Defaults:** `baselineY = height − max(2, round(height/16))` and `pivot = (floor(width/2), baselineY)`.
 - **`mode`** uses the values of `sprite`'s `SpriteAnimationRepeatMode`: `repeat`, `play-once-and-stop` and `play-once-and-reset`.
-- **`contacts`** lists the frames where a foot is planted. It is reserved for the Phase 1 walk-cycle QA.
+- **`contacts`** lists the 0-based frames where a foot is planted. `qa_walk_cycle` checks them, and suggests them when unset.
+- **`reviewNotes`** holds the notes from the last `human_review`. `status` changes there or through `asset_update` / the web app.
+- **`animationGroups`** maps our animation names to PixelLab `animation_group_id`s, used to find frames in `GET /characters/{id}`.
 - **`attachmentPoints`** are in canvas pixels. Export converts them to offsets from the pivot. Per-frame keyframes are Phase 1.
 
-### 6.4 `pending.json` (PendingOp[])
+### 6.4 Jobs, ledger and human requests (`.atelier/atelier.db`)
+
+| Table | Holds |
+| --- | --- |
+| `jobs` | One row per op (`gen_…`): asset, provider, kind (`character`, `animation`, `image`, `rotation`, `edit`, `remove-background`), status (`pending`, `done`, `failed`, `cancelled`), and the `PendingOp` JSON (provider job ids with directions, character id, animation group, frame count, `target`). Synchronous ops are stored as `done` too, for history. |
+| `ledger` | One row per paid call: session, provider, op, asset, `amount` + `unit` (`usd`, `credits`, `generations`), estimated `usd` (null when there's no rate), `estimated` flag. |
+| `sessions` | Session id, start time, pid. |
+| `human_requests` | `hum_…` rows: kind (`pick`, `review`), asset, status (`pending`, `done`, `cancelled`), title, payload, result. |
 
 ```json
-[{ "id": "gen_…", "kind": "animation", "provider": "pixellab", "animation": "walk",
-   "jobs": [{ "jobId": "…", "direction": "south" }], "characterId": "…", "frameCount": 8, "request": { } }]
+{ "id": "gen_…", "kind": "animation", "provider": "ludo", "animation": "walk",
+  "jobs": [{ "jobId": "…", "direction": "south" }], "target": { "stage": "raw", "animation": "walk", "sheet": true },
+  "costRecorded": true, "request": { } }
 ```
 
-A pending op is written before polling starts. `asset_collect` resumes it, so a timeout never loses work. Phase 1 moves this into SQLite as a project-wide job queue, but should keep the same semantics.
+A pending op is written before polling starts, and `job_wait` (or `asset_collect`) resumes it, so a timeout never loses work. Phase 0's `assets/<id>/pending.json` files are imported into `jobs` the first time the DB opens, then deleted.
+
+**Where costs come from:**
+
+| Provider | Source |
+| --- | --- |
+| PixelLab | `usage: { type: 'usd' \| 'generations', usd, generations }` on create responses and on background jobs |
+| Ludo | `credits_charged` on the 202 job (refunded to 0 if it fails) |
+| OpenAI | token `usage` × the price table in `providers/openai.ts` |
+
+The cost is taken from the submit response when it's there, otherwise summed from the finished jobs.
 
 ### 6.5 Provenance (`.atelier/provenance.jsonl`)
 
@@ -232,7 +287,7 @@ Each line looks like this:
 { id, time, assetId?, op, provider?, endpoint?, request?, outputs?, note?, cost? }
 ```
 
-The id is also appended to `asset.history`. Requests are stored with image payloads redacted.
+The id is also appended to `asset.history`. Requests are stored with image payloads redacted. `cost` holds the provider's usage for generations.
 
 ### 6.6 Skeleton (Phase 3, designed but not built)
 
@@ -272,6 +327,20 @@ The id is also appended to `asset.history`. Requests are stored with image paylo
    - Per frame: `offset`, `driftX` (content centre − pivot.x), `driftY` (lowest row − baseline, negative means floating), content size, clipped pixels and flags. A frame is flagged when |driftY| > `tolerance` (default 1), when content is clipped, when it is larger than the canvas, or when it is empty.
    - Per set: `wobbleX` and `bounceY` (the range of each across the frames).
 6. **Mirror.** Mirror targets are skipped during normalisation and produced afterwards by `flipAroundColumn(img, pivot.x)`, a mirror about the pivot column. At the `raw` stage a plain full-canvas flop is used instead.
+
+### Palette (`src/image/palette.ts`)
+
+- **Palette files** have one `#rrggbb` per line, with `;` or `//` comments. `palette_extract` also writes a 1px strip PNG, which PixelLab takes as `color_image`.
+- **Extraction** uses median cut over all frames' opaque pixels, weighted by count, so the palette is shared across frames. When there are no more distinct colours than the limit, they are kept as they are.
+- **Quantising** maps each pixel to the nearest palette colour by "redmean" weighted RGB distance, cached per colour. For pixel art, alpha is snapped to 0 or 255 at 128.
+
+### QA (`src/core/qa.ts`)
+
+- **`qa_walk_cycle`** checks each non-mirrored direction of one animation's normalised frames. It measures:
+  - the lowest opaque row on each contact frame against the baseline, and whether any non-contact frame reaches lower than the contacts;
+  - the loop seam: the last → first frame difference against the median step (flagged above 1.75× and above 1.25× the largest in-cycle step, or below 0.15× for a held frame);
+  - silhouette area wobble (flagged above 15%) and centre-x sway.
+- **`qa_report`** runs every check for an asset: no normalised frames, empty or mis-sized frames, content touching the canvas edge, soft alpha in pixel art (over 2% of visible pixels), off-palette colours, missing directions, frame counts that differ between directions, and walk-cycle QA for `walk`/`run` or any animation with contacts. The status is `pass`, `warn` or `fail`.
 
 ### Contact sheet (`src/image/sheet.ts`)
 
@@ -319,49 +388,49 @@ It sets `window.__atelierPreview = { ok, sprites, error }` for headless checks.
 
 ## 9. Providers
 
-### 9.1 PixelLab — implemented, unverified against the live API
+All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 2026) and tested against fakes. **None has been called live yet.** The first live run of each should be checked by reading `sources/<genId>/` (request, response, job payloads).
+
+### 9.1 PixelLab — implemented from the OpenAPI spec, unverified live
 
 - **Base URL:** `https://api.pixellab.ai/v2`, with `Authorization: Bearer <PIXELLAB_API_KEY>`.
+- **Spec:** `https://api.pixellab.ai/v2/openapi.json` is now readable in full, and `llms.txt` lists the recommended endpoint for each task.
 - **Images:** sent as `{ "type": "base64", "base64": "…", "format": "png" }`. Sizes are `{ width, height }`.
 - **Enums:**
   - `view`: `side | low top-down | high top-down`
   - `outline`: `single color black outline | single color outline | selective outline | lineless`
   - `shading`: `flat | basic | medium | detailed | highly detailed` (each followed by "shading")
-  - `detail`: `low detail | medium detail | highly detailed`
+  - `detail`: `low detail | medium detail | high detail` on character endpoints; image endpoints spell the last one `highly detailed`
   - Directions are `south, south-west, west, north-west, north, north-east, east, south-east`.
 
 **Endpoints used:**
 
 | Endpoint | Used for |
 | --- | --- |
-| `POST /create-character-with-{4,8}-directions` | `{ description, image_size, async_mode: true, outline?, shading?, detail?, view?, seed?, template_id?, color_image?, force_colors? }`. Atelier picks 4 or 8 by whether any non-mirrored direction is diagonal. |
-| `POST /animate-character` | `{ character_id, mode: 'v3' \| 'template', action_description?, template_animation_id?, frame_count? (v3: even, 4–16), directions?, animation_name?, async_mode: true, seed? }`. Each direction becomes a separate background job. |
-| `GET /background-jobs/{id}` | Polled every 4 s. The status is matched loosely (`completed`/`failed`/other), and the payload is read from `last_response` (falling back to `result` or `response`). |
-| `GET /characters/{id}/zip` | Fallback when a job result has no direction-keyed images. Retries on 423. The ZIP layout is parsed heuristically; the listing is saved to `sources/<genId>/zip-listing.json`. |
-| `GET /balance` | `usage_balance`. |
+| `POST /create-character-with-{4,8}-directions` | `{ description, image_size, mode?: standard\|pro, async_mode: true, outline?, shading?, detail?, view?, seed?, template_id?, color_image?, force_colors? }`. Returns `{ character_id, background_job_id, usage }`. Atelier picks 4 or 8 by whether any non-mirrored direction is diagonal. |
+| `POST /animate-character` | `{ character_id, mode: 'v3' \| 'template', action_description?, template_animation_id?, frame_count? (v3: even, 4–16), keep_first_frame: false, directions?, animation_name?, animation_group_id?, async_mode: true, seed? }`. Returns `{ background_job_ids[], directions[], animation_group_id }`, one job per direction. |
+| `GET /background-jobs/{id}` | Polled every 4 s. Statuses are `processing \| completed \| failed`; `usage` and `last_response` (untyped in the spec). |
+| `DELETE /background-jobs/{id}` | `job_cancel`. |
+| `GET /characters/{id}` | **Documented fallback:** `rotation_urls` keyed by direction, and `animations[].directions[].frames` URLs, grouped by `animation_group_id`. Used when a job's `last_response` has no images. |
+| `GET /characters/{id}/zip` | Last-resort fallback for rotations. Retries on 423. |
+| `POST /create-image-pixflux` | `generate_image` (synchronous, 16–400 px, `no_background`). |
+| `POST /generate-image-v2` | `generate_image` with `imageModel: pro`, a style image, references or a palette (background job, up to 792×688, `target_palette`). |
+| `POST /edit-image` | `edit_image` (background job; no mask). |
+| `POST /remove-background` | `remove_background` (synchronous). |
+| `POST /generate-8-rotations-v3` | `generate_rotation` (background job, from one frame). |
+| `GET /balance` | `{ credits: { usd }, subscription: { status, plan, generations, total } }`. |
 
 **Behaviour:**
 
-- v3 animations return the reference frame plus `frame_count` frames. Atelier drops the first frame when it receives exactly `frame_count + 1`, unless `keepFirstFrame` is set.
+- v3 animations are requested with `keep_first_frame: false`, so exactly `frame_count` frames come back. If `frame_count + 1` arrive anyway, the first is dropped unless `keepFirstFrame` is set.
 - Job ids are found under `background_job_id`, `job_id`, `background_job_ids[]`, `job_ids[]` or `jobs[].{id|job_id|background_job_id}`, and paired with `directions[]` by index.
+- Images in job payloads are found anywhere in the JSON: base64 objects, data URLs, or plain `https://…png` strings.
 
-**Not used yet:**
+**Still unknown until the first live run:**
 
-- `/create-character-v3`, `/create-character-pro`
-- `/create-image-pixflux`, `/generate-image-v2`
-- `/animate-with-skeleton(-v3)`, `/estimate-skeleton`
-- `/create-1-direction-object`, `/create-8-direction-object`
-- tilesets, `/image-to-pixelart`, `/interpolation-v2`
+1. The shape of a finished job's `last_response`, for characters, animations and rotations. If it holds no images, the `GET /characters/{id}` fallback covers characters and animations. Rotations from `/generate-8-rotations-v3` without direction keys are assigned in the order south, south-east, east, …, south-west, with a warning.
+2. Whether `usage` is set on create responses, on jobs, or both. Atelier records it from the submit response if present, otherwise from the jobs.
 
-**Known unknowns** (resolve on the first live run, by reading `sources/*/response.json` and `job-*.json`):
-
-1. The exact create and animate response shapes, and the job payload shape.
-2. Whether rotations come back keyed by direction or need the ZIP.
-3. The ZIP folder layout.
-4. Whether `animation_name` is accepted on `/animate-character`.
-5. Credit cost per call: read `/balance` before and after, and start writing `cost` into provenance.
-
-The full OpenAPI spec is at `https://api.pixellab.ai/v2/openapi.json`, but its `components` section was not readable from the build environment.
+**Not used yet:** `/create-character-v3`, `/create-character-pro`, `/animate-with-skeleton(-v3)`, `/estimate-skeleton` (Phase 3), object and tileset endpoints (Phase 2), `/reduce-colors` (we quantise locally), `/image-to-pixelart`, `/interpolation-v2`.
 
 **Prompting notes** from a community CLI's experiments:
 
@@ -370,29 +439,42 @@ The full OpenAPI spec is at `https://api.pixellab.ai/v2/openapi.json`, but its `
 - Avoid "slash", "impact" and "energy" if no VFX are wanted.
 - Write explicit "no …" clauses.
 
-### 9.2 Ludo.ai — Phase 1
+### 9.2 Ludo.ai — implemented from the OpenAPI spec, unverified live (no key yet)
 
-- **REST base URL:** `https://api.ludo.ai/api/`. Ludo also has an MCP server at `https://mcp.ludo.ai/mcp`, which Atelier will not use directly.
-- **Auth:** the docs page says `Authorization: ApiKey <LUDO_API_KEY>`, but the launch blog says `Authentication: ApiKey …`. Try `Authorization` first.
-- **Keys:** created in the app under **API Settings** (`/account/api`). API and MCP usage always consumes credits and needs a plan with API access.
-- **Capabilities to wrap:**
-  - image generation (sprite, icon, background, UI, texture; `generateWithStyle` with a style image)
-  - background removal
-  - pose generation
-  - animate sprite (prompt; 4–64 frames)
-  - keyframe animation (up to 3 keyframes)
-  - motion transfer (preset or video)
-  - spritesheet editing
-- **Endpoint details:** Ludo documents its API at `https://ludo.ai/api-mcp-integration`, and `GET /api/docs/search?query=…` / `GET /api/docs?doc=…` search it programmatically. Use these to fetch exact request shapes at the start of Phase 1.
+- **Base URL:** `https://api.ludo.ai/api`, with `Authorization: ApiKey <LUDO_API_KEY>`. The OpenAPI spec's security scheme confirms `Authorization`.
+- **Spec:** `https://api.ludo.ai/api-documentation/openapi.json`. `llms.txt` is at `https://ludo.ai/llms.txt`.
+- **Plans:** the API is included on Pro and Studio only. API calls always spend credits.
+- **Jobs:** generation calls take `async: true` (the default) and return 202 with a PublicJob `{ id, task_type, status: queued|running|succeeded|failed|canceled, credits_charged, result?, error?, poll_after_ms? }`. Atelier polls `GET /assets/jobs/{id}` every 3 s. `result` is the operation's synchronous response body. `DELETE /assets/jobs/{id}` cancels.
+- **Images in:** sent as `data:image/png;base64,…` strings (fields are documented as "URL or base64"). **Unverified:** if Ludo rejects data URLs, switch to raw base64 or to `POST /assets/uploads`, which gives a PUT URL plus a public `file_url`.
+- **Images out:** URLs, downloaded straight away (they expire).
 
-### 9.3 OpenAI — Phase 1 (fallback provider)
+| Endpoint | Used for |
+| --- | --- |
+| `POST /assets/image` | `generate_image` / variations: `{ image_type, prompt, art_style, perspective, aspect_ratio, n }` → `ImageResult[]` (`url`) |
+| `POST /assets/image/style` | the same, when a style image is set: `{ style_image, prompt, image_type, n ≤ 4 }` |
+| `POST /assets/image/edit` | `edit_image`: `{ image, prompt, mask? (white = change), reference_image?, n }` |
+| `POST /assets/image/remove-background` | `{ image, crop: false, creative_edit: false }` (exact pixels) |
+| `POST /assets/sprite/rotate` | `generate_rotation`: one job per direction, `{ image, camera_rotation, n: 1 }` → `RotateSpriteResult[]` |
+| `POST /assets/sprite/animate` | `animate_from_prompt`: `{ motion_prompt, initial_image, loop, crop: false, frame_size: -9, frames ∈ {4,9,16,25,36,49,64}, model, duration?, image_type: 'sprite' }` → `SpriteResult { spritesheet_url, num_frames, num_cols, num_rows }` |
+| `POST /assets/sprite/animate-keyframes` | `animate_from_keyframes`: adds `middle_image`, `final_image` |
+| `GET /assets/account` | balance: `{ credits: { available, plan_credits, used, extra, resets_at }, plan: { name, api_access } }` |
 
-- **API:** Images API (`/v1/images/generations`, `/v1/images/edits`) with `OPENAI_API_KEY`.
-- **Model:** check the current image model at the start of Phase 1 (it was `gpt-image-1` at launch).
-- **Organisation verification is required** for the GPT image models, and access can take ~30–45 min to appear after verifying.
-- **Cost:** approximately $0.02 (low), $0.07 (medium) or $0.19 (high) per square image at the original pricing.
-- **Role:** painted or concept images, quick props, and edits with masks. Transparent backgrounds are supported via `background: "transparent"` (verify).
-- **Not included:** ChatGPT Plus does not include API access. The API is pay-as-you-go.
+**Behaviour:**
+
+- `frame_size: -9` ("True Size") with `crop: false` keeps every frame the size and position of the input still, so sheets line up with our canvas. Sheets are sliced by `num_cols` × `num_rows`, taking `num_frames` cells.
+- `frames` is a maximum. The model decides the count from `duration`, so `animations.<name>.frames` is set from what comes back.
+- The animate model defaults to `forge-pixel` for pixel art and `forge` otherwise (1.5 credits/s). `hydra` is the most capable, at 3 credits/s with a 3 s minimum.
+- **Camera rotation mapping (unverified):** s 0, sw 45, w 90, nw 135, n 180, ne −135, e −90, se −45, relative to the source direction. The docs say "90 = right side", which Atelier reads as "camera at the character's right, so the character faces screen-left". If live results come out mirrored, flip the signs in `LUDO_CAMERA_ROTATION`.
+- Not wrapped yet: pose generation, motion transfer (presets and video), spritesheet edit/rotate/adjust, directional sprites (3D-rendered 8-direction sheets), upscale.
+
+### 9.3 OpenAI — implemented from the API reference, unverified live
+
+- **API:** `POST /v1/images/generations` (JSON) and `POST /v1/images/edits` (multipart: `image[]`, `mask`), with `Authorization: Bearer <OPENAI_API_KEY>`. Calls are synchronous and return `data[].b64_json` plus token `usage`.
+- **Models (Oct 2026):** `gpt-image-1` was shut down on 23 Oct 2026. The defaults are `gpt-image-2.5-flare` (generate) and `gpt-image-2.5-sunburst` (edit), both of which support `background: "transparent"`. `gpt-image-2` rejects transparency.
+- **Sizes:** `1024x1024`, `1536x1024` or `1024x1536`, chosen by the canvas aspect ratio. The result is then fitted to the canvas.
+- **Masks:** Atelier's masks are white = change. OpenAI's are the image with alpha 0 where it may edit, so `edit_image` converts them.
+- **Cost:** token prices per 1M (Standard tier): 2.5-flare / 2.5-sunburst / 2 are $5 text in, $8 image in, $30 image out; 1.5 is $32 out; 1-mini is $2 / $2.50 / $8. Before a call, the budget check uses a rough per-image estimate by quality (low $0.02 … high $0.19).
+- Organisation verification is needed for GPT image models. There's no balance endpoint for API keys.
 
 ### 9.4 Replicate — Phase 2
 
@@ -402,63 +484,80 @@ Used for `qwen/qwen-image-layered` (mockup → 2–8 RGBA layers) and matting mo
 
 ## 10. MCP tools
 
-### Implemented (Phase 0)
+### Implemented
 
 | Tool | Notes |
 | --- | --- |
 | `project_init` | Creates `art/`, safe to re-run. Args: `name`, `render`, `projection`. |
-| `project_status` | Config, style summary, assets, pending count, which keys are set, env file path, direction presets. |
+| `project_status` | Config, style summary, assets, pending count, keys, env file, spend and caps, open human requests, web app URL, direction presets. |
+| `project_config_update` | Deep merge into `atelier.json` (budgets, web, export). |
 | `style_guide_get` / `style_guide_update` | The update is a deep merge (`null` deletes a key; arrays are replaced) and is validated. |
-| `asset_create` / `asset_get` / `asset_list` / `asset_update` / `asset_history` | `asset_get` includes raw and normalised frame counts and pending ops. |
-| `generate_character` | PixelLab character in the asset's directions, written to `raw/<animation='stand'>`. Waits up to `timeoutSec` (default 120). Returns a contact sheet. |
-| `animate_from_prompt` | PixelLab v3 (`action`, `frames`) or a template (`template`). Generates only non-mirrored directions. Default wait 180 s. |
-| `asset_collect` | Resumes pending jobs. |
-| `usage_balance` | PixelLab `/balance`. |
+| `asset_create` / `asset_get` / `asset_list` / `asset_update` / `asset_history` | `asset_get` includes raw and normalised frame counts, pending ops and candidate sets. |
+| `generate_character` | PixelLab: a persistent character in the asset's directions. Other providers: `generate_image` of the primary direction, then `generate_rotation`. Writes to `raw/<animation='stand'>`. |
+| `generate_image` | One still into `raw/<anim>/<dir>`, with the facing added to the prompt. |
+| `generate_variations` | 2–8 candidates into `candidates/<genId>/`, plus a captioned sheet. |
+| `candidate_select` | Promote candidate #n into raw (defaults to where the set was aimed). |
+| `generate_rotation` | One still → the other non-mirrored directions (PixelLab 8-rotations, Ludo camera rotation). |
+| `edit_image` | Edit one raw frame, optionally with a mask. `n > 1` → candidates. |
+| `remove_background` | Per raw frame. |
+| `animate_from_prompt` | PixelLab (character id; v3 action or template) or Ludo (each direction's still → sprite sheet). Generates only non-mirrored directions. |
+| `animate_from_keyframes` | Ludo: up to three keyframes (`raw:stand/s`, `frames:walk/w/3`, or a path). |
+| `animate_retime` | fps, mode, or resample to n frames. Local. |
+| `job_status` / `job_wait` / `job_cancel` | Provider jobs (`gen_…`) and human requests (`hum_…`). `job_wait` with `assetId` collects everything pending for the asset. |
+| `asset_collect` | Kept from Phase 0; same as `job_wait { assetId }`. |
+| `usage_balance` | Every configured provider, or one. |
+| `usage_report` | Session and all-time spend, caps, and the latest ledger rows. |
 | `import_frames` | PNG files, or a sheet sliced by `columns`/`rows` or `cellWidth`/`cellHeight` (empty cells skipped). |
-| `normalise_frames` | raw → frames, with a drift report and a contact sheet. |
+| `normalise_frames` | raw → frames, with a drift report, palette enforcement and a contact sheet. |
 | `contact_sheet` | `raw` or `frames` stage. |
-| `export_asset` | Sheet, content fragment and preview. |
+| `quantise_palette` / `palette_extract` | See §7. |
+| `qa_walk_cycle` / `qa_report` | See §7. |
+| `preview_gif` | `exports/<id>/<id>_<anim>_<dir>.gif`, returned as `image/gif`. |
+| `export_asset` / `export_project` | Sheet, content fragment and preview; the project export also writes the combined `exports/content.json`. |
+| `human_pick` / `human_review` | Create a request and return its URL (or wait `timeoutSec`). |
+| `web_app` | The web app URL. |
 
 **Conventions:**
 
 - Tools return text (plus an image where useful) and set `isError: true` with a readable message instead of throwing.
-- Generation tools wait with a timeout and leave pending ops, rather than returning job ids for Claude to poll. Phase 1 may add explicit `job_*` tools on top of SQLite.
+- Generation tools wait up to `timeoutSec`, then leave pending jobs for `job_wait`, rather than returning job ids for Claude to poll.
+- Human steps return straight away by default: Claude opens the URL in the built-in browser, then calls `job_wait`. Blocking inside the tool would stop Claude from opening the page.
 
 ### Planned
 
 | Phase | Tools |
 | --- | --- |
-| 1 | `generate_image`, `generate_variations`, `generate_rotation`, `edit_image`, `animate_from_keyframes`, `animate_transfer_motion`, `animate_retime`, `remove_background`, `quantise_palette`, `pixelate`, `qa_walk_cycle`, `qa_report`, `preview_gif`, `export_project`, `human_pick`, `human_review`, `usage_report`, `job_status` / `job_wait` / `job_cancel`, `asset_revert`, `palette_extract`, `style_guide_derive` |
+| 1 (left over) | `animate_transfer_motion` (Ludo presets/video), `pixelate`, `asset_revert`, `style_guide_derive` |
 | 2 | `decompose_layers`, `extract_objects`, `slice_grid` (standalone), `outline`, `drop_shadow`, `palette_swap`, `hit_flash`, `silhouette`, `collision_shape`, `generate_tileset`, `human_mask`, tile-map export |
 | 3 | `skeleton_create`, `skeleton_estimate`, `skeleton_animate`, `skeleton_render_guides`, `animate_from_skeleton`, `human_pose` |
 | 4 | runtime skeleton export (`animation` package), `normal_map`, 2D → 3D proxy rotation |
 
 ---
 
-## 11. Companion web app (Phase 1)
+## 11. Companion web app
 
-- **Serving:** the MCP process serves it on `http://127.0.0.1:<port>`, using the same `Project` and (new) SQLite database.
+- **Serving:** the MCP process serves it on `http://127.0.0.1:<web.port>` (default 4870, or the next free port up to +20), using the same `Project` and SQLite database. `atelier web` serves it without the MCP server. Set `web.enabled: false` to turn it off.
+- **Security:** it only listens on 127.0.0.1. Requests whose `Host` isn't 127.0.0.1/localhost/[::1] are refused (DNS rebinding), as are cross-origin writes, writes that aren't JSON, and `/files/` paths outside `art/`. Asset PATCHes are validated against a strict schema (pivot, baseline, attachment points, status, defaults, animation fps/mode/contacts).
 - **Human-step protocol:**
-  1. A `human_*` tool writes a request row (`pending`) and returns its URL.
+  1. A `human_*` tool writes a `pending` request row and returns its URL (`/#/request/<id>`).
   2. Claude opens the URL in the built-in browser.
-  3. You submit, and the app posts the result and marks the row `done`.
-  4. The tool resolves. On timeout it returns `pending` plus the URL; a later `job_wait` collects the result.
-- **Inbox:** a page listing open requests.
-- **Pages:**
+  3. The person submits. The server applies the result (promotes the candidate; sets status, notes, pivot, baseline and attachment points, re-normalising if the geometry changed), records provenance, and marks the row `done`.
+  4. `job_wait { id }` returns the result and a contact sheet.
+- **API:** `GET /api/status | balance | jobs | ledger | history | requests[/:id] | assets[/:id] | assets/:id/qa`, `POST /api/requests/:id`, `POST /api/requests/:id/cancel`, `PATCH /api/assets/:id`, `POST /api/assets/:id/normalise`, `GET /files/<path under art/>`.
+- **Client:** `web/app.js`, Preact + htm through an import map (`/vendor/*.mjs` served from `node_modules`), hash routing, polling for status.
 
-| Page | Purpose |
-| --- | --- |
-| Dashboard | Credits, spend, jobs |
-| Inbox | Open human requests |
-| Gallery | Pick candidates, with notes |
-| Asset | Frames grid, playback, onion skin, drag pivot/baseline/attachment points, approve |
-| Style guide | Palette, references, prompt prefix |
-| Atlas preview | Reuses `preview.ts` |
-| History | Provenance |
-| Mask painter | Phase 2 |
-| Skeleton editor | Phase 3 |
-
-- **Stack:** Hono or Fastify on the server; Vite + Preact on the client; plain canvas for the editors. The previews import the real `@basementuniverse` packages.
+| Page | Purpose | Status |
+| --- | --- | --- |
+| Dashboard | Session / all-time spend, caps, keys, balances on demand, recent jobs, cost ledger | Built |
+| Inbox | Open and recent human requests | Built |
+| Gallery (`pick` request) | Candidate grid, keys 1–n, note, submit or "none of these" | Built |
+| Asset (also the `review` request) | Stage/animation/direction pickers, playback, onion skin, zoom, frame strip with contact ticks, click to place pivot/baseline/attachment points, fps/mode, save, re-normalise, QA, approve; candidate sets | Built |
+| Assets | Thumbnail grid | Built |
+| Style guide | Palette, references, prompt prefix | Not yet (use `style_guide_update`) |
+| Atlas preview | Reuses `preview.ts` | Not yet (open `exports/<id>/<id>.preview.html`) |
+| History | Provenance | API only (`/api/history`) |
+| Mask painter | Phase 2 | |
+| Skeleton editor | Phase 3 | |
 
 ---
 
@@ -467,20 +566,28 @@ Used for `qwen/qwen-image-layered` (mockup → 2–8 RGBA layers) and matting mo
 | Phase | Scope | Gate | Status |
 | --- | --- | --- | --- |
 | 0 | Scaffold, project/style/asset model, PixelLab characters + animations, import, normalise, mirror, contact sheets, export + preview | A PixelLab walk cycle plays in a real game through `content-manager` + `sprite` | **Built.** Tested offline with a mocked API and real-package preview. Awaiting the live PixelLab run. |
-| 1 | Ludo + OpenAI adapters, routing by `render`, SQLite job queue, budgets + cost ledger, `usage_report`, `quantise_palette`, `qa_walk_cycle`, web app (Dashboard, Inbox, Gallery, Asset), `human_pick` / `human_review` | One pixel and one painted character exported without hand-editing | Not started |
+| 1 | Ludo + OpenAI adapters, routing by `render`, SQLite job queue, budgets + cost ledger, `usage_report`, `quantise_palette`, `qa_walk_cycle`, web app (Dashboard, Inbox, Gallery, Asset), `human_pick` / `human_review` | One pixel and one painted character exported without hand-editing | **Built** (24 Oct 2026). 52 offline tests; web app checked in a browser. Gate not yet passed: needs the live runs below. |
 | 2 | Background removal, layer decomposition, object extraction, mask painter, deterministic variants, collision shapes, tilesets + tile-map export | Mockup → separated, exported props | Not started |
 | 3 | Skeleton format + editor, templates (`walk-8`, `run-6`, `idle`), `animate_from_skeleton`, `animate_from_keyframes`, skeleton overlay in QA | Two different characters share one walk animation and both pass QA | Not started |
 | 4 | Runtime cut-out skeletal animation via `@basementuniverse/animation`, normal maps, 2D → 3D proxy rotation | — | Not started |
 
-### Suggested order for Phase 1
+### What's left to pass the Phase 1 gate
 
-1. **Live PixelLab shakedown.** Run the Phase 0 flow with a real key, fix response parsing from the saved `sources/`, record costs, and add a fixture test built from a real (redacted) response.
-2. **Provider interface.** Extract `Provider` (`generateImage`, `generateCharacter`, `animate`, `removeBackground`, `balance`, `capabilities`) and move PixelLab behind it. Add routing by `style.render` and capability, with an optional `provider` argument on every generation tool.
-3. **SQLite** (`better-sqlite3` or `node:sqlite`) for jobs, the cost ledger and human requests. Migrate `pending.json` reads. Enforce `budgets.perSessionUsd`.
-4. **Ludo adapter.** Fetch the exact shapes via its docs endpoints. Start with image generation, background removal, animate and keyframes.
-5. **OpenAI adapter:** generate and edit.
-6. **QA:** `qa_walk_cycle` (contact-frame foot height using `contacts`, loop seam diff last → first, silhouette-area wobble), `quantise_palette`, and `preview_gif`.
-7. **Web app** and the `human_pick` / `human_review` tools.
+1. **Live PixelLab run** (pixel character): `generate_character` → `animate_from_prompt` (walk) → `normalise_frames` → `qa_report` → `human_review` → `export_asset`. Check `sources/` against §9.1's unknowns, fix parsing if needed, and add a fixture test from a real (redacted) response. Confirm where `usage` appears.
+2. **Live Ludo run** (painted character, once the Pro key is in `.env`): `generate_character` (image + rotations) → `animate_from_prompt` → normalise → export. Check the data-URL image input and the camera-rotation signs (§9.2), and set `budgets.usdPerUnit["ludo:credits"]` from the plan price.
+3. **Live OpenAI run:** `generate_image` for a painted prop with transparency; check the token cost against the OpenAI usage page.
+4. Drop both exports into a game and play them.
+
+### Phase 1 leftovers (not needed for the gate)
+
+`animate_transfer_motion`, `pixelate`, `asset_revert`, `style_guide_derive`; the Style guide, Atlas preview and History pages; per-frame attachment point keyframes.
+
+### Suggested order for Phase 2
+
+1. Replicate adapter (`qwen/qwen-image-layered`, matting) behind the same `Provider` interface.
+2. `decompose_layers` / `extract_objects` → candidates, then `human_mask` (mask painter page writing white = change masks for `edit_image`).
+3. Deterministic variants (`palette_swap`, `outline`, `drop_shadow`, `hit_flash`, `silhouette`), `collision_shape`.
+4. Tilesets (PixelLab `/create-tileset`, Ludo tiles) and tile-map export (`TileDefinition[]`), checked against `tile-map`'s source.
 
 ---
 
@@ -490,7 +597,9 @@ Used for `qwen/qwen-image-layered` (mockup → 2–8 RGBA layers) and matting mo
 - **Never mutate `sources/`.** Every operation writes a new stage and a provenance entry.
 - **All persisted JSON goes through the zod schemas** in `core/schema.ts`. Use `.prefault({})` for nested objects with defaults (zod 4).
 - **Provider responses are untrusted and loosely shaped.** Parse defensively, save them raw, and keep parsing helpers pure so they can be tested.
-- **Tests run without network.** Providers get an injectable `fetch`. `test/pixellab.test.ts` has a fake PixelLab server whose jobs finish on the second poll; copy that pattern for every new provider.
+- **Tests run without network.** Providers get an injectable `fetch`. `test/pixellab.test.ts` and `test/fakes.ts` (Ludo, OpenAI) have fake servers whose jobs finish on the second poll. Inject clients with `Providers.of({ name: client })`; copy that pattern for every new provider.
+- **Every paid call goes through `runOp`** (`core/pipeline.ts`): budget check, `sources/`, provenance, ledger, pending job. Don't call provider generation methods directly from tools.
+- **Never block on a human.** `human_*` tools return a URL; `job_wait` collects.
 - **Pixel exactness matters.** Use the RGBA helpers in `image/raw.ts` (blit, flips, bbox) rather than `sharp` compositing when offsets can be negative or exact placement matters.
 - **Paths:** tool inputs are relative to the game project root, and output messages use `project.rel()`.
 - **TypeScript 7** (`tsc` 7.0.2) builds the project. If tooling misbehaves, pinning `typescript@5` is fine.
@@ -499,18 +608,18 @@ Used for `qwen/qwen-image-layered` (mockup → 2–8 RGBA layers) and matting mo
 
 ## 14. Open questions
 
-- PixelLab response shapes and credit costs (see 9.1).
-- Ludo auth header spelling, exact endpoint shapes, and which plan includes API access.
-- OpenAI: the current image model name and whether transparent backgrounds work for sprites.
-- Whether the web app should run inside the MCP process (simplest) or as a separate long-lived process. Separate survives MCP restarts, but adds a port and lifecycle to manage.
-- Palette enforcement for painted styles (quantise or warn only).
+- PixelLab: the `last_response` shape for each job kind, and where `usage` is reported (see 9.1).
+- Ludo: whether data URLs are accepted as image inputs; the sign of `camera_rotation`; the USD value of a credit on the user's plan.
+- OpenAI: whether the 2.5 models' transparent output is clean enough for sprites at small sizes.
+- Web app in-process vs. separate: in-process is built, and `atelier web` covers the "no MCP server running" case. Two MCP servers for the same game would both try to serve it; the second takes the next port.
+- Palette enforcement for painted styles: `warn` is probably right; `quantise` is better suited to pixel art.
 
 ## 15. References
 
 - Original spec (shared doc): https://claude.ai/artifact/6qJejHcwDFqBZ71FijesSx
-- PixelLab API: https://api.pixellab.ai/v2/docs · https://api.pixellab.ai/v2/llms.txt
+- PixelLab API: https://api.pixellab.ai/v2/docs · https://api.pixellab.ai/v2/openapi.json · https://api.pixellab.ai/v2/llms.txt
 - PixelLab community CLI map (field names): https://github.com/aviorstudio/pixellab-cli/blob/main/docs/api-v2-cli-map.md
-- Ludo API & MCP: https://ludo.ai/docs/api-mcp · https://ludo.ai/api-mcp-integration
-- OpenAI image model announcement: https://community.openai.com/t/new-gpt-image-model-in-the-api/1239462
+- Ludo API: https://api.ludo.ai/api-documentation · https://api.ludo.ai/api-documentation/openapi.json · https://ludo.ai/llms.txt
+- OpenAI Images API: https://developers.openai.com/api/reference/cli/resources/images · pricing: https://developers.openai.com/api/docs/pricing
 - Qwen-Image-Layered: https://replicate.com/qwen/qwen-image-layered
 - Game components: `~/Projects/game-components` (`animation`, `content-manager`, `sprite`, `texture-atlas`, `tile-map`)

@@ -5,21 +5,35 @@ import { parseArgs } from 'node:util';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createServer } from './mcp/server.js';
 import { Project } from './core/project.js';
-import { envFilePath, keyStatus, loadEnv, log, requireKey } from './core/env.js';
+import { envFilePath, keyStatus, loadEnv, log } from './core/env.js';
 import { assetContactSheet, normaliseAsset } from './core/ops.js';
-import { exportAsset } from './export/export.js';
-import { PixelLabClient } from './providers/pixellab.js';
+import { budgetStatus } from './core/costs.js';
+import { formatIssues, qaReport } from './core/qa.js';
+import { exportAsset, exportProject } from './export/export.js';
+import { IMAGE_PROVIDERS, Providers, type ImageProviderName } from './providers/registry.js';
+import { startWebServer } from './web/server.js';
+
+// node:sqlite is stable enough for us; keep its ExperimentalWarning off stderr
+process.removeAllListeners('warning');
+process.on('warning', w => {
+  if (w.name === 'ExperimentalWarning' && /SQLite/i.test(w.message)) return;
+  console.error(w);
+});
 
 const HELP = `atelier — game art MCP server
 
 Usage:
-  atelier mcp      [--project <dir>]      Run the MCP server on stdio
+  atelier mcp      [--project <dir>]      Run the MCP server on stdio (and the web app)
+  atelier web      [--project <dir>] [--port n]   Run only the companion web app
   atelier init     [--project <dir>] [--render pixel|painted|prerendered-3d]
   atelier status   [--project <dir>]
   atelier normalise <asset> [--project <dir>]
   atelier sheet     <asset> [--project <dir>] [--out file.png] [--stage raw|frames]
+  atelier qa        <asset> [--project <dir>]
   atelier export    <asset> [--project <dir>]
-  atelier balance                          PixelLab credits
+  atelier export-project [--project <dir>]
+  atelier usage     [--project <dir>]     Spend and budget caps
+  atelier balance   [pixellab|ludo|openai] Provider credits
 
 The project defaults to $ATELIER_PROJECT, then the current directory.
 API keys are read from ${envFilePath()}`;
@@ -31,6 +45,7 @@ async function main() {
       project: { type: 'string', short: 'p' },
       render: { type: 'string' },
       out: { type: 'string', short: 'o' },
+      port: { type: 'string' },
       stage: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -42,9 +57,33 @@ async function main() {
 
   switch (command) {
     case 'mcp': {
-      const server = createServer(root);
+      const server = createServer(root, { startWeb: true });
       await server.connect(new StdioServerTransport());
       log(`MCP server running for ${root}`);
+      return;
+    }
+    case 'web': {
+      project.assertInitialised();
+      const port = values.port ? Number(values.port) : project.config().web.port;
+      const web = await startWebServer(project, new Providers(), { port });
+      console.log(`Atelier web app for ${root}: ${web.url}  (Ctrl+C to stop)`);
+      return;
+    }
+    case 'qa': {
+      if (!arg) throw new Error('Usage: atelier qa <asset>');
+      const r = await qaReport(project, arg);
+      console.log(`${arg}: ${r.status.toUpperCase()} (${r.stage})\n${formatIssues(r.issues) || 'No issues.'}`);
+      if (r.status === 'fail') process.exitCode = 1;
+      return;
+    }
+    case 'export-project': {
+      const r = await exportProject(project);
+      console.log([`${r.content} (${r.items.length} items)`, ...r.skipped.map(s => `- skipped ${s.assetId}: ${s.reason}`)].join('\n'));
+      return;
+    }
+    case 'usage': {
+      const b = budgetStatus(project);
+      console.log(JSON.stringify({ allTime: b.allTime, caps: b.caps, ledger: project.db().ledger({ limit: 20 }) }, null, 2));
       return;
     }
     case 'init': {
@@ -77,8 +116,12 @@ async function main() {
       return;
     }
     case 'balance': {
-      const client = new PixelLabClient({ apiKey: requireKey('pixellab') });
-      console.log(JSON.stringify(await client.balance(), null, 2));
+      const providers = new Providers();
+      const names = arg ? [arg as ImageProviderName] : IMAGE_PROVIDERS.filter(n => providers.has(n));
+      for (const n of names) {
+        if (!IMAGE_PROVIDERS.includes(n)) throw new Error(`Unknown provider "${n}"`);
+        console.log(`${n}: ${JSON.stringify(await providers.get(n).balance(), null, 2)}`);
+      }
       return;
     }
     default:

@@ -5,7 +5,7 @@ Follow these steps once per machine, then once per game. Commands assume Atelier
 ## 1. Check prerequisites
 
 ```bash
-node -v    # needs v20.12 or newer (process.loadEnvFile)
+node -v    # needs v22.13 or newer (node:sqlite); v24 LTS recommended
 npm -v
 git --version
 ```
@@ -41,7 +41,7 @@ Check that `.env` is **not** in the commit (`git ls-files | grep env` should lis
 cd ~/Projects/atelier
 npm install      # installs dependencies and builds dist/ (the "prepare" script)
 npm run prepare  # only if ignore-scripts=true or for some other reason the "prepare" script wasn't run automatically
-npm test         # 18 tests, no network needed
+npm test         # 52 tests, no network needed
 npm link         # puts the `atelier` command on your PATH
 atelier          # prints help
 ```
@@ -60,7 +60,7 @@ Open `.env` in an editor. Each provider has one line. Paste each key right after
 
 After any change, `atelier status` shows which keys Atelier can see (`true`/`false`). It never prints the keys.
 
-### 4a. PixelLab (needed now)
+### 4a. PixelLab (pixel art)
 
 1. Go to <https://www.pixellab.ai> and sign in or create an account.
 2. Check the plans. The free tier gives trial generations. PixelLab's docs say MCP/API use needs an active subscription, and the API is billed per call. Pick the lowest plan that includes API access if the free tier is refused.
@@ -69,21 +69,28 @@ After any change, `atelier status` shows which keys Atelier can see (`true`/`fal
 5. Test it:
 
    ```bash
-   atelier balance
+   atelier balance pixellab
    ```
 
    You should see your credits or generations as JSON. A `401` means the token is wrong; a `402` means you are out of credits.
 
-### 4b. Ludo.ai (Phase 1; you can set it up now)
+### 4b. Ludo.ai (painted and pre-rendered styles)
 
-1. Go to <https://ludo.ai>, sign in, and pick a plan that includes **API access**. Not every plan does; check the pricing page. API usage always spends credits, even on "unlimited" plans.
-2. In the app, open **API Settings**: sidebar → *Developer Tools* → *API Settings*, or user menu → *Account Settings* → *API*.
+1. Go to <https://ludo.ai>, sign in, and pick the **Pro** or **Studio** plan. Only these include the API. API usage always spends credits, even for actions that are unlimited in the web app.
+2. In the app, open **API Keys**: sidebar → *Developer Tools* → *API Settings*, or user menu → *Account Settings* → *API*.
 3. Enter a name (e.g. `atelier`) → **Create key** → copy it now. **It is shown only once.**
 4. In `.env`: `LUDO_API_KEY=<key>`
+5. Test it:
 
-Atelier doesn't call Ludo yet, so there's nothing to test until Phase 1.
+   ```bash
+   atelier balance ludo
+   ```
 
-### 4c. OpenAI (Phase 1; you can set it up now)
+   You should see your available credits and `"api_access": true`. A `403` means the plan has no API access.
+
+Until the key is set, painted projects fall back to OpenAI, and pixel projects use PixelLab.
+
+### 4c. OpenAI (fallback; props, painted stills and masked edits)
 
 ChatGPT Plus doesn't include API access. The API is billed separately, pay as you go.
 
@@ -94,10 +101,26 @@ ChatGPT Plus doesn't include API access. The API is billed separately, pay as yo
 5. **Create a key.** Go to *API keys* → **Create new secret key** → name it `atelier`. Keep it in the default project, or make an `atelier` project for separate usage tracking → copy it.
 6. In `.env`: `OPENAI_API_KEY=sk-...`
 
+OpenAI has no balance endpoint for API keys, so check spend on the platform's *Usage* page. Atelier also records each call's cost from its token usage (`usage_report`).
+
 ### 4d. Optional settings
 
 - `REPLICATE_API_TOKEN`: Phase 2 (layer decomposition). Get it from <https://replicate.com/account/api-tokens>.
 - `ATELIER_GAME_COMPONENTS=/home/gordon/Projects/game-components`: preview pages fall back to these `build/` files when a game has no `node_modules` copy of the packages.
+
+### 4e. Budgets (recommended before the first paid run)
+
+Budgets live in each game's `art/atelier.json` and apply per session (one MCP server process). Ask Claude to set them, e.g. "set Atelier's budget to $3 per session and 100 Ludo credits", or edit the file:
+
+```json
+"budgets": {
+  "perSessionUsd": 3,
+  "perSessionUnits": { "ludo:credits": 100, "pixellab:generations": 30 },
+  "usdPerUnit": { "ludo:credits": 0.02 }
+}
+```
+
+`usdPerUnit` turns Ludo credits (and PixelLab subscription generations, if you like) into dollars for the USD cap and the dashboard. Work the value out from your plan's price ÷ credits. Once a cap is reached, paid calls are refused until you raise it or restart the server.
 
 ## 5. Prepare a game project
 
@@ -150,24 +173,44 @@ Desktop apps often don't inherit your shell's PATH (common with nvm). If the ser
 }
 ```
 
-**Check it:** ask Claude to "run Atelier's project_status". It should report `initialised: true` and `pixellab: true` under keys.
+**Check it:** ask Claude to "run Atelier's project_status". It should report `initialised: true`, your keys (`pixellab: true`, …) and a `webApp` URL such as `http://127.0.0.1:4870`.
 
-## 7. First run: the Phase 0 gate
+### The companion web app
 
-Ask Claude something like:
+The MCP server also serves a small web app on `127.0.0.1` (port 4870, or the next free one). It has a dashboard (spend, caps, balances, jobs), an inbox of things waiting for you, a gallery for picking variations, and an asset page with playback, onion skin, and click-to-place pivot, baseline and attachment points.
 
-> Using Atelier: set the style guide prompt prefix to "<your game's look>". Create a character asset `hero` (64×64, 8 directions) described as "<description>". Generate it, then animate a walk cycle (8 frames, concrete pose beats), normalise the frames, show me the contact sheet, and export it.
+- Claude opens it in the desktop app's built-in browser when it needs you (`human_pick`, `human_review`). You can also open it yourself in any browser.
+- With no MCP server running, `atelier web` (in the game folder) serves it on its own.
+- To change the port or turn it off, set `web.port` / `web.enabled` in `art/atelier.json`.
+
+## 7. First runs: the Phase 1 gate
+
+The gate is one pixel character and one painted character, both exported and playing in a game without hand-editing any JSON. These are also the first live calls to each provider, so expect to fix a response-shape detail or two (SPEC.md §9 lists the known unknowns).
+
+### 7a. Pixel character (PixelLab)
+
+In a game with `render: pixel`, ask Claude something like:
+
+> Using Atelier: set the style guide prompt prefix to "<your game's look>". Create a character asset `hero` (64×64, 8 directions) described as "<description>". Generate it, animate a walk cycle (8 frames, concrete pose beats), normalise, run QA, then ask me to review it. When I approve, export it.
 
 What happens:
 
 1. `generate_character` returns a contact sheet of the standing poses. Mirrored directions show "⇋w" etc.
-2. `animate_from_prompt` generates the non-mirrored directions only. If it takes longer than the timeout, Claude calls `asset_collect` later.
+2. `animate_from_prompt` generates only the directions that aren't mirrored. If it takes longer than the timeout, Claude calls `job_wait` later.
 3. `normalise_frames` reports drift. The blue cross is the pivot (where `sprite.position` lands) and the red line is the baseline.
-4. `export_asset` writes `art/exports/hero/`.
+4. `qa_report` / `qa_walk_cycle` check foot contacts, the loop seam and silhouette wobble.
+5. `human_review` opens the asset page in the built-in browser. Scrub through the frames, tick the contact frames, and drag the pivot if needed. Then approve, or request changes with a note.
+6. `export_asset` writes `art/exports/hero/`. Open `hero.preview.html` to see every animation playing.
 
-Open `art/exports/hero/hero.preview.html` in a browser. Every animation and direction should be playing.
+### 7b. Painted character (Ludo, or OpenAI for stills)
 
-**If it didn't work first time**, that's expected: PixelLab's responses haven't been seen live yet. Keep `art/assets/hero/sources/` and tell Claude in Code mode to fix the parsing from it (see SPEC.md §9.1).
+In a game with `render: painted`, the same request routes to Ludo:
+
+1. `generate_character` draws the front view, then rotates it into the other directions. Ask for `generate_variations` + `human_pick` first if you want to choose the look from several candidates.
+2. `animate_from_prompt` animates each direction's standing pose into a sprite sheet, which is sliced into frames.
+3. Normalise, QA, review and export as above.
+
+**If something didn't work the first time,** keep `art/assets/<id>/sources/` and ask Claude in Code mode to fix the parsing from it. Every request, response and job payload is saved there.
 
 ## 8. Use the export in the game
 
@@ -204,15 +247,23 @@ npm install        # rebuilds dist/
 
 Then restart the MCP server: restart Claude Code, or toggle the server in Desktop.
 
+**Upgrading from Phase 0:** Phase 1 needs Node 22.13 or newer. Pending jobs in `assets/*/pending.json` move into the new database automatically, and `art/.gitignore` gains `.atelier/*.db*`.
+
 ## Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| `PIXELLAB_API_KEY is not set` | The key is missing from `~/Projects/atelier/.env`, or the server was started before you added it. Restart it. |
+| `…_API_KEY is not set` | The key is missing from `~/Projects/atelier/.env`, or the server was started before you added it. Restart it. |
 | `HTTP 401` | Wrong or expired key. |
 | `HTTP 402` | Out of credits or generations. |
 | `HTTP 429` / `529` | Too many concurrent jobs. Wait, then `asset_collect`. |
-| "Still running at PixelLab" | Normal for slow jobs. Ask Claude to run `asset_collect` for the asset. |
+| "Still running" | Normal for slow jobs. Ask Claude to run `job_wait` for the job (or the asset). |
+| "Budget reached for this session" | Raise `budgets` in `art/atelier.json` (Claude: `project_config_update`) or restart the MCP server. The dashboard shows what was spent. |
+| `Ludo … HTTP 403` | The Ludo plan has no API access (Pro or Studio only). |
+| `OpenAI … HTTP 400` mentioning background | The model rejects transparent backgrounds; set `providerStyle.openai.model` to a 2.5 model. |
+| `OpenAI … HTTP 403` | The organisation isn't verified for GPT image models yet. |
+| Web app URL "unavailable" | `web.enabled` is false, or no port was free from `web.port` to +20. |
+| `No such built-in module: node:sqlite` | Node is older than 22.13. Upgrade it. |
 | "returned no images" / missing directions | A response shape mismatch. The raw responses are in `art/assets/<id>/sources/<genId>/`. Hand that folder to Claude to fix. |
 | Preview page is blank | Open the browser console. If the scripts didn't load, install the packages in the game or set `ATELIER_GAME_COMPONENTS`. |
 | Server won't start from Desktop | Use the absolute-path config in step 6. |

@@ -1,0 +1,350 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Project } from './project.js';
+import type { AssetRecord } from './schema.js';
+import type { ProviderName } from './env.js';
+import type { JobTarget } from './db.js';
+import { generatedDirections, toProviderDirection } from './directions.js';
+import {
+  DEFAULT_STAND_ANIMATION,
+  applyMirror,
+  buildPrompt,
+  ensureAnimation,
+  mergeResults,
+  runOp,
+  workingSize,
+  type OpResult,
+} from './pipeline.js';
+import type { Providers } from '../providers/registry.js';
+import { OpenAIClient } from '../providers/openai.js';
+import type { ImageRequest } from '../providers/provider.js';
+import { blank, decode, encode } from '../image/raw.js';
+import { readPaletteFile, hex } from '../image/palette.js';
+
+/** How to describe a facing in a prompt */
+const FACING: Record<string, string> = {
+  s: 'front view, facing the viewer',
+  sw: 'three-quarter front view, facing down-left',
+  w: 'side view, facing left',
+  nw: 'three-quarter back view, facing up-left',
+  n: 'back view, facing away from the viewer',
+  ne: 'three-quarter back view, facing up-right',
+  e: 'side view, facing right',
+  se: 'three-quarter front view, facing down-right',
+  left: 'side view, facing left',
+  right: 'side view, facing right',
+  up: 'back view, facing away from the viewer',
+  down: 'front view, facing the viewer',
+};
+
+const KIND_FOR_ASSET: Record<AssetRecord['kind'], ImageRequest['kind']> = {
+  character: 'sprite',
+  object: 'sprite',
+  prop: 'sprite',
+  tile: 'tile',
+  effect: 'sprite',
+  ui: 'ui',
+};
+
+/** The direction a single image is drawn facing: south if the asset has it, else the first generated one */
+export function primaryDirection(asset: AssetRecord): string {
+  const dirs = generatedDirections(asset.directions, asset.mirror);
+  return dirs.includes('s') ? 's' : dirs[0] ?? asset.directions[0];
+}
+
+function stylePaletteHex(project: Project): string[] | undefined {
+  const style = project.styleGuide();
+  if (style.palette.enforce === 'off' || !style.palette.file) return undefined;
+  const p = path.resolve(project.styleDir, style.palette.file);
+  return fs.existsSync(p) ? readPaletteFile(p).map(hex) : undefined;
+}
+
+export type GenerateImageOptions = {
+  assetId: string;
+  /** appended to the style prefix and asset description */
+  prompt?: string;
+  n?: number;
+  provider?: ProviderName;
+  animation?: string;
+  direction?: string;
+  seed?: number;
+  /** write to candidates/<genId>/ for picking, even when n is 1 */
+  candidates?: boolean;
+  transparent?: boolean;
+  timeoutSec?: number;
+};
+
+/**
+ * A still image for an asset. n = 1 goes straight to raw/<animation>/<direction>;
+ * n > 1 (or candidates) goes to candidates/<genId>/ to be picked with
+ * candidate_select or human_pick.
+ */
+export async function generateImage(project: Project, providers: Providers, opts: GenerateImageOptions): Promise<OpResult> {
+  const asset = project.asset(opts.assetId);
+  const provider = providers.choose(project, 'image', opts.provider);
+  const direction = opts.direction ?? primaryDirection(asset);
+  if (!asset.directions.includes(direction)) throw new Error(`"${direction}" is not one of this asset's directions`);
+  const animation = opts.animation ?? DEFAULT_STAND_ANIMATION;
+  const n = Math.max(1, Math.min(8, opts.n ?? 1));
+  const facing = asset.directions.length > 1 || asset.kind === 'character' ? FACING[direction] : undefined;
+  const req: ImageRequest = {
+    prompt: buildPrompt(project, asset, [facing, opts.prompt].filter(Boolean).join(', ')),
+    size: workingSize(project, asset),
+    n,
+    seed: opts.seed,
+    transparent: opts.transparent ?? true,
+    kind: KIND_FOR_ASSET[asset.kind],
+    direction: toProviderDirection(direction),
+    palette: stylePaletteHex(project),
+  };
+  const toCandidates = n > 1 || !!opts.candidates;
+  const target: JobTarget = { stage: toCandidates ? 'candidates' : 'raw', animation, direction };
+  return runOp(project, providers, {
+    asset,
+    provider,
+    op: toCandidates ? 'generate_variations' : 'generate_image',
+    kind: 'image',
+    target,
+    timeoutSec: opts.timeoutSec ?? 180,
+    estimate: provider instanceof OpenAIClient ? provider.estimate(n) : undefined,
+    note: `${animation}/${direction}${n > 1 ? ` ×${n}` : ''}: ${opts.prompt ?? asset.description}`,
+    submit: async () => {
+      // PixelLab draws one image per call; others take n
+      if (provider.name === 'pixellab' && n > 1) {
+        const subs = [];
+        for (let i = 0; i < n; i++) subs.push(await provider.generateImage!({ ...req, n: 1, seed: req.seed != null ? req.seed + i : undefined }));
+        return subs;
+      }
+      return provider.generateImage!(req);
+    },
+  });
+}
+
+// -----------------------------------------------------------------------------
+// Candidates
+// -----------------------------------------------------------------------------
+
+export type CandidateSet = { genId: string; files: string[]; target: JobTarget & { provider?: string } };
+
+export function listCandidates(project: Project, assetId: string): CandidateSet[] {
+  const base = path.join(project.assetDir(assetId), 'candidates');
+  if (!fs.existsSync(base)) return [];
+  return fs
+    .readdirSync(base)
+    .sort()
+    .map(genId => {
+      const dir = path.join(base, genId);
+      const targetFile = path.join(dir, 'target.json');
+      return {
+        genId,
+        files: fs.readdirSync(dir).filter(f => /^\d+\.png$/.test(f)).sort().map(f => path.join(dir, f)),
+        target: fs.existsSync(targetFile) ? JSON.parse(fs.readFileSync(targetFile, 'utf8')) : { stage: 'candidates' },
+      };
+    })
+    .filter(c => c.files.length);
+}
+
+/** Promote one candidate (1-based index) into raw/<animation>/<direction>. */
+export async function selectCandidate(
+  project: Project,
+  opts: { assetId: string; genId: string; index: number; animation?: string; direction?: string; note?: string }
+): Promise<{ file: string; animation: string; direction: string }> {
+  const set = listCandidates(project, opts.assetId).find(c => c.genId === opts.genId);
+  if (!set) throw new Error(`No candidates ${opts.genId} for "${opts.assetId}"`);
+  const file = set.files[opts.index - 1];
+  if (!file) throw new Error(`Candidate ${opts.index} doesn't exist (1–${set.files.length})`);
+  const asset = project.asset(opts.assetId);
+  const animation = opts.animation ?? set.target.animation ?? DEFAULT_STAND_ANIMATION;
+  const direction = opts.direction ?? set.target.direction ?? primaryDirection(asset);
+  if (!asset.directions.includes(direction)) throw new Error(`"${direction}" is not one of this asset's directions`);
+  const [written] = project.writeFrames(asset.id, 'raw', animation, direction, [fs.readFileSync(file)]);
+  ensureAnimation(project, asset.id, animation, 1);
+  await applyMirror(project, project.asset(asset.id), 'raw', animation);
+  project.record({
+    assetId: asset.id,
+    op: 'candidate_select',
+    note: `${opts.genId} #${opts.index} → ${animation}/${direction}${opts.note ? ` — ${opts.note}` : ''}`,
+    outputs: [project.rel(written)],
+  });
+  return { file: written, animation, direction };
+}
+
+// -----------------------------------------------------------------------------
+// Rotation, edit, background removal
+// -----------------------------------------------------------------------------
+
+/** The other directions of a still pose, from one source direction (default: the primary one) */
+export async function generateRotation(
+  project: Project,
+  providers: Providers,
+  opts: { assetId: string; from?: string; animation?: string; directions?: string[]; provider?: ProviderName; timeoutSec?: number }
+): Promise<OpResult> {
+  const asset = project.asset(opts.assetId);
+  const provider = providers.choose(project, 'rotate', opts.provider);
+  const from = opts.from ?? primaryDirection(asset);
+  const animation = opts.animation ?? DEFAULT_STAND_ANIMATION;
+  const source = project.listFrameFiles(asset.id, 'raw', animation, from)[0];
+  if (!source) throw new Error(`No raw/${animation}/${from} image to rotate from. Generate or import it first.`);
+  const wanted = generatedDirections(opts.directions ?? asset.directions, asset.mirror).filter(d => d !== from && asset.directions.includes(d));
+  if (!wanted.length) throw new Error('Nothing to rotate: every other direction is mirrored or not on the asset.');
+  const providerDirs = wanted.map(d => {
+    const p = toProviderDirection(d);
+    if (!p) throw new Error(`Direction "${d}" has no compass equivalent for rotation`);
+    return p;
+  });
+  return runOp(project, providers, {
+    asset,
+    provider,
+    op: 'generate_rotation',
+    kind: 'rotation',
+    target: { stage: 'raw', animation, direction: from },
+    timeoutSec: opts.timeoutSec ?? 240,
+    note: `${animation}: ${from} → ${wanted.join(', ')}`,
+    submit: async () => {
+      const sub = await provider.rotate!({
+        image: fs.readFileSync(source),
+        size: workingSize(project, asset),
+        description: buildPrompt(project, asset),
+        directions: providerDirs,
+        from: toProviderDirection(from) ?? 'south',
+      });
+      return { ...sub, body: { ...(sub.body as object), wanted } };
+    },
+  });
+}
+
+/** Our masks are white = change. OpenAI wants the image itself with alpha 0 where it may edit. */
+async function openaiMask(image: Buffer, mask: Buffer): Promise<Buffer> {
+  const img = await decode(image);
+  const m = await decode(mask);
+  if (m.width !== img.width || m.height !== img.height) throw new Error(`Mask is ${m.width}×${m.height}; the image is ${img.width}×${img.height}`);
+  const out = blank(img.width, img.height);
+  img.data.copy(out.data);
+  for (let i = 0; i < m.data.length; i += 4) {
+    const lum = (m.data[i] + m.data[i + 1] + m.data[i + 2]) / 3;
+    out.data[i + 3] = lum > 127 ? 0 : 255;
+  }
+  return encode(out);
+}
+
+export async function editImage(
+  project: Project,
+  providers: Providers,
+  opts: {
+    assetId: string;
+    animation: string;
+    direction: string;
+    /** 1-based frame (default 1) */
+    frame?: number;
+    prompt: string;
+    /** PNG path (project-relative), white = area to change */
+    mask?: string;
+    reference?: string;
+    n?: number;
+    provider?: ProviderName;
+    timeoutSec?: number;
+  }
+): Promise<OpResult> {
+  const asset = project.asset(opts.assetId);
+  const provider = providers.choose(project, 'edit', opts.provider);
+  const frame = opts.frame ?? 1;
+  const file = project.listFrameFiles(asset.id, 'raw', opts.animation, opts.direction)[frame - 1];
+  if (!file) throw new Error(`No raw frame ${frame} at ${opts.animation}/${opts.direction}`);
+  const image = fs.readFileSync(file);
+  const read = (f?: string) => (f ? fs.readFileSync(path.resolve(project.root, f)) : undefined);
+  let mask: Buffer | undefined = read(opts.mask);
+  if (mask && provider instanceof OpenAIClient) mask = await openaiMask(image, mask);
+  const n = Math.max(1, Math.min(4, opts.n ?? 1));
+  return runOp(project, providers, {
+    asset,
+    provider,
+    op: 'edit_image',
+    kind: 'edit',
+    target:
+      n > 1
+        ? { stage: 'candidates', animation: opts.animation, direction: opts.direction }
+        : { stage: 'raw', animation: opts.animation, direction: opts.direction, frame: frame - 1 },
+    timeoutSec: opts.timeoutSec ?? 180,
+    estimate: provider instanceof OpenAIClient ? provider.estimate(n) : undefined,
+    note: `${opts.animation}/${opts.direction}#${frame}: ${opts.prompt}`,
+    submit: () =>
+      provider.editImage!({
+        image,
+        size: workingSize(project, asset),
+        prompt: opts.prompt,
+        mask,
+        reference: read(opts.reference),
+        n,
+        transparent: true,
+      }),
+  });
+}
+
+/** Remove the background from raw frames (all frames of an animation, or one direction). */
+export async function removeBackground(
+  project: Project,
+  providers: Providers,
+  opts: { assetId: string; animation: string; direction?: string; provider?: ProviderName; timeoutSec?: number }
+): Promise<OpResult> {
+  const asset = project.asset(opts.assetId);
+  const provider = providers.choose(project, 'remove-background', opts.provider);
+  const dirs = project.framesOnDisk(asset.id, 'raw')[opts.animation];
+  if (!dirs) throw new Error(`No raw frames for "${opts.animation}"`);
+  const targets = opts.direction ? [opts.direction] : Object.keys(dirs).filter(d => !(d in asset.mirror));
+  const results: OpResult[] = [];
+  for (const direction of targets) {
+    const files = dirs[direction] ?? [];
+    for (let i = 0; i < files.length; i++) {
+      results.push(
+        await runOp(project, providers, {
+          asset,
+          provider,
+          op: 'remove_background',
+          kind: 'remove-background',
+          target: { stage: 'raw', animation: opts.animation, direction, frame: i },
+          timeoutSec: opts.timeoutSec ?? 120,
+          note: `${opts.animation}/${direction}#${i + 1}`,
+          submit: () => provider.removeBackground!({ image: fs.readFileSync(files[i]), size: workingSize(project, asset), hint: asset.description }),
+        })
+      );
+    }
+  }
+  return mergeResults(asset.id, results);
+}
+
+// -----------------------------------------------------------------------------
+// Characters without PixelLab
+// -----------------------------------------------------------------------------
+
+/**
+ * generate_character for providers without persistent characters: draw the
+ * primary direction, then rotate it into the other generated directions.
+ * If the image is still running at the timeout, the rotation is left to the
+ * caller (generate_rotation) once job_wait collects it.
+ */
+export async function generateCharacterFromImage(
+  project: Project,
+  providers: Providers,
+  opts: { assetId: string; extraPrompt?: string; seed?: number; animation?: string; timeoutSec?: number; provider: ProviderName }
+): Promise<OpResult> {
+  const asset = project.asset(opts.assetId);
+  const animation = opts.animation ?? DEFAULT_STAND_ANIMATION;
+  const from = primaryDirection(asset);
+  const first = await generateImage(project, providers, {
+    assetId: asset.id,
+    prompt: opts.extraPrompt,
+    provider: opts.provider,
+    animation,
+    direction: from,
+    seed: opts.seed,
+    timeoutSec: opts.timeoutSec,
+  });
+  if (first.pending.length) {
+    return { ...first, warnings: [...first.warnings, `When it finishes, run generate_rotation (from: "${from}") for the other directions.`] };
+  }
+  const rest = generatedDirections(asset.directions, asset.mirror).filter(d => d !== from);
+  if (!rest.length) return first;
+  const rotator = providers.has(opts.provider) && providers.get(opts.provider).capabilities.includes('rotate') ? opts.provider : undefined;
+  const rotation = await generateRotation(project, providers, { assetId: asset.id, from, animation, provider: rotator, timeoutSec: opts.timeoutSec });
+  return mergeResults(asset.id, [first, rotation]);
+}

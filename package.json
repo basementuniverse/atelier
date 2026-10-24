@@ -1,6 +1,6 @@
 {
   "name": "atelier",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Game art MCP server: AI generation, processing, QA and export for @basementuniverse game projects",
   "type": "module",
@@ -8,10 +8,11 @@
     "atelier": "dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "web"
   ],
   "engines": {
-    "node": ">=20.12"
+    "node": ">=22.13"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -23,6 +24,8 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "fflate": "^0.8.3",
+    "htm": "^3.1.1",
+    "preact": "^11.0.2",
     "sharp": "^0.35.5",
     "zod": "^4.6.7"
   },

@@ -1,36 +1,31 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { Project, newId, type FrameStage, type PendingOp } from './project.js';
+import { Project, type FrameStage } from './project.js';
 import type { AnimationSpec, AssetRecord } from './schema.js';
-import { fromProviderDirection, generatedDirections, toProviderDirection } from './directions.js';
-import { log } from './env.js';
+import type { ProviderName } from './env.js';
+import { ROUTES, type Providers } from '../providers/registry.js';
+import { generatedDirections, toProviderDirection } from './directions.js';
 import {
-  PixelLabClient,
-  extractCharacterId,
-  extractJobs,
-  imagesByDirection,
-  jobPayload,
-  parseCharacterZip,
-  type JobState,
-} from '../providers/pixellab.js';
-import { collectImages, redactImages } from '../providers/images.js';
+  DEFAULT_STAND_ANIMATION,
+  applyMirror,
+  buildPrompt,
+  runOp,
+  workingSize,
+  type OpResult,
+} from './pipeline.js';
+import { generateCharacterFromImage } from './generate.js';
+import { extractCharacterId } from '../providers/pixellab.js';
 import { normaliseFrames, type NormaliseReport } from '../image/normalise.js';
-import { decode, encode, flipAroundColumn, flipHorizontal } from '../image/raw.js';
+import { decode, encode } from '../image/raw.js';
 import { contactSheet, sliceGrid, type ContactRow } from '../image/sheet.js';
+import { extractPalette, offPaletteRatio, paletteStrip, quantise, readPaletteFile, writePaletteFile, hex, type RGB } from '../image/palette.js';
+import { animatedGif } from '../image/gif.js';
 
-export const DEFAULT_STAND_ANIMATION = 'stand';
+export { applyMirror, buildPrompt, collectPending, DEFAULT_STAND_ANIMATION, type OpResult } from './pipeline.js';
 
 // -----------------------------------------------------------------------------
-// Prompt building
+// Characters
 // -----------------------------------------------------------------------------
-
-export function buildPrompt(project: Project, asset: AssetRecord, extra?: string): string {
-  const style = project.styleGuide();
-  const parts = [style.promptPrefix, asset.description, extra].map(s => s?.trim()).filter(Boolean);
-  let prompt = parts.join(', ');
-  if (style.negative.length) prompt += `. Avoid: ${style.negative.join(', ')}`;
-  return prompt;
-}
 
 function readPaletteImage(project: Project): string | undefined {
   const file = project.styleGuide().providerStyle.pixellab.colorImage;
@@ -40,70 +35,14 @@ function readPaletteImage(project: Project): string | undefined {
   return fs.readFileSync(p).toString('base64');
 }
 
-function saveSource(project: Project, assetId: string, genId: string, name: string, value: unknown) {
-  const dir = project.sourcesDir(assetId, genId);
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, name);
-  if (Buffer.isBuffer(value)) fs.writeFileSync(file, value);
-  else fs.writeFileSync(file, JSON.stringify(value, null, 2));
-  return file;
-}
-
-// -----------------------------------------------------------------------------
-// Mirroring
-// -----------------------------------------------------------------------------
-
-/** Write mirror targets for one animation at a stage from their source direction. */
-export async function applyMirror(
-  project: Project,
-  asset: AssetRecord,
-  stage: FrameStage,
-  animation: string
-): Promise<string[]> {
-  const written: string[] = [];
-  for (const [target, source] of Object.entries(asset.mirror)) {
-    if (!asset.directions.includes(target)) continue;
-    const files = project.listFrameFiles(asset.id, stage, animation, source);
-    if (!files.length) continue;
-    const flipped: Buffer[] = [];
-    for (const f of files) {
-      const img = await decode(f);
-      flipped.push(
-        await encode(stage === 'frames' ? flipAroundColumn(img, asset.pivot.x) : flipHorizontal(img))
-      );
-    }
-    project.writeFrames(asset.id, stage, animation, target, flipped);
-    written.push(target);
-  }
-  return written;
-}
-
-// -----------------------------------------------------------------------------
-// PixelLab: characters
-// -----------------------------------------------------------------------------
-
-export type OpResult = {
-  assetId: string;
-  done: string[];
-  pending: PendingOp[];
-  warnings: string[];
-};
-
-function pixellabStyleArgs(project: Project) {
-  const s = project.styleGuide().providerStyle.pixellab;
-  return {
-    outline: s.outline,
-    shading: s.shading,
-    detail: s.detail,
-    view: s.view,
-    colorImage: readPaletteImage(project),
-    forceColors: s.forceColors,
-  };
-}
-
+/**
+ * A character in every direction the asset needs. PixelLab creates a
+ * persistent character (and can animate it later by id). Other providers draw
+ * the first direction as an image, then rotate it (generate_image + generate_rotation).
+ */
 export async function generateCharacter(
   project: Project,
-  client: PixelLabClient,
+  providers: Providers,
   opts: {
     assetId: string;
     extraPrompt?: string;
@@ -111,10 +50,18 @@ export async function generateCharacter(
     animation?: string;
     timeoutSec?: number;
     templateId?: string;
+    provider?: ProviderName;
   }
 ): Promise<OpResult> {
   const asset = project.asset(opts.assetId);
   const style = project.styleGuide();
+  const chosen = opts.provider ?? ROUTES[style.render].find(n => providers.has(n));
+  if (!chosen) throw new Error('No provider key is configured for characters. Add PIXELLAB_API_KEY, LUDO_API_KEY or OPENAI_API_KEY to .env.');
+  if (chosen !== 'pixellab') {
+    return generateCharacterFromImage(project, providers, { ...opts, provider: chosen });
+  }
+
+  const client = providers.pixellab(project);
   const wanted = generatedDirections(asset.directions, asset.mirror);
   const providerDirs = wanted.map(d => {
     const p = toProviderDirection(d);
@@ -122,169 +69,106 @@ export async function generateCharacter(
     return p;
   });
   const needs8 = providerDirs.some(d => d.includes('-'));
-  const scale = style.resolution.workingScale;
-  const request = {
-    description: buildPrompt(project, asset, opts.extraPrompt),
-    imageSize: { width: Math.round(asset.canvas.width * scale), height: Math.round(asset.canvas.height * scale) },
-    directions: (needs8 ? 8 : 4) as 4 | 8,
-    seed: opts.seed,
-    templateId: opts.templateId,
-    ...pixellabStyleArgs(project),
-  };
-  const genId = newId('gen');
-  const { endpoint, body, response } = await client.createCharacter(request);
-  saveSource(project, asset.id, genId, 'request.json', redactImages(body));
-  saveSource(project, asset.id, genId, 'response.json', response);
-
-  const characterId = extractCharacterId(response);
-  if (characterId) {
-    project.updateAsset(asset.id, { provider: { pixellab: { characterId } } });
-  }
-  project.record({
-    id: genId,
-    assetId: asset.id,
+  const pl = style.providerStyle.pixellab;
+  return runOp(project, providers, {
+    asset,
+    provider: client,
     op: 'generate_character',
-    provider: 'pixellab',
-    endpoint,
-    request: redactImages(body),
-    note: characterId ? `character ${characterId}` : 'no character id in response',
-  });
-
-  const op: PendingOp = {
-    id: genId,
     kind: 'character',
-    provider: 'pixellab',
-    createdAt: new Date().toISOString(),
-    animation: opts.animation ?? DEFAULT_STAND_ANIMATION,
-    jobs: extractJobs(response),
-    characterId,
-    request: redactImages(body),
-  };
-
-  // Synchronous response with images already in it
-  if (!op.jobs.length) {
-    const warnings = await importCharacterImages(project, asset.id, op, [response], client);
-    return { assetId: asset.id, done: [genId], pending: [], warnings };
-  }
-
-  project.setPending(asset.id, [...project.pending(asset.id), op]);
-  return collectPending(project, client, asset.id, opts.timeoutSec ?? 120);
-}
-
-async function importCharacterImages(
-  project: Project,
-  assetId: string,
-  op: PendingOp,
-  payloads: unknown[],
-  client: PixelLabClient
-): Promise<string[]> {
-  const warnings: string[] = [];
-  let asset = project.asset(assetId);
-  const anim = op.animation ?? DEFAULT_STAND_ANIMATION;
-  const byDir = new Map<string, Buffer>();
-
-  for (const payload of payloads) {
-    for (const [dir, img] of imagesByDirection(payload)) {
-      if (!byDir.has(dir)) byDir.set(dir, await client.materialise(img));
-    }
-  }
-
-  if (!byDir.size && op.characterId) {
-    log('No direction images in job result; falling back to character ZIP');
-    const zip = await client.exportZip(op.characterId);
-    saveSource(project, assetId, op.id, 'character.zip', zip);
-    const parsed = parseCharacterZip(zip);
-    saveSource(project, assetId, op.id, 'zip-listing.json', { files: parsed.files, unmatched: parsed.unmatched });
-    for (const [dir, buf] of parsed.rotations) byDir.set(dir, buf);
-    if (!byDir.size) warnings.push(`ZIP contained no recognisable rotations (files: ${parsed.files.slice(0, 20).join(', ')})`);
-  }
-
-  const written: string[] = [];
-  for (const [providerDir, buf] of byDir) {
-    const ours = fromProviderDirection(providerDir, asset.directions);
-    if (!ours || ours in asset.mirror) continue;
-    project.writeFrames(assetId, 'raw', anim, ours, [buf]);
-    saveSource(project, assetId, op.id, `${providerDir}.png`, buf);
-    written.push(ours);
-  }
-  const missing = generatedDirections(asset.directions, asset.mirror).filter(d => !written.includes(d));
-  if (missing.length) warnings.push(`No image returned for: ${missing.join(', ')}`);
-
-  if (!asset.animations[anim]) {
-    asset = project.updateAsset(assetId, { animations: { [anim]: { frames: 1, fps: 1, mode: 'repeat' } } });
-  }
-  if (!asset.defaultAnimation) project.updateAsset(assetId, { defaultAnimation: anim });
-  await applyMirror(project, project.asset(assetId), 'raw', anim);
-  return warnings;
+    timeoutSec: opts.timeoutSec ?? 120,
+    submit: () =>
+      client.createCharacter({
+        description: buildPrompt(project, asset, opts.extraPrompt),
+        imageSize: workingSize(project, asset),
+        directions: needs8 ? 8 : 4,
+        mode: pl.characterMode,
+        seed: opts.seed,
+        templateId: opts.templateId,
+        outline: pl.outline,
+        shading: pl.shading,
+        detail: pl.detail,
+        view: pl.view,
+        colorImage: readPaletteImage(project),
+        forceColors: pl.forceColors,
+      }),
+    onSubmitted: sub => {
+      const characterId = extractCharacterId(sub.response);
+      if (characterId) project.updateAsset(asset.id, { provider: { pixellab: { characterId } } });
+    },
+    extra: sub => ({ characterId: extractCharacterId(sub.response), animation: opts.animation ?? DEFAULT_STAND_ANIMATION }),
+    note: 'pixellab character',
+  });
 }
 
 // -----------------------------------------------------------------------------
-// PixelLab: animations
+// Animation
 // -----------------------------------------------------------------------------
 
-export async function animateFromPrompt(
-  project: Project,
-  client: PixelLabClient,
-  opts: {
-    assetId: string;
-    animation: string;
-    action?: string;
-    template?: string;
-    frames?: number;
-    fps?: number;
-    mode?: AnimationSpec['mode'];
-    directions?: string[];
-    seed?: number;
-    keepFirstFrame?: boolean;
-    timeoutSec?: number;
+export type AnimateOptions = {
+  assetId: string;
+  animation: string;
+  action?: string;
+  template?: string;
+  frames?: number;
+  fps?: number;
+  mode?: AnimationSpec['mode'];
+  directions?: string[];
+  seed?: number;
+  keepFirstFrame?: boolean;
+  timeoutSec?: number;
+  provider?: ProviderName;
+  /** image-based providers: the pose each direction starts from (default 'stand') */
+  fromAnimation?: string;
+};
+
+/** Directions to generate for a request: non-mirrored, plus the source of any requested mirror target */
+function directionsToGenerate(asset: AssetRecord, requested?: string[]) {
+  const req = (requested ?? asset.directions).filter(d => asset.directions.includes(d));
+  const out = generatedDirections(req, asset.mirror);
+  for (const d of req) {
+    const src = asset.mirror[d];
+    if (src && !out.includes(src)) out.push(src);
   }
-): Promise<OpResult> {
+  return out;
+}
+
+/**
+ * Animate an asset. PixelLab animates its stored character by id; Ludo
+ * animates each direction's still pose (raw/<fromAnimation>/<dir>) into a
+ * sprite sheet. Without an explicit provider, the render route decides,
+ * skipping PixelLab when the asset has no PixelLab character.
+ */
+export async function animateFromPrompt(project: Project, providers: Providers, opts: AnimateOptions): Promise<OpResult> {
   const asset = project.asset(opts.assetId);
   const characterId = asset.provider.pixellab?.characterId;
-  if (!characterId) {
-    throw new Error(`Asset "${asset.id}" has no PixelLab character yet. Run generate_character first.`);
+  const style = project.styleGuide();
+  const chosen =
+    opts.provider ??
+    ROUTES[style.render].find(n => providers.has(n) && ((n === 'pixellab' && !!characterId) || n === 'ludo'));
+  if (!chosen) {
+    throw new Error(
+      characterId || providers.has('ludo')
+        ? 'No configured provider can animate this asset.'
+        : `Asset "${asset.id}" has no PixelLab character and no LUDO_API_KEY is set. Run generate_character with PixelLab first, or add a Ludo key.`
+    );
   }
   if (!opts.action && !opts.template) throw new Error('Give either an action description or a template id.');
+  if (chosen === 'pixellab') return animatePixelLab(project, providers, asset, opts);
+  if (chosen === 'ludo') return animateWithImageProvider(project, providers, asset, opts);
+  throw new Error(`${chosen} can't animate. Use pixellab (characters) or ludo (any still).`);
+}
+
+async function animatePixelLab(project: Project, providers: Providers, asset: AssetRecord, opts: AnimateOptions): Promise<OpResult> {
+  const client = providers.pixellab(project);
+  const characterId = asset.provider.pixellab?.characterId;
+  if (!characterId) throw new Error(`Asset "${asset.id}" has no PixelLab character yet. Run generate_character first.`);
   const frames = opts.frames ?? 8;
   if (!opts.template && (frames < 4 || frames > 16 || frames % 2)) {
     throw new Error('PixelLab v3 animations take an even frame count from 4 to 16.');
   }
-
-  const requested = (opts.directions ?? asset.directions).filter(d => asset.directions.includes(d));
-  const toGenerate = generatedDirections(requested, asset.mirror);
-  // a mirror target was requested but its source wasn't: generate the source
-  for (const d of requested) {
-    const src = asset.mirror[d];
-    if (src && !toGenerate.includes(src)) toGenerate.push(src);
-  }
-  const providerDirs = toGenerate.map(d => toProviderDirection(d)!).filter(Boolean);
-
-  const genId = newId('gen');
-  const { endpoint, body, response } = await client.animateCharacter({
-    characterId,
-    mode: opts.template ? 'template' : 'v3',
-    actionDescription: opts.action ? buildPromptAction(project, opts.action) : undefined,
-    templateAnimationId: opts.template,
-    frameCount: frames,
-    directions: providerDirs,
-    animationName: `${asset.id}-${opts.animation}`,
-    seed: opts.seed,
-  });
-  saveSource(project, asset.id, genId, 'request.json', redactImages(body));
-  saveSource(project, asset.id, genId, 'response.json', response);
-  project.record({
-    id: genId,
-    assetId: asset.id,
-    op: 'animate_from_prompt',
-    provider: 'pixellab',
-    endpoint,
-    request: redactImages(body),
-    note: `${opts.animation}: ${opts.action ?? opts.template}`,
-  });
-
-  let jobs = extractJobs(response);
-  // If the API returned jobs without directions, assume request order
-  jobs = jobs.map((j, i) => ({ ...j, direction: j.direction ?? providerDirs[i] }));
+  const providerDirs = directionsToGenerate(asset, opts.directions).map(d => toProviderDirection(d)!).filter(Boolean);
+  const existingGroup = asset.provider.pixellab?.animationGroups?.[opts.animation];
+  const prefix = project.styleGuide().promptPrefix.trim();
 
   project.updateAsset(asset.id, {
     animations: {
@@ -297,127 +181,179 @@ export async function animateFromPrompt(
     },
   });
 
-  const op: PendingOp = {
-    id: genId,
-    kind: 'animation',
-    provider: 'pixellab',
-    createdAt: new Date().toISOString(),
-    animation: opts.animation,
-    jobs,
-    characterId,
-    frameCount: opts.template ? undefined : frames,
-    keepFirstFrame: opts.keepFirstFrame,
-    request: redactImages(body),
+  const groupOf = (response: unknown) => {
+    const g = (response as Record<string, unknown>)?.animation_group_id;
+    return typeof g === 'string' ? g : existingGroup;
   };
-
-  if (!jobs.length) {
-    const warnings = await importAnimation(project, client, asset.id, op, [{ id: genId, status: 'completed', raw: { last_response: response } }]);
-    return { assetId: asset.id, done: [genId], pending: [], warnings };
-  }
-  project.setPending(asset.id, [...project.pending(asset.id), op]);
-  return collectPending(project, client, asset.id, opts.timeoutSec ?? 180);
+  return runOp(project, providers, {
+    asset,
+    provider: client,
+    op: 'animate_from_prompt',
+    kind: 'animation',
+    timeoutSec: opts.timeoutSec ?? 180,
+    note: `${opts.animation}: ${opts.action ?? opts.template}`,
+    submit: async () => {
+      const sub = await client.animateCharacter({
+        characterId,
+        mode: opts.template ? 'template' : 'v3',
+        actionDescription: opts.action ? (prefix ? `${opts.action}. Style: ${prefix}` : opts.action) : undefined,
+        templateAnimationId: opts.template,
+        frameCount: frames,
+        directions: providerDirs,
+        animationName: `${asset.id}-${opts.animation}`,
+        keepFirstFrame: opts.keepFirstFrame,
+        seed: opts.seed,
+      });
+      // If the API returned jobs without directions, assume request order
+      sub.jobs = sub.jobs.map((j, i) => ({ ...j, direction: j.direction ?? providerDirs[i] }));
+      return sub;
+    },
+    onSubmitted: sub => {
+      const g = groupOf(sub.response);
+      if (g) project.updateAsset(asset.id, { provider: { pixellab: { animationGroups: { [opts.animation]: g } } } });
+    },
+    extra: sub => ({
+      animation: opts.animation,
+      characterId,
+      animationGroupId: groupOf(sub.response),
+      frameCount: opts.template ? undefined : frames,
+      keepFirstFrame: opts.keepFirstFrame,
+    }),
+  });
 }
 
-function buildPromptAction(project: Project, action: string): string {
-  const prefix = project.styleGuide().promptPrefix.trim();
-  return prefix ? `${action}. Style: ${prefix}` : action;
+async function animateWithImageProvider(project: Project, providers: Providers, asset: AssetRecord, opts: AnimateOptions): Promise<OpResult> {
+  const provider = providers.choose(project, 'animate-image', opts.provider ?? 'ludo');
+  if (!provider.animateImage) throw new Error(`${provider.name} can't animate images`);
+  if (opts.template) throw new Error('Templates are PixelLab-only; give an action for image-based animation.');
+  const from = opts.fromAnimation ?? DEFAULT_STAND_ANIMATION;
+  const dirs = directionsToGenerate(asset, opts.directions);
+  const sources = dirs.map(d => {
+    const file = project.listFrameFiles(asset.id, 'raw', from, d)[0];
+    if (!file) throw new Error(`No raw/${from}/${d} pose to animate from. Generate the still poses first (generate_character, or generate_image + generate_rotation).`);
+    return { dir: d, providerDir: toProviderDirection(d) ?? d, image: fs.readFileSync(file) };
+  });
+  const size = workingSize(project, asset);
+  const pixel = project.styleGuide().render === 'pixel';
+
+  project.updateAsset(asset.id, {
+    animations: {
+      [opts.animation]: {
+        frames: opts.frames ?? asset.animations[opts.animation]?.frames ?? 16,
+        fps: opts.fps ?? asset.animations[opts.animation]?.fps ?? 12,
+        mode: opts.mode ?? asset.animations[opts.animation]?.mode ?? 'repeat',
+        action: opts.action,
+      },
+    },
+  });
+  const loop = (opts.mode ?? asset.animations[opts.animation]?.mode ?? 'repeat') === 'repeat';
+
+  return runOp(project, providers, {
+    asset,
+    provider,
+    op: 'animate_from_prompt',
+    kind: 'animation',
+    timeoutSec: opts.timeoutSec ?? 300,
+    note: `${opts.animation}: ${opts.action} (${dirs.join(', ')})`,
+    target: { stage: 'raw', animation: opts.animation, sheet: true },
+    extra: { animation: opts.animation },
+    submit: async () => {
+      const subs = [];
+      for (const s of sources) {
+        const sub = await provider.animateImage!({
+          image: s.image,
+          size,
+          // Ludo animates what the image shows: describe only the motion
+          prompt: opts.action,
+          frames: opts.frames,
+          loop,
+          pixel,
+        });
+        sub.jobs = sub.jobs.map(j => ({ ...j, direction: s.providerDir }));
+        subs.push(sub);
+      }
+      return subs;
+    },
+  });
 }
 
-async function importAnimation(
+/** Keyframe animation (Ludo): interpolate one direction through up to three keyframes */
+export async function animateFromKeyframes(
   project: Project,
-  client: PixelLabClient,
-  assetId: string,
-  op: PendingOp,
-  finished: JobState[]
-): Promise<string[]> {
-  const warnings: string[] = [];
-  const asset = project.asset(assetId);
-  const anim = op.animation!;
-  const singleDir = op.jobs.length === 1 ? op.jobs[0].direction : undefined;
-
-  for (const job of finished) {
-    if (job.status === 'failed') {
-      warnings.push(`Job ${job.id} failed: ${JSON.stringify(redactImages(job.raw)).slice(0, 400)}`);
-      continue;
-    }
-    const payload = jobPayload(job);
-    saveSource(project, assetId, op.id, `job-${job.id}.json`, payload);
-    const providerDir = op.jobs.find(j => j.jobId === job.id)?.direction ?? singleDir;
-
-    // A payload may hold one direction (one job per direction) or several keyed by direction.
-    const keyed = new Map<string, Buffer[]>();
-    const images = collectImages(payload);
-    for (const img of images) {
-      const d = imagesByDirectionKey(img.path) ?? providerDir;
-      if (!d) continue;
-      if (!keyed.has(d)) keyed.set(d, []);
-      keyed.get(d)!.push(await client.materialise(img));
-    }
-    if (!keyed.size) {
-      warnings.push(`Job ${job.id}${providerDir ? ` (${providerDir})` : ''} finished but returned no images.`);
-      continue;
-    }
-
-    for (const [pDir, frames] of keyed) {
-      const ours = fromProviderDirection(pDir, asset.directions);
-      if (!ours) continue;
-      let list = frames;
-      // v3 includes the reference frame before the generated ones
-      if (!op.keepFirstFrame && op.frameCount && list.length === op.frameCount + 1) list = list.slice(1);
-      project.writeFrames(assetId, 'raw', anim, ours, list);
-      list.forEach((b, i) => saveSource(project, assetId, op.id, `${pDir}-${String(i + 1).padStart(3, '0')}.png`, b));
-    }
+  providers: Providers,
+  opts: {
+    assetId: string;
+    animation: string;
+    direction: string;
+    initial?: string;
+    middle?: string;
+    final?: string;
+    prompt?: string;
+    frames?: number;
+    fps?: number;
+    mode?: AnimationSpec['mode'];
+    provider?: ProviderName;
+    timeoutSec?: number;
   }
-
-  const written = Object.keys(project.framesOnDisk(assetId, 'raw')[anim] ?? {});
-  const counts = written.map(d => project.listFrameFiles(assetId, 'raw', anim, d).length);
-  if (counts.length) {
-    project.updateAsset(assetId, { animations: { [anim]: { frames: Math.max(...counts) } } });
-  }
-  await applyMirror(project, project.asset(assetId), 'raw', anim);
-  return warnings;
-}
-
-function imagesByDirectionKey(p: string): string | undefined {
-  // only trust a direction in the JSON path if it's a key, e.g. "images.south[2]"
-  const m = p.match(/(?:^|\.)(north-east|north-west|south-east|south-west|north|south|east|west)(?:\[|\.|$)/);
-  return m?.[1];
-}
-
-// -----------------------------------------------------------------------------
-// Pending jobs
-// -----------------------------------------------------------------------------
-
-export async function collectPending(
-  project: Project,
-  client: PixelLabClient,
-  assetId: string,
-  timeoutSec: number
 ): Promise<OpResult> {
-  const ops = project.pending(assetId);
-  const stillPending: PendingOp[] = [];
-  const done: string[] = [];
-  const warnings: string[] = [];
+  const asset = project.asset(opts.assetId);
+  if (!asset.directions.includes(opts.direction)) throw new Error(`"${opts.direction}" is not one of this asset's directions`);
+  const provider = providers.choose(project, 'animate-keyframes', opts.provider);
+  const [initial, middle, final] = [opts.initial, opts.middle, opts.final].map(r => (r ? readFrameRef(project, asset, r) : undefined));
+  if (!initial && !middle) throw new Error('Give at least an initial or a middle keyframe.');
+  const mode = opts.mode ?? asset.animations[opts.animation]?.mode ?? 'repeat';
+  project.updateAsset(asset.id, {
+    animations: {
+      [opts.animation]: {
+        frames: opts.frames ?? asset.animations[opts.animation]?.frames ?? 16,
+        fps: opts.fps ?? asset.animations[opts.animation]?.fps ?? 12,
+        mode,
+        action: opts.prompt ? `keyframes: ${opts.prompt}` : 'keyframes',
+      },
+    },
+  });
+  const providerDir = toProviderDirection(opts.direction) ?? opts.direction;
+  return runOp(project, providers, {
+    asset,
+    provider,
+    op: 'animate_from_keyframes',
+    kind: 'animation',
+    timeoutSec: opts.timeoutSec ?? 300,
+    note: `${opts.animation}/${opts.direction}: ${[opts.initial, opts.middle, opts.final].filter(Boolean).join(' → ')}`,
+    target: { stage: 'raw', animation: opts.animation, direction: opts.direction, sheet: true },
+    extra: { animation: opts.animation },
+    submit: async () => {
+      const sub = await provider.animateImage!({
+        image: (initial ?? middle)!,
+        middleImage: initial ? middle : undefined,
+        finalImage: final,
+        size: workingSize(project, asset),
+        prompt: opts.prompt,
+        frames: opts.frames,
+        loop: mode === 'repeat',
+        pixel: project.styleGuide().render === 'pixel',
+      });
+      sub.jobs = sub.jobs.map(j => ({ ...j, direction: providerDir }));
+      return sub;
+    },
+  });
+}
 
-  for (const op of ops) {
-    const { finished, pending } = await client.waitForJobs(
-      op.jobs.map(j => j.jobId),
-      timeoutSec * 1000,
-      (d, t) => log(`${op.id}: ${d}/${t} jobs finished`)
-    );
-    if (pending.length) {
-      stillPending.push(op);
-      continue;
-    }
-    if (op.kind === 'character') {
-      warnings.push(...(await importCharacterImages(project, assetId, op, finished.map(jobPayload), client)));
-    } else {
-      warnings.push(...(await importAnimation(project, client, assetId, op, finished)));
-    }
-    done.push(op.id);
+/**
+ * A frame reference: "raw:stand/s", "frames:walk/w/3" (1-based frame, default 1),
+ * or a PNG path relative to the project root.
+ */
+export function readFrameRef(project: Project, asset: AssetRecord, ref: string): Buffer {
+  const m = ref.match(/^(raw|frames):([^/]+)\/([^/]+)(?:\/(\d+))?$/);
+  if (m) {
+    const files = project.listFrameFiles(asset.id, m[1] as FrameStage, m[2], m[3]);
+    const n = Number(m[4] ?? 1);
+    if (!files[n - 1]) throw new Error(`No frame ${n} at ${m[1]}/${m[2]}/${m[3]}`);
+    return fs.readFileSync(files[n - 1]);
   }
-  project.setPending(assetId, stillPending);
-  return { assetId, done, pending: stillPending, warnings };
+  const p = path.resolve(project.root, ref);
+  if (!fs.existsSync(p)) throw new Error(`Not a frame reference or file: ${ref}`);
+  return fs.readFileSync(p);
 }
 
 // -----------------------------------------------------------------------------
@@ -476,6 +412,8 @@ export type NormaliseResult = {
   frames: number;
   mirroredFrom?: string;
   report?: NormaliseReport;
+  /** palette enforcement: pixels changed (quantise) or worst off-palette share (warn) */
+  palette?: { changed?: number; worstOffPalette?: number };
 };
 
 export async function normaliseAsset(
@@ -487,6 +425,8 @@ export async function normaliseAsset(
   const raw = project.framesOnDisk(asset.id, 'raw');
   const animations = opts.animation ? [opts.animation] : Object.keys(raw);
   const results: NormaliseResult[] = [];
+  const enforce = style.palette.enforce;
+  const palette = enforce !== 'off' ? stylePalette(project) : undefined;
 
   for (const anim of animations) {
     const dirs = raw[anim];
@@ -508,8 +448,20 @@ export async function normaliseAsset(
           kernel: style.resolution.downscaleKernel,
         }
       );
-      project.writeFrames(asset.id, 'frames', anim, dir, frames);
-      results.push({ animation: anim, direction: dir, frames: frames.length, report });
+      let out = frames;
+      let paletteResult: NormaliseResult['palette'];
+      if (palette && enforce === 'quantise') {
+        const q = await quantiseBuffers(frames, palette, style.render === 'pixel');
+        out = q.frames;
+        paletteResult = { changed: q.changed };
+      } else if (palette && enforce === 'warn') {
+        let worst = 0;
+        for (const f of frames) worst = Math.max(worst, offPaletteRatio(await decode(f), palette));
+        paletteResult = { worstOffPalette: Math.round(worst * 1000) / 1000 };
+        if (worst > 0.01) report.flags.push(`${Math.round(worst * 100)}% of pixels in the worst frame are off-palette`);
+      }
+      project.writeFrames(asset.id, 'frames', anim, dir, out);
+      results.push({ animation: anim, direction: dir, frames: frames.length, report, palette: paletteResult });
     }
     for (const target of await applyMirror(project, asset, 'frames', anim)) {
       results.push({
@@ -561,4 +513,160 @@ export async function assetContactSheet(
     baselineY: stage === 'frames' ? asset.baselineY : undefined,
     maxWidth: opts.maxWidth,
   });
+}
+
+// -----------------------------------------------------------------------------
+// Palette
+// -----------------------------------------------------------------------------
+
+/** The style guide's palette file, if set and present */
+export function stylePalette(project: Project): RGB[] | undefined {
+  const file = project.styleGuide().palette.file;
+  if (!file) return undefined;
+  const p = path.resolve(project.styleDir, file);
+  if (!fs.existsSync(p)) throw new Error(`Palette file not found: ${project.rel(p)}`);
+  return readPaletteFile(p);
+}
+
+async function quantiseBuffers(frames: Buffer[], palette: RGB[], binaryAlpha: boolean) {
+  let changed = 0;
+  const out: Buffer[] = [];
+  for (const f of frames) {
+    const q = quantise(await decode(f), palette, { binaryAlpha });
+    changed += q.changed;
+    out.push(await encode(q.image));
+  }
+  return { frames: out, changed };
+}
+
+/** Frame files of an asset at a stage, optionally one animation, grouped by animation/direction */
+function stageSets(project: Project, assetId: string, stage: FrameStage, animation?: string) {
+  const onDisk = project.framesOnDisk(assetId, stage);
+  const sets: { animation: string; direction: string; files: string[] }[] = [];
+  for (const [anim, dirs] of Object.entries(onDisk)) {
+    if (animation && anim !== animation) continue;
+    for (const [direction, files] of Object.entries(dirs)) sets.push({ animation: anim, direction, files });
+  }
+  if (!sets.length) throw new Error(`No ${stage} frames for "${assetId}"${animation ? ` / ${animation}` : ''}`);
+  return sets;
+}
+
+/**
+ * Snap frames to a palette (in place, at one stage). The palette is, in order:
+ * an explicit file (relative to art/style/), the style guide's palette, or a
+ * shared median-cut palette of maxColors extracted from the frames themselves.
+ */
+export async function quantiseAsset(
+  project: Project,
+  opts: { assetId: string; stage?: FrameStage; animation?: string; palette?: string; maxColors?: number; binaryAlpha?: boolean }
+): Promise<{ palette: string[]; frames: number; changed: number; source: string }> {
+  const asset = project.asset(opts.assetId);
+  const stage = opts.stage ?? 'frames';
+  const sets = stageSets(project, asset.id, stage, opts.animation);
+  let colours: RGB[] | undefined;
+  let source: string;
+  if (opts.palette) {
+    colours = readPaletteFile(path.resolve(project.styleDir, opts.palette));
+    source = opts.palette;
+  } else if (!opts.maxColors && (colours = stylePalette(project))) {
+    source = `style guide (${project.styleGuide().palette.file})`;
+  } else {
+    if (!opts.maxColors) throw new Error('No palette: set style palette.file, pass palette, or pass maxColors to extract one.');
+    const images = await Promise.all(sets.flatMap(s => s.files).map(f => decode(f)));
+    colours = extractPalette(images, opts.maxColors);
+    source = `extracted (${colours.length} colours)`;
+  }
+  if (!colours.length) throw new Error('The palette is empty');
+  const binaryAlpha = opts.binaryAlpha ?? project.styleGuide().render === 'pixel';
+  let frames = 0,
+    changed = 0;
+  for (const set of sets) {
+    const q = await quantiseBuffers(set.files.map(f => fs.readFileSync(f)), colours, binaryAlpha);
+    project.writeFrames(asset.id, stage, set.animation, set.direction, q.frames);
+    frames += q.frames.length;
+    changed += q.changed;
+  }
+  project.record({ assetId: asset.id, op: 'quantise_palette', note: `${stage}${opts.animation ? `/${opts.animation}` : ''}: ${source}, ${changed} px changed` });
+  return { palette: colours.map(hex), frames, changed, source };
+}
+
+/**
+ * Extract a shared palette from an asset's frames or from image files, and
+ * write it to art/style/<name>.hex plus a 1px strip <name>.png. With apply,
+ * the style guide's palette.file and PixelLab colorImage point at them.
+ */
+export async function extractPaletteTo(
+  project: Project,
+  opts: { assetId?: string; files?: string[]; stage?: FrameStage; maxColors: number; name?: string; apply?: boolean }
+): Promise<{ colours: string[]; hexFile: string; pngFile: string }> {
+  const files = opts.assetId
+    ? stageSets(project, opts.assetId, opts.stage ?? 'frames').flatMap(s => s.files)
+    : (opts.files ?? []).map(f => path.resolve(project.root, f));
+  if (!files.length) throw new Error('Give an assetId or files');
+  const images = await Promise.all(files.map(f => decode(f)));
+  const colours = extractPalette(images, opts.maxColors);
+  const name = opts.name ?? 'palette';
+  const hexFile = path.join(project.styleDir, `${name}.hex`);
+  const pngFile = path.join(project.styleDir, `${name}.png`);
+  writePaletteFile(hexFile, colours);
+  fs.writeFileSync(pngFile, await paletteStrip(colours));
+  if (opts.apply) {
+    project.updateStyleGuide({ palette: { file: `${name}.hex` }, providerStyle: { pixellab: { colorImage: `${name}.png` } } });
+  }
+  project.record({ assetId: opts.assetId, op: 'palette_extract', note: `${colours.length} colours → ${project.rel(hexFile)}${opts.apply ? ' (applied)' : ''}` });
+  return { colours: colours.map(hex), hexFile, pngFile };
+}
+
+// -----------------------------------------------------------------------------
+// Preview GIF, retime
+// -----------------------------------------------------------------------------
+
+export async function previewGif(
+  project: Project,
+  opts: { assetId: string; animation: string; direction?: string; stage?: FrameStage; scale?: number }
+): Promise<{ file: string; gif: Buffer }> {
+  const asset = project.asset(opts.assetId);
+  const stage = opts.stage ?? 'frames';
+  const dirs = project.framesOnDisk(asset.id, stage)[opts.animation];
+  if (!dirs) throw new Error(`No ${stage} frames for "${opts.animation}"`);
+  const direction = opts.direction ?? (asset.defaultDirection && dirs[asset.defaultDirection] ? asset.defaultDirection : asset.directions.find(d => dirs[d]))!;
+  const files = dirs[direction];
+  if (!files) throw new Error(`No ${stage} frames for ${opts.animation}/${direction}`);
+  const spec = asset.animations[opts.animation];
+  const gif = await animatedGif(
+    files.map(f => fs.readFileSync(f)),
+    { fps: spec?.fps ?? 10, scale: opts.scale ?? Math.max(1, Math.floor(256 / asset.canvas.width)), loop: (spec?.mode ?? 'repeat') === 'repeat' }
+  );
+  const dir = path.join(project.exportDir(), asset.id);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${asset.id}_${opts.animation}_${direction}.gif`);
+  fs.writeFileSync(file, gif);
+  return { file, gif };
+}
+
+/**
+ * Change an animation's timing without regenerating: fps and mode on the
+ * record, and optionally resample to a new frame count (nearest frame, both
+ * raw and normalised stages).
+ */
+export async function retimeAnimation(
+  project: Project,
+  opts: { assetId: string; animation: string; fps?: number; mode?: AnimationSpec['mode']; frames?: number }
+): Promise<AnimationSpec> {
+  const asset = project.asset(opts.assetId);
+  if (!asset.animations[opts.animation]) throw new Error(`No animation "${opts.animation}"`);
+  if (opts.frames) {
+    for (const stage of ['raw', 'frames'] as const) {
+      for (const [dir, files] of Object.entries(project.framesOnDisk(asset.id, stage)[opts.animation] ?? {})) {
+        const src = files.map(f => fs.readFileSync(f));
+        const out = Array.from({ length: opts.frames }, (_, i) => src[Math.min(src.length - 1, Math.floor((i * src.length) / opts.frames!))]);
+        project.writeFrames(asset.id, stage, opts.animation, dir, out);
+      }
+    }
+  }
+  const next = project.updateAsset(asset.id, {
+    animations: { [opts.animation]: { fps: opts.fps, mode: opts.mode, frames: opts.frames, contacts: opts.frames ? null : undefined } },
+  });
+  project.record({ assetId: asset.id, op: 'animate_retime', note: `${opts.animation}: ${JSON.stringify({ fps: opts.fps, mode: opts.mode, frames: opts.frames })}` });
+  return next.animations[opts.animation];
 }

@@ -1,0 +1,538 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { Project, newId, type FrameStage } from './project.js';
+import type { JobKind, JobTarget, PendingOp } from './db.js';
+import type { AssetRecord } from './schema.js';
+import { assertBudget, recordCost, type Usage } from './costs.js';
+import { fromProviderDirection, generatedDirections } from './directions.js';
+import { log } from './env.js';
+import type { Providers } from '../providers/registry.js';
+import type { JobState, Provider, ResultImage, Submitted } from '../providers/provider.js';
+import {
+  PixelLabClient,
+  detailAnimationFrames,
+  detailRotations,
+  imagesByDirection,
+  parseCharacterZip,
+} from '../providers/pixellab.js';
+import { collectImages, redactImages } from '../providers/images.js';
+import { decode, encode, flipAroundColumn, flipHorizontal } from '../image/raw.js';
+import { fitToCanvas } from '../image/fit.js';
+import { sliceGrid } from '../image/sheet.js';
+
+/**
+ * How provider work is tracked and how results land on disk. Every generation:
+ * 1. checks the session budget,
+ * 2. submits, saving request/response under sources/<genId>/,
+ * 3. records provenance and (when known) cost,
+ * 4. either imports a synchronous result or writes a pending job and waits,
+ * 5. on completion imports images into raw/ or candidates/ and mirrors.
+ * Timeouts never lose work: pending jobs stay in the DB for job_wait.
+ */
+
+export const DEFAULT_STAND_ANIMATION = 'stand';
+
+export type OpResult = {
+  assetId: string;
+  done: string[];
+  pending: PendingOp[];
+  warnings: string[];
+};
+
+export function mergeResults(assetId: string, results: OpResult[]): OpResult {
+  return {
+    assetId,
+    done: results.flatMap(r => r.done),
+    pending: results.flatMap(r => r.pending),
+    warnings: results.flatMap(r => r.warnings),
+  };
+}
+
+// -----------------------------------------------------------------------------
+// Prompts, sources, mirroring
+// -----------------------------------------------------------------------------
+
+export function buildPrompt(project: Project, asset: AssetRecord, extra?: string): string {
+  const style = project.styleGuide();
+  const parts = [style.promptPrefix, asset.description, extra].map(s => s?.trim()).filter(Boolean);
+  let prompt = parts.join(', ');
+  if (style.negative.length) prompt += `. Avoid: ${style.negative.join(', ')}`;
+  return prompt;
+}
+
+export function saveSource(project: Project, assetId: string, genId: string, name: string, value: unknown) {
+  const dir = project.sourcesDir(assetId, genId);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, name);
+  if (Buffer.isBuffer(value)) fs.writeFileSync(file, value);
+  else fs.writeFileSync(file, JSON.stringify(value, null, 2));
+  return file;
+}
+
+/** Write mirror targets for one animation at a stage from their source direction. */
+export async function applyMirror(
+  project: Project,
+  asset: AssetRecord,
+  stage: FrameStage,
+  animation: string
+): Promise<string[]> {
+  const written: string[] = [];
+  for (const [target, source] of Object.entries(asset.mirror)) {
+    if (!asset.directions.includes(target)) continue;
+    const files = project.listFrameFiles(asset.id, stage, animation, source);
+    if (!files.length) continue;
+    const flipped: Buffer[] = [];
+    for (const f of files) {
+      const img = await decode(f);
+      flipped.push(
+        await encode(stage === 'frames' ? flipAroundColumn(img, asset.pivot.x) : flipHorizontal(img))
+      );
+    }
+    project.writeFrames(asset.id, stage, animation, target, flipped);
+    written.push(target);
+  }
+  return written;
+}
+
+/** Canvas size providers should draw at: the asset canvas × the style guide's workingScale */
+export function workingSize(project: Project, asset: AssetRecord) {
+  const scale = project.styleGuide().resolution.workingScale;
+  return { width: Math.round(asset.canvas.width * scale), height: Math.round(asset.canvas.height * scale) };
+}
+
+/** Fit a provider image onto the working canvas, standing on the (scaled) pivot and baseline. */
+export async function fitForAsset(project: Project, asset: AssetRecord, png: Buffer): Promise<Buffer> {
+  const style = project.styleGuide();
+  const scale = style.resolution.workingScale;
+  return fitToCanvas(png, workingSize(project, asset), {
+    kernel: style.resolution.downscaleKernel,
+    pivotX: (asset.pivot.x + 0.5) * scale,
+    baselineY: Math.round((asset.baselineY + 1) * scale) - 1,
+  });
+}
+
+/** Make sure an animation exists on the record (and becomes the default if there is none). */
+export function ensureAnimation(project: Project, assetId: string, animation: string, frames: number) {
+  let asset = project.asset(assetId);
+  const existing = asset.animations[animation];
+  if (!existing) {
+    asset = project.updateAsset(assetId, {
+      animations: { [animation]: { frames, fps: frames > 1 ? 10 : 1, mode: 'repeat' } },
+    });
+  } else if (existing.frames !== frames) {
+    asset = project.updateAsset(assetId, { animations: { [animation]: { frames } } });
+  }
+  if (!asset.defaultAnimation) asset = project.updateAsset(assetId, { defaultAnimation: animation });
+  return asset;
+}
+
+// -----------------------------------------------------------------------------
+// Running an op
+// -----------------------------------------------------------------------------
+
+export type RunOpOptions = {
+  asset: AssetRecord;
+  provider: Provider;
+  /** provenance op name, e.g. generate_image */
+  op: string;
+  kind: JobKind;
+  /** one or more provider calls that make up this op */
+  submit: () => Promise<Submitted | Submitted[]>;
+  target?: JobTarget;
+  estimate?: Usage;
+  note?: string;
+  timeoutSec: number;
+  /** extra fields stored on the pending op (a function can read the submit response) */
+  extra?: Partial<PendingOp> | ((sub: Submitted) => Partial<PendingOp>);
+  /** called with the submit result before waiting (e.g. to store a character id) */
+  onSubmitted?: (sub: Submitted, genId: string) => void;
+};
+
+function combine(list: Submitted[]): Submitted & { syncPayloads: unknown[] } {
+  const usages = list.map(s => s.usage).filter((u): u is Usage => !!u);
+  return {
+    endpoint: list[0]?.endpoint ?? '',
+    body: list.length === 1 ? list[0].body : list.map(s => s.body),
+    response: list.length === 1 ? list[0].response : list.map(s => s.response),
+    jobs: list.flatMap(s => s.jobs),
+    usage: usages.length
+      ? {
+          amount: usages.reduce((t, u) => t + u.amount, 0),
+          unit: usages[0].unit,
+          usd: usages.every(u => u.usd != null) ? usages.reduce((t, u) => t + (u.usd ?? 0), 0) : undefined,
+          note: usages.map(u => u.note).filter(Boolean).join('; ') || undefined,
+        }
+      : undefined,
+    syncPayloads: list.filter(s => !s.jobs.length).map(s => s.response),
+  };
+}
+
+export async function runOp(project: Project, providers: Providers, o: RunOpOptions): Promise<OpResult> {
+  assertBudget(project, o.provider.name, o.estimate);
+  const genId = newId('gen');
+  const raw = await o.submit();
+  const sub = combine(Array.isArray(raw) ? raw : [raw]);
+  const request = redactImages(sub.body);
+  saveSource(project, o.asset.id, genId, 'request.json', request);
+  saveSource(project, o.asset.id, genId, 'response.json', sub.response);
+  project.record({
+    id: genId,
+    assetId: o.asset.id,
+    op: o.op,
+    provider: o.provider.name,
+    endpoint: sub.endpoint,
+    request,
+    note: o.note,
+    cost: sub.usage,
+  });
+  const costRecorded = !!recordCost(project, { provider: o.provider.name, op: o.op, genId, assetId: o.asset.id, usage: sub.usage });
+  o.onSubmitted?.(sub, genId);
+
+  const op: PendingOp = {
+    id: genId,
+    kind: o.kind,
+    provider: o.provider.name,
+    createdAt: new Date().toISOString(),
+    jobs: sub.jobs,
+    request,
+    target: o.target,
+    costRecorded,
+    ...(typeof o.extra === 'function' ? o.extra(sub) : o.extra),
+  };
+
+  if (!sub.jobs.length) {
+    project.db().putJob(o.asset.id, op, 'done');
+    const synthetic: JobState[] = sub.syncPayloads.map((p, i) => ({ id: `${genId}-${i}`, status: 'completed', raw: p }));
+    const warnings = await importOp(project, providers, o.asset.id, op, synthetic, true);
+    return { assetId: o.asset.id, done: [genId], pending: [], warnings };
+  }
+  project.addPending(o.asset.id, op);
+  return collectPending(project, providers, o.asset.id, o.timeoutSec, [genId]);
+}
+
+/** Wait for (some of) an asset's pending jobs and import whatever has finished. */
+export async function collectPending(
+  project: Project,
+  providers: Providers,
+  assetId: string,
+  timeoutSec: number,
+  only?: string[]
+): Promise<OpResult> {
+  const deadline = Date.now() + timeoutSec * 1000;
+  const result: OpResult = { assetId, done: [], pending: [], warnings: [] };
+  for (const op of project.pending(assetId)) {
+    if (only && !only.includes(op.id)) continue;
+    const provider = providers.configure(project, providers.get(op.provider));
+    const { finished, pending } = await provider.waitForJobs(
+      op.jobs.map(j => j.jobId),
+      Math.max(0, deadline - Date.now()),
+      (d, t) => log(`${op.id}: ${d}/${t} jobs finished`)
+    );
+    if (pending.length) {
+      result.pending.push(op);
+      continue;
+    }
+    if (!op.costRecorded) {
+      const usages = finished.map(j => j.usage).filter((u): u is Usage => !!u);
+      if (usages.length) {
+        recordCost(project, {
+          provider: op.provider,
+          op: op.kind,
+          genId: op.id,
+          assetId,
+          usage: { amount: usages.reduce((t, u) => t + u.amount, 0), unit: usages[0].unit },
+        });
+      }
+    }
+    try {
+      result.warnings.push(...(await importOp(project, providers, assetId, op, finished, false)));
+      const failed = finished.every(j => j.status === 'failed');
+      project.finishPending(op, failed ? 'failed' : 'done', failed ? finished.map(j => j.error).filter(Boolean).join('; ') : undefined);
+      result.done.push(op.id);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      project.finishPending(op, 'failed', message);
+      result.warnings.push(`${op.id}: import failed: ${message}`);
+    }
+  }
+  return result;
+}
+
+/** Cancel a pending provider op (best effort at the provider) */
+export async function cancelPending(project: Project, providers: Providers, jobId: string): Promise<string> {
+  const row = project.db().job(jobId);
+  if (!row) throw new Error(`No job ${jobId}`);
+  if (row.status !== 'pending') return `${jobId} is already ${row.status}`;
+  const provider = providers.get(row.op.provider);
+  const errors: string[] = [];
+  for (const j of row.op.jobs) {
+    try {
+      await provider.cancelJob(j.jobId);
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : String(e));
+    }
+  }
+  project.finishPending(row.op, 'cancelled');
+  return `Cancelled ${jobId}${errors.length ? ` (provider said: ${errors.join('; ')})` : ''}`;
+}
+
+// -----------------------------------------------------------------------------
+// Importing results
+// -----------------------------------------------------------------------------
+
+async function importOp(
+  project: Project,
+  providers: Providers,
+  assetId: string,
+  op: PendingOp,
+  finished: JobState[],
+  sync: boolean
+): Promise<string[]> {
+  const provider = providers.get(op.provider);
+  const warnings: string[] = [];
+  const ok: JobState[] = [];
+  for (const job of finished) {
+    if (job.status === 'failed') {
+      warnings.push(`Job ${job.id} failed: ${job.error ?? JSON.stringify(redactImages(job.raw)).slice(0, 400)}`);
+    } else {
+      ok.push(job);
+      if (!sync) saveSource(project, assetId, op.id, `job-${job.id}.json`, provider.jobPayload(job));
+    }
+  }
+  if (!ok.length) return warnings;
+
+  if (provider instanceof PixelLabClient && op.kind === 'character') {
+    return [...warnings, ...(await importCharacterImages(project, provider, assetId, op, ok))];
+  }
+  if (provider instanceof PixelLabClient && op.kind === 'animation') {
+    return [...warnings, ...(await importPixelLabAnimation(project, provider, assetId, op, ok))];
+  }
+  if (op.kind === 'animation') {
+    return [...warnings, ...(await importSheetAnimation(project, provider, assetId, op, ok))];
+  }
+  return [...warnings, ...(await importImages(project, provider, assetId, op, ok))];
+}
+
+/** Results of finished jobs, each tagged with the job's direction when the image itself has none */
+async function resultsOf(provider: Provider, op: PendingOp, jobs: JobState[]): Promise<ResultImage[]> {
+  const out: ResultImage[] = [];
+  for (const job of jobs) {
+    const jobDir = op.jobs.find(j => j.jobId === job.id)?.direction;
+    for (const r of await provider.resultImages(provider.jobPayload(job))) {
+      out.push({ ...r, direction: r.direction ?? jobDir });
+    }
+  }
+  return out;
+}
+
+/** Fallback order for an unkeyed list of 8 rotations (unverified; check the contact sheet) */
+const ROTATION_FALLBACK_ORDER = ['south', 'south-east', 'east', 'north-east', 'north', 'north-west', 'west', 'south-west'];
+
+/** Generic images: generate/edit/remove-background/rotation → raw or candidates */
+async function importImages(project: Project, provider: Provider, assetId: string, op: PendingOp, jobs: JobState[]): Promise<string[]> {
+  const warnings: string[] = [];
+  const asset = project.asset(assetId);
+  const target: JobTarget = op.target ?? { stage: 'raw' };
+  const results = await resultsOf(provider, op, jobs);
+  if (!results.length) return [`${op.id}: ${provider.name} returned no images`];
+
+  const fitted: Buffer[] = [];
+  for (let i = 0; i < results.length; i++) {
+    saveSource(project, assetId, op.id, `${results[i].direction ?? 'image'}-${String(i + 1).padStart(2, '0')}.png`, results[i].png);
+    fitted.push(await fitForAsset(project, asset, results[i].png));
+  }
+
+  if (target.stage === 'candidates') {
+    const dir = project.candidatesDir(assetId, op.id);
+    fs.mkdirSync(dir, { recursive: true });
+    fitted.forEach((buf, i) => fs.writeFileSync(path.join(dir, `${String(i + 1).padStart(2, '0')}.png`), buf));
+    fs.writeFileSync(path.join(dir, 'target.json'), JSON.stringify({ provider: op.provider, kind: op.kind, ...target }, null, 2));
+    return warnings;
+  }
+
+  const anim = target.animation ?? DEFAULT_STAND_ANIMATION;
+  if (op.kind === 'rotation') {
+    const unkeyed = results.every(r => !r.direction);
+    if (unkeyed && results.length === 8) {
+      warnings.push('Rotations came back without direction keys; assigned in the documented order. Check the contact sheet.');
+    }
+    const wanted = new Set(generatedDirections(asset.directions, asset.mirror));
+    const written: string[] = [];
+    results.forEach((r, i) => {
+      const pDir = r.direction ?? (unkeyed && results.length === 8 ? ROTATION_FALLBACK_ORDER[i] : undefined);
+      const ours = pDir ? fromProviderDirection(pDir, asset.directions) : undefined;
+      if (!ours || !wanted.has(ours) || ours === target.direction || written.includes(ours)) return;
+      project.writeFrames(assetId, 'raw', anim, ours, [fitted[i]]);
+      written.push(ours);
+    });
+    const requested = ((op.request as Record<string, unknown>)?.wanted as string[] | undefined) ?? [];
+    const missing = requested.filter(d => !written.includes(d));
+    if (missing.length) warnings.push(`No rotation returned for: ${missing.join(', ')}`);
+    ensureAnimation(project, assetId, anim, 1);
+    await applyMirror(project, project.asset(assetId), 'raw', anim);
+    return warnings;
+  }
+
+  const direction = target.direction ?? asset.directions[0];
+  if (target.frame !== undefined) {
+    const files = project.listFrameFiles(assetId, 'raw', anim, direction);
+    const frames: Buffer[] = files.map(f => fs.readFileSync(f));
+    frames[Math.min(target.frame, frames.length)] = fitted[0];
+    project.writeFrames(assetId, 'raw', anim, direction, frames);
+  } else {
+    project.writeFrames(assetId, 'raw', anim, direction, [fitted[0]]);
+  }
+  if (results.length > 1) warnings.push(`${results.length} images returned; used the first (use generate_variations to pick).`);
+  ensureAnimation(project, assetId, anim, project.listFrameFiles(assetId, 'raw', anim, direction).length);
+  await applyMirror(project, project.asset(assetId), 'raw', anim);
+  return warnings;
+}
+
+/** Image-to-animation providers (Ludo) return one sprite sheet per direction */
+async function importSheetAnimation(project: Project, provider: Provider, assetId: string, op: PendingOp, jobs: JobState[]): Promise<string[]> {
+  const warnings: string[] = [];
+  const asset = project.asset(assetId);
+  const anim = op.animation ?? op.target?.animation ?? 'anim';
+  for (const r of await resultsOf(provider, op, jobs)) {
+    const ours = r.direction ? fromProviderDirection(r.direction, asset.directions) ?? (asset.directions.includes(r.direction) ? r.direction : undefined) : op.target?.direction;
+    if (!ours) {
+      warnings.push(`A sheet came back without a direction; skipped.`);
+      continue;
+    }
+    saveSource(project, assetId, op.id, `${ours}-sheet.png`, r.png);
+    const cells = r.sheet
+      ? await sliceGrid(r.png, { columns: r.sheet.columns, rows: r.sheet.rows }, { count: r.sheet.count })
+      : [r.png];
+    const frames: Buffer[] = [];
+    for (const c of cells) frames.push(await fitForAsset(project, asset, c));
+    project.writeFrames(assetId, 'raw', anim, ours, frames);
+  }
+  const counts = Object.values(project.framesOnDisk(assetId, 'raw')[anim] ?? {}).map(f => f.length);
+  if (counts.length) ensureAnimation(project, assetId, anim, Math.max(...counts));
+  await applyMirror(project, project.asset(assetId), 'raw', anim);
+  return warnings;
+}
+
+// -----------------------------------------------------------------------------
+// PixelLab characters
+// -----------------------------------------------------------------------------
+
+async function importCharacterImages(
+  project: Project,
+  client: PixelLabClient,
+  assetId: string,
+  op: PendingOp,
+  jobs: JobState[]
+): Promise<string[]> {
+  const warnings: string[] = [];
+  const asset = project.asset(assetId);
+  const anim = op.animation ?? DEFAULT_STAND_ANIMATION;
+  const byDir = new Map<string, Buffer>();
+
+  for (const job of jobs) {
+    for (const [dir, img] of imagesByDirection(client.jobPayload(job))) {
+      if (!byDir.has(dir)) byDir.set(dir, await client.materialise(img));
+    }
+  }
+
+  // Documented fallback: GET /characters/{id} → rotation_urls
+  if (!byDir.size && op.characterId) {
+    log('No direction images in job result; reading rotation_urls from the character');
+    const detail = await client.getCharacter(op.characterId);
+    saveSource(project, assetId, op.id, 'character.json', redactImages(detail));
+    for (const [dir, url] of detailRotations(detail)) byDir.set(dir, await client.download(url));
+  }
+
+  if (!byDir.size && op.characterId) {
+    log('No rotation_urls; falling back to the character ZIP');
+    const zip = await client.exportZip(op.characterId);
+    saveSource(project, assetId, op.id, 'character.zip', zip);
+    const parsed = parseCharacterZip(zip);
+    saveSource(project, assetId, op.id, 'zip-listing.json', { files: parsed.files, unmatched: parsed.unmatched });
+    for (const [dir, buf] of parsed.rotations) byDir.set(dir, buf);
+    if (!byDir.size) warnings.push(`ZIP contained no recognisable rotations (files: ${parsed.files.slice(0, 20).join(', ')})`);
+  }
+
+  const written: string[] = [];
+  for (const [providerDir, buf] of byDir) {
+    const ours = fromProviderDirection(providerDir, asset.directions);
+    if (!ours || ours in asset.mirror) continue;
+    project.writeFrames(assetId, 'raw', anim, ours, [buf]);
+    saveSource(project, assetId, op.id, `${providerDir}.png`, buf);
+    written.push(ours);
+  }
+  const missing = generatedDirections(asset.directions, asset.mirror).filter(d => !written.includes(d));
+  if (missing.length) warnings.push(`No image returned for: ${missing.join(', ')}`);
+
+  ensureAnimation(project, assetId, anim, 1);
+  await applyMirror(project, project.asset(assetId), 'raw', anim);
+  return warnings;
+}
+
+function directionKeyInPath(p: string): string | undefined {
+  // only trust a direction in the JSON path if it's a key, e.g. "images.south[2]"
+  const m = p.match(/(?:^|\.)(north-east|north-west|south-east|south-west|north|south|east|west)(?:\[|\.|$)/);
+  return m?.[1];
+}
+
+async function importPixelLabAnimation(
+  project: Project,
+  client: PixelLabClient,
+  assetId: string,
+  op: PendingOp,
+  jobs: JobState[]
+): Promise<string[]> {
+  const warnings: string[] = [];
+  const asset = project.asset(assetId);
+  const anim = op.animation!;
+  const singleDir = op.jobs.length === 1 ? op.jobs[0].direction : undefined;
+  const keyed = new Map<string, Buffer[]>();
+  const empty: string[] = [];
+
+  for (const job of jobs) {
+    const payload = client.jobPayload(job);
+    const providerDir = op.jobs.find(j => j.jobId === job.id)?.direction ?? singleDir;
+    // A payload may hold one direction (one job per direction) or several keyed by direction.
+    let found = 0;
+    for (const img of collectImages(payload)) {
+      const d = directionKeyInPath(img.path) ?? providerDir;
+      if (!d) continue;
+      if (!keyed.has(d)) keyed.set(d, []);
+      keyed.get(d)!.push(await client.materialise(img));
+      found++;
+    }
+    if (!found && providerDir) empty.push(providerDir);
+    else if (!found) warnings.push(`Job ${job.id} finished but returned no images.`);
+  }
+
+  // Documented fallback: frame URLs under GET /characters/{id} → animations[]
+  if (empty.length && op.characterId) {
+    const detail = await client.getCharacter(op.characterId);
+    saveSource(project, assetId, op.id, 'character.json', redactImages(detail));
+    const name = (op.request as Record<string, unknown>)?.animation_name as string | undefined;
+    const frames = detailAnimationFrames(detail, { groupId: op.animationGroupId, name });
+    for (const d of empty) {
+      const urls = frames.get(d);
+      if (!urls?.length) {
+        warnings.push(`Job for ${d} returned no images, and the character has no frames for it.`);
+        continue;
+      }
+      keyed.set(d, await Promise.all(urls.map(u => client.download(u))));
+    }
+  }
+
+  for (const [pDir, frames] of keyed) {
+    const ours = fromProviderDirection(pDir, asset.directions);
+    if (!ours) continue;
+    let list = frames;
+    // v3 can include the reference frame before the generated ones (we ask it not to)
+    if (!op.keepFirstFrame && op.frameCount && list.length === op.frameCount + 1) list = list.slice(1);
+    project.writeFrames(assetId, 'raw', anim, ours, list);
+    list.forEach((b, i) => saveSource(project, assetId, op.id, `${pDir}-${String(i + 1).padStart(3, '0')}.png`, b));
+  }
+
+  const counts = Object.values(project.framesOnDisk(assetId, 'raw')[anim] ?? {}).map(f => f.length);
+  if (counts.length) project.updateAsset(assetId, { animations: { [anim]: { frames: Math.max(...counts) } } });
+  await applyMirror(project, project.asset(assetId), 'raw', anim);
+  return warnings;
+}

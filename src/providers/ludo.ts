@@ -1,0 +1,299 @@
+import {
+  ProviderError,
+  download,
+  pollJobs,
+  stripUndefined,
+  type AnimateImageRequest,
+  type Capability,
+  type EditRequest,
+  type ImageRequest,
+  type JobState,
+  type Provider,
+  type RemoveBackgroundRequest,
+  type ResultImage,
+  type RotateRequest,
+  type Submitted,
+} from './provider.js';
+import type { Usage } from '../core/costs.js';
+
+/**
+ * Client for the Ludo.ai REST API (https://api.ludo.ai/api-documentation,
+ * OpenAPI at https://api.ludo.ai/api-documentation/openapi.json).
+ *
+ * Generation calls return 202 with a PublicJob ({ id, status, credits_charged });
+ * GET /assets/jobs/{id} returns the same shape, with `result` (the operation's
+ * synchronous response body) once status is `succeeded`. Images come back as URLs.
+ */
+
+export const LUDO_BASE_URL = 'https://api.ludo.ai/api';
+
+const HINTS: Record<number, string> = {
+  401: 'invalid API key (check LUDO_API_KEY in .env)',
+  402: 'not enough Ludo credits',
+  403: 'API access needs a Pro or Studio plan',
+  404: 'not found',
+  422: 'request validation failed',
+  429: 'too many requests',
+};
+
+export class LudoError extends ProviderError {
+  constructor(status: number, body: string, endpoint: string) {
+    super('Ludo', status, body, endpoint, HINTS);
+  }
+}
+
+export type LudoStyleArgs = {
+  artStyle?: string;
+  perspective?: string;
+  animateModel?: string;
+  animateDuration?: number;
+  /** style reference image; images then go through /assets/image/style */
+  styleImage?: Buffer;
+};
+
+export type LudoClientOptions = {
+  apiKey: string;
+  baseUrl?: string;
+  fetch?: typeof fetch;
+  pollInterval?: number;
+};
+
+/** Camera azimuth (Ludo rotateSprite) for each of our compass directions, seen from a south-facing source. */
+export const LUDO_CAMERA_ROTATION: Record<string, number> = {
+  south: 0,
+  'south-west': 45,
+  west: 90,
+  'north-west': 135,
+  north: 180,
+  'north-east': -135,
+  east: -90,
+  'south-east': -45,
+};
+
+const DIRECTION_ORDER = Object.keys(LUDO_CAMERA_ROTATION);
+
+const KIND_TO_IMAGE_TYPE: Record<NonNullable<ImageRequest['kind']>, string> = {
+  sprite: 'sprite',
+  icon: 'item-icon',
+  ui: 'ui_asset',
+  background: 'fixed_background',
+  texture: 'texture',
+  tile: 'tile',
+  portrait: 'portrait',
+  generic: 'generic',
+};
+
+/** Frame counts Ludo's animate endpoints accept (square grids) */
+const LUDO_FRAMES = [4, 9, 16, 25, 36, 49, 64];
+
+export function ludoUsage(response: unknown): Usage | undefined {
+  const c = (response as Record<string, unknown> | undefined)?.credits_charged;
+  return typeof c === 'number' ? { amount: c, unit: 'credits' } : undefined;
+}
+
+function isJob(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray(v) && typeof (v as Record<string, unknown>).id === 'string' &&
+    typeof (v as Record<string, unknown>).status === 'string' && 'task_type' in (v as object);
+}
+
+function aspectRatio(w: number, h: number): string {
+  const r = w / h;
+  const options: [string, number][] = [
+    ['ar_1_1', 1],
+    ['ar_4_3', 4 / 3],
+    ['ar_16_9', 16 / 9],
+    ['ar_3_4', 3 / 4],
+    ['ar_9_16', 9 / 16],
+  ];
+  return options.reduce((best, o) => (Math.abs(o[1] - r) < Math.abs(best[1] - r) ? o : best))[0];
+}
+
+const dataUrl = (buf: Buffer) => `data:image/png;base64,${buf.toString('base64')}`;
+
+export class LudoClient implements Provider {
+  readonly name = 'ludo' as const;
+  readonly capabilities: readonly Capability[] = [
+    'image',
+    'edit',
+    'remove-background',
+    'rotate',
+    'animate-image',
+    'animate-keyframes',
+    'balance',
+  ];
+  private readonly apiKey: string;
+  private readonly baseUrl: string;
+  private readonly fetchImpl: typeof fetch;
+  readonly pollInterval: number;
+  style: LudoStyleArgs = {};
+
+  constructor(opts: LudoClientOptions) {
+    this.apiKey = opts.apiKey;
+    this.baseUrl = (opts.baseUrl ?? LUDO_BASE_URL).replace(/\/$/, '');
+    this.fetchImpl = opts.fetch ?? fetch;
+    this.pollInterval = opts.pollInterval ?? 3000;
+  }
+
+  private async request(method: 'GET' | 'POST' | 'DELETE', endpoint: string, body?: unknown): Promise<unknown> {
+    const res = await this.fetchImpl(`${this.baseUrl}${endpoint}`, {
+      method,
+      headers: {
+        Authorization: `ApiKey ${this.apiKey}`,
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    if (!res.ok) throw new LudoError(res.status, text, `${method} ${endpoint.split('?')[0]}`);
+    return text ? JSON.parse(text) : undefined;
+  }
+
+  private async post(endpoint: string, body: Record<string, unknown>, direction?: string): Promise<Submitted> {
+    const response = await this.request('POST', endpoint, { ...body, async: true });
+    const jobs = isJob(response) ? [{ jobId: String(response.id), direction }] : [];
+    return { endpoint, body, response, jobs, usage: ludoUsage(response) };
+  }
+
+  async balance(): Promise<unknown> {
+    return this.request('GET', '/assets/account');
+  }
+
+  async getJob(id: string): Promise<JobState> {
+    const raw = (await this.request('GET', `/assets/jobs/${encodeURIComponent(id)}`)) as Record<string, unknown>;
+    const s = String(raw?.status ?? '');
+    const error = raw?.error as Record<string, unknown> | undefined;
+    return {
+      id,
+      status: s === 'succeeded' ? 'completed' : s === 'failed' || s === 'canceled' ? 'failed' : 'pending',
+      raw,
+      usage: ludoUsage(raw),
+      error: error ? String(error.message ?? JSON.stringify(error)) : s === 'canceled' ? 'canceled' : undefined,
+    };
+  }
+
+  waitForJobs(jobIds: string[], timeoutMs: number, onProgress?: (done: number, total: number) => void) {
+    return pollJobs(id => this.getJob(id), jobIds, timeoutMs, this.pollInterval, onProgress);
+  }
+
+  async cancelJob(id: string): Promise<void> {
+    await this.request('DELETE', `/assets/jobs/${encodeURIComponent(id)}`);
+  }
+
+  jobPayload(job: JobState): unknown {
+    return (job.raw as Record<string, unknown>)?.result ?? job.raw;
+  }
+
+  /** ImageResult[] / RotateSpriteResult[] / PoseResult[] → images; SpriteResult → one sheet */
+  async resultImages(payload: unknown): Promise<ResultImage[]> {
+    const out: ResultImage[] = [];
+    const items = Array.isArray(payload) ? payload : [payload];
+    for (const item of items as Record<string, unknown>[]) {
+      if (!item || typeof item !== 'object') continue;
+      if (typeof item.spritesheet_url === 'string') {
+        const count = Number(item.num_frames ?? 0);
+        const columns = Number(item.num_cols ?? 0) || Math.ceil(Math.sqrt(count || 1));
+        const rows = Number(item.num_rows ?? 0) || Math.ceil((count || 1) / columns);
+        out.push({
+          png: await download(item.spritesheet_url, this.fetchImpl),
+          sheet: { columns, rows, count: count || columns * rows },
+        });
+      } else if (typeof item.url === 'string') {
+        const rotation = typeof item.camera_rotation === 'number' ? item.camera_rotation : undefined;
+        out.push({
+          png: await download(item.url, this.fetchImpl),
+          direction: rotation === undefined ? undefined : DIRECTION_ORDER.find(d => LUDO_CAMERA_ROTATION[d] === rotation),
+        });
+      }
+    }
+    return out;
+  }
+
+  static imageBody(req: ImageRequest, style: LudoStyleArgs): Record<string, unknown> {
+    return stripUndefined({
+      image_type: KIND_TO_IMAGE_TYPE[req.kind ?? 'sprite'],
+      prompt: req.prompt,
+      art_style: style.artStyle,
+      perspective: style.perspective,
+      aspect_ratio: aspectRatio(req.size.width, req.size.height),
+      n: req.n ?? 1,
+    });
+  }
+
+  async generateImage(req: ImageRequest): Promise<Submitted> {
+    const styleImage = req.styleImage ?? this.style.styleImage;
+    if (styleImage) {
+      return this.post('/assets/image/style', {
+        style_image: dataUrl(styleImage),
+        prompt: req.prompt,
+        image_type: KIND_TO_IMAGE_TYPE[req.kind ?? 'sprite'],
+        n: Math.min(4, req.n ?? 1),
+      });
+    }
+    return this.post('/assets/image', LudoClient.imageBody(req, this.style));
+  }
+
+  async editImage(req: EditRequest): Promise<Submitted> {
+    return this.post(
+      '/assets/image/edit',
+      stripUndefined({
+        image: dataUrl(req.image),
+        prompt: req.prompt,
+        mask: req.mask ? dataUrl(req.mask) : undefined,
+        reference_image: req.reference ? dataUrl(req.reference) : undefined,
+        image_type: 'sprite',
+        n: Math.min(4, req.n ?? 1),
+      })
+    );
+  }
+
+  async removeBackground(req: RemoveBackgroundRequest): Promise<Submitted> {
+    // creative_edit: false keeps the pixels exactly as they are
+    return this.post('/assets/image/remove-background', { image: dataUrl(req.image), crop: false, creative_edit: false });
+  }
+
+  /** One rotateSprite job per wanted direction. The source should face south (camera 0). */
+  async rotate(req: RotateRequest): Promise<Submitted> {
+    const base = LUDO_CAMERA_ROTATION[req.from] ?? 0;
+    const submitted: Submitted[] = [];
+    for (const dir of req.directions) {
+      const target = LUDO_CAMERA_ROTATION[dir];
+      if (target === undefined || dir === req.from) continue;
+      let rotation = target - base;
+      if (rotation > 180) rotation -= 360;
+      if (rotation <= -180) rotation += 360;
+      submitted.push(await this.post('/assets/sprite/rotate', { image: dataUrl(req.image), camera_rotation: rotation, n: 1 }, dir));
+    }
+    return {
+      endpoint: '/assets/sprite/rotate',
+      body: submitted.map(s => s.body),
+      response: submitted.map(s => s.response),
+      jobs: submitted.flatMap(s => s.jobs),
+      usage: submitted.some(s => s.usage)
+        ? { amount: submitted.reduce((t, s) => t + (s.usage?.amount ?? 0), 0), unit: 'credits' }
+        : undefined,
+    };
+  }
+
+  static animateBody(req: AnimateImageRequest, style: LudoStyleArgs): Record<string, unknown> {
+    const frames = LUDO_FRAMES.find(f => f >= (req.frames ?? 16)) ?? 64;
+    return stripUndefined({
+      motion_prompt: req.prompt,
+      initial_image: dataUrl(req.image),
+      middle_image: req.middleImage ? dataUrl(req.middleImage) : undefined,
+      final_image: req.finalImage ? dataUrl(req.finalImage) : undefined,
+      loop: req.loop ?? true,
+      // keep every frame the size and position of the input, so the sheet lines up with our canvas
+      crop: false,
+      frame_size: -9,
+      frames,
+      model: style.animateModel ?? (req.pixel ? 'forge-pixel' : 'forge'),
+      duration: style.animateDuration,
+      image_type: 'sprite',
+    });
+  }
+
+  async animateImage(req: AnimateImageRequest): Promise<Submitted> {
+    const body = LudoClient.animateBody(req, this.style);
+    return this.post(req.middleImage ? '/assets/sprite/animate-keyframes' : '/assets/sprite/animate', body);
+  }
+}

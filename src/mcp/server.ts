@@ -1,24 +1,44 @@
+import fs from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { Project } from '../core/project.js';
-import { envFilePath, keyStatus, requireKey } from '../core/env.js';
+import { envFilePath, keyStatus, log } from '../core/env.js';
 import { PRESETS } from '../core/directions.js';
 import { AssetKind, Projection, RenderStyle, SpriteMode } from '../core/schema.js';
 import {
+  animateFromKeyframes,
   animateFromPrompt,
   assetContactSheet,
   collectPending,
+  extractPaletteTo,
   generateCharacter,
   importFrames,
   normaliseAsset,
+  previewGif,
+  quantiseAsset,
+  retimeAnimation,
   type OpResult,
 } from '../core/ops.js';
-import { exportAsset } from '../export/export.js';
-import { PixelLabClient } from '../providers/pixellab.js';
+import { cancelPending } from '../core/pipeline.js';
+import {
+  editImage,
+  generateImage,
+  generateRotation,
+  listCandidates,
+  removeBackground,
+  selectCandidate,
+} from '../core/generate.js';
+import { budgetStatus } from '../core/costs.js';
+import { formatIssues, qaReport, qaWalkCycle } from '../core/qa.js';
+import { cancelRequest, createPickRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
+import { exportAsset, exportProject } from '../export/export.js';
+import { IMAGE_PROVIDERS, Providers } from '../providers/registry.js';
 import { redactImages } from '../providers/images.js';
+import { startWebServer, type WebServer } from '../web/server.js';
+import { contactSheet } from '../image/sheet.js';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 type Content = CallToolResult['content'][number];
 
@@ -26,8 +46,8 @@ function text(value: unknown): Content {
   return { type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) };
 }
 
-function image(png: Buffer): Content {
-  return { type: 'image', data: png.toString('base64'), mimeType: 'image/png' };
+function image(png: Buffer, mimeType = 'image/png'): Content {
+  return { type: 'image', data: png.toString('base64'), mimeType };
 }
 
 async function run(fn: () => Promise<Content[]> | Content[]): Promise<CallToolResult> {
@@ -44,22 +64,59 @@ function opSummary(r: OpResult): string {
   if (r.done.length) lines.push(`Finished: ${r.done.join(', ')}`);
   if (r.pending.length) {
     lines.push(
-      `Still running at PixelLab: ${r.pending.map(p => `${p.id} (${p.jobs.length} job(s))`).join(', ')}.`,
-      'Call asset_collect later to fetch the results; nothing is lost.'
+      `Still running: ${r.pending.map(p => `${p.id} (${p.provider}, ${p.jobs.length} job(s))`).join(', ')}.`,
+      'Call job_wait with the id (or the assetId) later to fetch the results; nothing is lost.'
     );
   }
   if (r.warnings.length) lines.push('Warnings:', ...r.warnings.map(w => `- ${w}`));
   return lines.join('\n');
 }
 
+const providerArg = z
+  .enum(IMAGE_PROVIDERS)
+  .optional()
+  .describe("pixellab | ludo | openai. Default: routed by the style guide's render (pixel → pixellab first; painted/prerendered-3d → ludo first)");
+
+const timeoutArg = z.number().int().nonnegative().max(900).optional();
+
+export type ServerOptions = {
+  /** inject provider clients (tests) */
+  providers?: Providers;
+  /** start the companion web app immediately (the CLI does; tests don't) */
+  startWeb?: boolean;
+};
+
 const sizeSchema = z.object({ width: z.number().int().positive(), height: z.number().int().positive() });
 const vecSchema = z.object({ x: z.number(), y: z.number() });
 
-export function createServer(projectRoot: string): McpServer {
+export function createServer(projectRoot: string, opts: ServerOptions = {}): McpServer {
   const project = new Project(projectRoot);
   const server = new McpServer({ name: 'atelier', version: VERSION });
-  let pixellab: PixelLabClient | undefined;
-  const pl = () => (pixellab ??= new PixelLabClient({ apiKey: requireKey('pixellab') }));
+  const providers = opts.providers ?? new Providers();
+
+  let web: Promise<WebServer> | undefined;
+  const ensureWeb = async (): Promise<WebServer> => {
+    project.assertInitialised();
+    const config = project.config().web;
+    if (!config.enabled) throw new Error('The web app is disabled (atelier.json web.enabled = false).');
+    web ??= startWebServer(project, providers, { port: config.port }).then(w => {
+      log(`Web app: ${w.url}`);
+      return w;
+    });
+    try {
+      return await web;
+    } catch (e) {
+      web = undefined;
+      throw e;
+    }
+  };
+  if (opts.startWeb && project.isInitialised() && project.config().web.enabled) {
+    ensureWeb().catch(e => log('Web app failed to start:', e instanceof Error ? e.message : e));
+  }
+  server.server.onclose = () => {
+    web?.then(w => w.close()).catch(() => {});
+    project.close();
+  };
 
   const sheetFor = async (assetId: string, stage: 'raw' | 'frames', animation?: string) => {
     try {
@@ -106,7 +163,7 @@ export function createServer(projectRoot: string): McpServer {
       inputSchema: {},
     },
     () =>
-      run(() => {
+      run(async () => {
         const keys = keyStatus();
         if (!project.isInitialised()) {
           return [text({ root: project.root, initialised: false, keys, envFile: envFilePath() })];
@@ -120,6 +177,13 @@ export function createServer(projectRoot: string): McpServer {
           animations: Object.keys(a.animations),
           pending: project.pending(a.id).length,
         }));
+        const budget = budgetStatus(project);
+        let webUrl: string | undefined;
+        try {
+          webUrl = (await ensureWeb()).url;
+        } catch (e) {
+          webUrl = `unavailable: ${e instanceof Error ? e.message : e}`;
+        }
         return [
           text({
             root: project.root,
@@ -129,10 +193,24 @@ export function createServer(projectRoot: string): McpServer {
             assets,
             keys,
             envFile: envFilePath(),
+            spend: { session: budget.session, allTime: budget.allTime, caps: budget.caps, exceeded: budget.exceeded },
+            openHumanRequests: project.db().requests({ status: 'pending' }).length,
+            webApp: webUrl,
             directionPresets: PRESETS,
           }),
         ];
       })
+  );
+
+  server.registerTool(
+    'project_config_update',
+    {
+      title: 'Update project config',
+      description:
+        'Deep-merge a patch into art/atelier.json (null deletes a key). Fields: export{dir,imageUrlPrefix,processors{textureAtlas,sprite,tileMap}}, budgets{perSessionUsd, perSessionUnits{"ludo:credits":n,"pixellab:generations":n}, usdPerUnit{"ludo:credits":0.01}}, web{enabled,port}.',
+      inputSchema: { patch: z.record(z.string(), z.unknown()).describe('Partial atelier.json') },
+    },
+    ({ patch }) => run(() => [text(project.updateConfig(patch))])
   );
 
   server.registerTool(
@@ -146,7 +224,7 @@ export function createServer(projectRoot: string): McpServer {
     {
       title: 'Update style guide',
       description:
-        'Deep-merge a patch into the style guide (null deletes a key; arrays are replaced). Fields: render, projection, promptPrefix, negative[], palette{file,enforce}, light{direction}, resolution{workingScale,downscaleKernel}, references[], providerStyle.pixellab{outline,shading,detail,view,colorImage,forceColors}, notes.',
+        'Deep-merge a patch into the style guide (null deletes a key; arrays are replaced). Fields: render (pixel|painted|prerendered-3d; picks the default provider), projection, promptPrefix, negative[], palette{file (one #rrggbb per line, in art/style/), enforce: off|warn|quantise}, light{direction}, resolution{workingScale,downscaleKernel}, references[], providerStyle.pixellab{outline,shading,detail,view,colorImage,forceColors,characterMode: standard|pro,imageModel: pixflux|pro}, providerStyle.ludo{artStyle,perspective,styleImage,animateModel,animateDuration}, providerStyle.openai{model,editModel,quality,background}, notes.',
       inputSchema: { patch: z.record(z.string(), z.unknown()).describe('Partial style guide') },
     },
     ({ patch }) => run(() => [text(project.updateStyleGuide(patch))])
@@ -215,7 +293,8 @@ export function createServer(projectRoot: string): McpServer {
             asset: project.asset(id),
             raw: summarise('raw'),
             frames: summarise('frames'),
-            pending: project.pending(id).map(p => ({ id: p.id, kind: p.kind, animation: p.animation, jobs: p.jobs.length })),
+            pending: project.pending(id).map(p => ({ id: p.id, kind: p.kind, provider: p.provider, animation: p.animation, jobs: p.jobs.length })),
+            candidates: listCandidates(project, id).map(c => ({ genId: c.genId, count: c.files.length, target: c.target })),
           }),
         ];
       })
@@ -243,55 +322,316 @@ export function createServer(projectRoot: string): McpServer {
   );
 
   // ---------------------------------------------------------------------------
-  // Generation (PixelLab)
+  // Generation (routed by render; provider overrides)
   // ---------------------------------------------------------------------------
 
   server.registerTool(
     'generate_character',
     {
-      title: 'Generate character (PixelLab)',
+      title: 'Generate character',
       description:
-        "Generate a pixel-art character in the asset's directions (4 or 8; mirrored directions are flipped locally) at its canvas size, with the style guide applied. Frames land in raw/<animation>/<direction>/ (animation defaults to 'stand'). Waits up to timeoutSec, then leaves the job pending for asset_collect. Returns a contact sheet.",
+        "Generate a character's still pose in every direction the asset needs (mirrored directions are flipped locally), at its canvas size with the style guide applied. PixelLab creates a persistent character (4 or 8 directions) that animate_from_prompt can animate by id; Ludo/OpenAI draw the primary direction then rotate it (generate_image + generate_rotation). Frames land in raw/<animation>/<direction>/ (animation defaults to 'stand'). Waits up to timeoutSec, then leaves jobs pending for job_wait. Returns a contact sheet.",
       inputSchema: {
         assetId: z.string(),
         extraPrompt: z.string().optional().describe('Appended to the asset description for this run'),
         seed: z.number().int().optional(),
         animation: z.string().optional().describe("Name for the single-frame pose (default 'stand')"),
         templateId: z.string().optional().describe('PixelLab body template: mannequin, bear, cat, dog, horse, lion'),
-        timeoutSec: z.number().int().positive().max(900).optional(),
+        provider: providerArg,
+        timeoutSec: timeoutArg,
       },
     },
     args =>
       run(async () => {
-        const r = await generateCharacter(project, pl(), args);
-        return [text(opSummary(r)), ...(r.pending.length ? [] : await sheetFor(args.assetId, 'raw'))];
+        const r = await generateCharacter(project, providers, args);
+        return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', args.animation ?? 'stand') : [])];
+      })
+  );
+
+  server.registerTool(
+    'generate_image',
+    {
+      title: 'Generate image',
+      description:
+        "Generate one still for an asset (prop, icon, tile, or one direction of a character) into raw/<animation>/<direction>/0001.png. The style prefix, asset description and facing are added to the prompt; the result is fitted to the canvas (× workingScale) standing on the pivot/baseline. Use generate_variations to get several to choose from.",
+      inputSchema: {
+        assetId: z.string(),
+        prompt: z.string().optional().describe('Extra prompt for this image'),
+        animation: z.string().optional().describe("default 'stand'"),
+        direction: z.string().optional().describe("default 's' (or the asset's first direction)"),
+        seed: z.number().int().optional(),
+        transparent: z.boolean().optional().describe('default true'),
+        provider: providerArg,
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await generateImage(project, providers, { ...args, n: 1 });
+        return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', args.animation ?? 'stand') : [])];
+      })
+  );
+
+  server.registerTool(
+    'generate_variations',
+    {
+      title: 'Generate variations',
+      description:
+        'Generate n candidates (2–8) for one still into candidates/<genId>/ without touching raw/. Review the returned sheet, then promote one with candidate_select, or ask the user with human_pick.',
+      inputSchema: {
+        assetId: z.string(),
+        n: z.number().int().min(2).max(8).optional().describe('default 4'),
+        prompt: z.string().optional(),
+        animation: z.string().optional(),
+        direction: z.string().optional(),
+        seed: z.number().int().optional(),
+        provider: providerArg,
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await generateImage(project, providers, { ...args, n: args.n ?? 4, candidates: true });
+        const set = r.done.length ? listCandidates(project, args.assetId).find(c => c.genId === r.done[0]) : undefined;
+        const out: Content[] = [text(opSummary(r) + (set ? `\nCandidates: ${set.genId} (${set.files.length}). Pick with candidate_select or human_pick.` : ''))];
+        if (set) {
+          out.push(
+            image(
+              await contactSheet([{ label: set.genId, note: `${set.files.length} candidate(s)`, frames: set.files.map(f => fs.readFileSync(f)), captions: set.files.map((_, i) => `#${i + 1}`) }], {
+                title: `${args.assetId} — candidates`,
+                maxWidth: 1200,
+              })
+            )
+          );
+        }
+        return out;
+      })
+  );
+
+  server.registerTool(
+    'candidate_select',
+    {
+      title: 'Select a candidate',
+      description: 'Promote candidate #index (1-based) of a generate_variations set into raw/<animation>/<direction> (defaults to where the set was aimed).',
+      inputSchema: {
+        assetId: z.string(),
+        genId: z.string().optional().describe('default: the latest set'),
+        index: z.number().int().positive(),
+        animation: z.string().optional(),
+        direction: z.string().optional(),
+      },
+    },
+    args =>
+      run(async () => {
+        const genId = args.genId ?? listCandidates(project, args.assetId).at(-1)?.genId;
+        if (!genId) throw new Error(`"${args.assetId}" has no candidates`);
+        const r = await selectCandidate(project, { ...args, genId });
+        return [text(`${genId} #${args.index} → ${project.rel(r.file)}`), ...(await sheetFor(args.assetId, 'raw', r.animation))];
+      })
+  );
+
+  server.registerTool(
+    'generate_rotation',
+    {
+      title: 'Generate rotations',
+      description:
+        "Turn one still (raw/<animation>/<from>) into the asset's other non-mirrored directions. PixelLab returns 8 rotations in one job; Ludo makes one camera-rotated image per direction.",
+      inputSchema: {
+        assetId: z.string(),
+        from: z.string().optional().describe("source direction (default 's')"),
+        animation: z.string().optional().describe("default 'stand'"),
+        directions: z.array(z.string()).optional().describe('subset to generate'),
+        provider: providerArg,
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await generateRotation(project, providers, args);
+        return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', args.animation ?? 'stand') : [])];
+      })
+  );
+
+  server.registerTool(
+    'edit_image',
+    {
+      title: 'Edit image',
+      description:
+        'Edit one raw frame with a text instruction, optionally limited by a mask (PNG, same size as the frame, white = area to change). n > 1 writes candidates instead of replacing the frame. OpenAI and Ludo take masks; PixelLab does not.',
+      inputSchema: {
+        assetId: z.string(),
+        animation: z.string(),
+        direction: z.string(),
+        frame: z.number().int().positive().optional().describe('1-based, default 1'),
+        prompt: z.string(),
+        mask: z.string().optional().describe('PNG path relative to the project root'),
+        reference: z.string().optional().describe('reference image path'),
+        n: z.number().int().min(1).max(4).optional(),
+        provider: providerArg,
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await editImage(project, providers, args);
+        return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', args.animation) : [])];
+      })
+  );
+
+  server.registerTool(
+    'remove_background',
+    {
+      title: 'Remove background',
+      description: 'Make the background of raw frames transparent (every frame of an animation, or one direction). One provider call per frame.',
+      inputSchema: { assetId: z.string(), animation: z.string(), direction: z.string().optional(), provider: providerArg, timeoutSec: timeoutArg },
+    },
+    args =>
+      run(async () => {
+        const r = await removeBackground(project, providers, args);
+        return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', args.animation) : [])];
       })
   );
 
   server.registerTool(
     'animate_from_prompt',
     {
-      title: 'Animate character (PixelLab)',
+      title: 'Animate',
       description:
-        'Animate an asset that already has a PixelLab character. Give an action ("walking, 8 frames, arms swinging") for custom v3 animation (frames: even, 4-16), or a template id (e.g. "walking-8-frames"). Only non-mirrored directions are generated; mirrored ones are flipped. Describe concrete pose beats for best results.',
+        'Animate an asset. PixelLab (pixel default when the asset has a PixelLab character): an action ("walking, arms swinging") for custom v3 animation (frames: even, 4-16) or a template id (e.g. "walking-8-frames"). Ludo (painted default, or any asset with still poses): animates each direction\'s raw/<fromAnimation>/<dir> pose into a sprite sheet (frames is a maximum: 4, 9, 16, 25, 36…). Only non-mirrored directions are generated. Describe concrete pose beats for PixelLab; for Ludo, name the motion without restating the character.',
       inputSchema: {
         assetId: z.string(),
         animation: z.string().describe('Our name for it, e.g. "walk", "idle", "attack"'),
         action: z.string().optional(),
-        template: z.string().optional(),
+        template: z.string().optional().describe('PixelLab template animation id'),
         frames: z.number().int().optional(),
         fps: z.number().positive().optional(),
         mode: SpriteMode.optional(),
         directions: z.array(z.string()).optional().describe("Subset of the asset's directions"),
         seed: z.number().int().optional(),
-        keepFirstFrame: z.boolean().optional().describe('PixelLab v3 prepends the reference frame; it is dropped unless this is true'),
-        timeoutSec: z.number().int().positive().max(900).optional(),
+        keepFirstFrame: z.boolean().optional().describe('PixelLab v3: keep the reference frame as frame 1 (default false)'),
+        fromAnimation: z.string().optional().describe("Ludo: the still pose to animate from (default 'stand')"),
+        provider: providerArg,
+        timeoutSec: timeoutArg,
       },
     },
     args =>
       run(async () => {
-        const r = await animateFromPrompt(project, pl(), args);
-        return [text(opSummary(r)), ...(r.pending.length ? [] : await sheetFor(args.assetId, 'raw', args.animation))];
+        const r = await animateFromPrompt(project, providers, args);
+        return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', args.animation) : [])];
+      })
+  );
+
+  server.registerTool(
+    'animate_from_keyframes',
+    {
+      title: 'Animate from keyframes (Ludo)',
+      description:
+        'Interpolate one direction through up to three keyframes (initial, middle, final). Each keyframe is a frame reference like "raw:stand/s", "frames:attack/w/3" (1-based frame) or a PNG path relative to the project root.',
+      inputSchema: {
+        assetId: z.string(),
+        animation: z.string(),
+        direction: z.string(),
+        initial: z.string().optional(),
+        middle: z.string().optional(),
+        final: z.string().optional(),
+        prompt: z.string().optional().describe('optional motion description'),
+        frames: z.number().int().optional(),
+        fps: z.number().positive().optional(),
+        mode: SpriteMode.optional(),
+        provider: providerArg,
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await animateFromKeyframes(project, providers, args);
+        return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', args.animation) : [])];
+      })
+  );
+
+  // ---------------------------------------------------------------------------
+  // Jobs, usage
+  // ---------------------------------------------------------------------------
+
+  const waitForAsset = async (assetId: string, timeoutSec: number) => {
+    const r = await collectPending(project, providers, assetId, timeoutSec);
+    return [text(opSummary(r)), ...(r.done.length ? await sheetFor(assetId, 'raw') : [])];
+  };
+
+  server.registerTool(
+    'job_status',
+    {
+      title: 'Job status',
+      description: 'Provider jobs and human requests: one by id, or the pending ones (optionally for one asset).',
+      inputSchema: { id: z.string().optional(), assetId: z.string().optional() },
+    },
+    ({ id, assetId }) =>
+      run(() => {
+        const db = project.db();
+        if (id) {
+          const req = db.request(id);
+          if (req) return [text(req)];
+          const job = db.job(id);
+          if (!job) throw new Error(`No job or request ${id}`);
+          return [text({ ...job, op: { ...job.op, request: undefined } })];
+        }
+        return [
+          text({
+            jobs: db
+              .jobs({ status: 'pending', assetId })
+              .map(j => ({ id: j.id, assetId: j.assetId, provider: j.provider, kind: j.kind, createdAt: j.createdAt, providerJobs: j.op.jobs.length })),
+            humanRequests: db
+              .requests({ status: 'pending' })
+              .filter(r => !assetId || r.assetId === assetId)
+              .map(r => ({ id: r.id, kind: r.kind, assetId: r.assetId, title: r.title })),
+          }),
+        ];
+      })
+  );
+
+  server.registerTool(
+    'job_wait',
+    {
+      title: 'Wait for a job',
+      description:
+        'Wait for a provider job (gen_…) or a human request (hum_…) and collect its result. With assetId instead of id, collects every pending provider job for that asset.',
+      inputSchema: { id: z.string().optional(), assetId: z.string().optional(), timeoutSec: timeoutArg },
+    },
+    ({ id, assetId, timeoutSec }) =>
+      run(async () => {
+        const timeout = timeoutSec ?? 120;
+        if (!id) {
+          if (!assetId) throw new Error('Give id or assetId');
+          return waitForAsset(assetId, timeout);
+        }
+        if (id.startsWith('hum_')) {
+          const req = await waitForRequest(project, id, timeout);
+          if (req.status === 'pending') {
+            return [text(`Still waiting for the user: ${requestUrl((await ensureWeb()).url, req)}\nCall job_wait again later.`)];
+          }
+          const out: Content[] = [text({ id: req.id, kind: req.kind, status: req.status, result: req.result })];
+          if (req.status === 'done' && req.assetId) out.push(...(await sheetFor(req.assetId, req.kind === 'review' ? 'frames' : 'raw')));
+          return out;
+        }
+        const job = project.db().job(id);
+        if (!job) throw new Error(`No job ${id}`);
+        if (job.status !== 'pending') return [text(`${id} is ${job.status}${job.error ? `: ${job.error}` : ''}`)];
+        const r = await collectPending(project, providers, job.assetId, timeout, [id]);
+        return [text(opSummary(r)), ...(r.done.length ? await sheetFor(job.assetId, 'raw', job.op.target?.animation ?? job.op.animation) : [])];
+      })
+  );
+
+  server.registerTool(
+    'job_cancel',
+    {
+      title: 'Cancel a job',
+      description: 'Cancel a pending provider job (asks the provider too) or a human request.',
+      inputSchema: { id: z.string() },
+    },
+    ({ id }) =>
+      run(async () => {
+        if (id.startsWith('hum_')) return [text(cancelRequest(project, id) ? `Cancelled ${id}` : `${id} was not pending`)];
+        return [text(await cancelPending(project, providers, id))];
       })
   );
 
@@ -299,20 +639,55 @@ export function createServer(projectRoot: string): McpServer {
     'asset_collect',
     {
       title: 'Collect pending jobs',
-      description: 'Wait for and import any provider jobs still pending for an asset.',
-      inputSchema: { assetId: z.string(), timeoutSec: z.number().int().positive().max(900).optional() },
+      description: 'Wait for and import every provider job still pending for an asset (same as job_wait with assetId).',
+      inputSchema: { assetId: z.string(), timeoutSec: timeoutArg },
     },
-    ({ assetId, timeoutSec }) =>
-      run(async () => {
-        const r = await collectPending(project, pl(), assetId, timeoutSec ?? 60);
-        return [text(opSummary(r)), ...(r.done.length ? await sheetFor(assetId, 'raw') : [])];
-      })
+    ({ assetId, timeoutSec }) => run(() => waitForAsset(assetId, timeoutSec ?? 60))
   );
 
   server.registerTool(
     'usage_balance',
-    { title: 'Provider balance', description: 'Remaining PixelLab credits / generations.', inputSchema: {} },
-    () => run(async () => [text(redactImages(await pl().balance()))])
+    {
+      title: 'Provider balance',
+      description: 'Remaining credits / generations at each configured provider (or one).',
+      inputSchema: { provider: providerArg },
+    },
+    ({ provider }) =>
+      run(async () => {
+        const names = provider ? [provider] : IMAGE_PROVIDERS.filter(n => providers.has(n));
+        const out: Record<string, unknown> = {};
+        for (const n of names) {
+          try {
+            out[n] = redactImages(await providers.get(n).balance());
+          } catch (e) {
+            out[n] = { error: e instanceof Error ? e.message : String(e) };
+          }
+        }
+        return [text(out)];
+      })
+  );
+
+  server.registerTool(
+    'usage_report',
+    {
+      title: 'Usage report',
+      description: 'Spend this session and all time (USD estimate plus raw provider units), budget caps, and the latest ledger entries.',
+      inputSchema: { limit: z.number().int().positive().max(500).optional() },
+    },
+    ({ limit }) =>
+      run(() => {
+        const b = budgetStatus(project);
+        return [
+          text({
+            session: b.session,
+            allTime: b.allTime,
+            caps: b.caps,
+            exceeded: b.exceeded,
+            usdPerUnit: project.config().budgets.usdPerUnit,
+            ledger: project.db().ledger({ limit: limit ?? 20 }),
+          }),
+        ];
+      })
   );
 
   // ---------------------------------------------------------------------------
@@ -371,7 +746,9 @@ export function createServer(projectRoot: string): McpServer {
           r.mirroredFrom
             ? `${r.animation}/${r.direction}: ${r.frames} frame(s), mirrored from ${r.mirroredFrom}`
             : [
-                `${r.animation}/${r.direction}: ${r.frames} frame(s), wobble ${r.report!.wobbleX}px, bounce ${r.report!.bounceY}px`,
+                `${r.animation}/${r.direction}: ${r.frames} frame(s), wobble ${r.report!.wobbleX}px, bounce ${r.report!.bounceY}px${
+                  r.palette?.changed !== undefined ? `, quantised (${r.palette.changed} px changed)` : ''
+                }`,
                 ...r.report!.flags.map(f => `  ! ${f}`),
                 ...r.report!.frames.filter(f => f.flags.length).map(f => `  frame ${f.index + 1}: ${f.flags.join('; ')}`),
               ].join('\n')
@@ -393,6 +770,131 @@ export function createServer(projectRoot: string): McpServer {
     },
     ({ assetId, stage, animation }) =>
       run(async () => [image(await assetContactSheet(project, { assetId, stage, animation, maxWidth: 1200 }))])
+  );
+
+  server.registerTool(
+    'quantise_palette',
+    {
+      title: 'Quantise to palette',
+      description:
+        "Snap an asset's frames (default: normalised) to a palette, in place. Palette: an explicit file in art/style/, else the style guide's palette.file, else a shared palette of maxColors extracted from the frames. Pixel styles also snap alpha to 0/255. Set style palette.enforce to 'quantise' to do this on every normalise.",
+      inputSchema: {
+        assetId: z.string(),
+        stage: z.enum(['raw', 'frames']).optional(),
+        animation: z.string().optional(),
+        palette: z.string().optional().describe('palette file relative to art/style/'),
+        maxColors: z.number().int().min(2).max(256).optional(),
+        binaryAlpha: z.boolean().optional(),
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await quantiseAsset(project, args);
+        return [
+          text(`${r.frames} frame(s), ${r.changed} px changed. Palette: ${r.source}\n${r.palette.join(' ')}`),
+          ...(await sheetFor(args.assetId, args.stage ?? 'frames', args.animation)),
+        ];
+      })
+  );
+
+  server.registerTool(
+    'palette_extract',
+    {
+      title: 'Extract palette',
+      description:
+        "Build a shared palette (median cut) from an asset's frames or from image files, saved as art/style/<name>.hex and <name>.png (1px strip). apply: true points the style guide's palette.file and PixelLab colorImage at it.",
+      inputSchema: {
+        assetId: z.string().optional(),
+        files: z.array(z.string()).optional().describe('image paths relative to the project root'),
+        stage: z.enum(['raw', 'frames']).optional(),
+        maxColors: z.number().int().min(2).max(256),
+        name: z.string().regex(/^[\w-]+$/).optional().describe("file name without extension (default 'palette')"),
+        apply: z.boolean().optional(),
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await extractPaletteTo(project, args);
+        return [text(`${r.colours.length} colours → ${project.rel(r.hexFile)}, ${project.rel(r.pngFile)}${args.apply ? ' (applied to the style guide)' : ''}\n${r.colours.join(' ')}`)];
+      })
+  );
+
+  server.registerTool(
+    'animate_retime',
+    {
+      title: 'Retime animation',
+      description: 'Change fps or repeat mode, or resample an animation to a new frame count (nearest frame, raw and normalised). No provider call.',
+      inputSchema: {
+        assetId: z.string(),
+        animation: z.string(),
+        fps: z.number().positive().optional(),
+        mode: SpriteMode.optional(),
+        frames: z.number().int().positive().optional(),
+      },
+    },
+    args => run(async () => [text(await retimeAnimation(project, args))])
+  );
+
+  server.registerTool(
+    'preview_gif',
+    {
+      title: 'Preview GIF',
+      description: 'Write an animated GIF of one animation/direction to exports/<id>/ (for sharing or a quick look) and return it.',
+      inputSchema: {
+        assetId: z.string(),
+        animation: z.string(),
+        direction: z.string().optional(),
+        stage: z.enum(['raw', 'frames']).optional(),
+        scale: z.number().int().min(1).max(16).optional(),
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await previewGif(project, args);
+        return [text(project.rel(r.file)), image(r.gif, 'image/gif')];
+      })
+  );
+
+  // ---------------------------------------------------------------------------
+  // QA
+  // ---------------------------------------------------------------------------
+
+  server.registerTool(
+    'qa_walk_cycle',
+    {
+      title: 'Walk-cycle QA',
+      description:
+        "Check a cycle's normalised frames: foot height on contact frames (animations.<name>.contacts, 0-based; suggests them if unset), the loop seam (last → first vs a typical step), and silhouette-area / centre wobble. Mirrored directions are covered by their source.",
+      inputSchema: { assetId: z.string(), animation: z.string(), direction: z.string().optional(), tolerance: z.number().nonnegative().optional() },
+    },
+    args =>
+      run(async () => {
+        const reports = await qaWalkCycle(project, args);
+        const lines = reports.map(r =>
+          [
+            `${r.animation}/${r.direction}: ${r.frames} frames, seam ${r.seamRatio}×, area wobble ${Math.round(r.areaWobble * 100)}%, contacts ${r.contacts?.join(',') ?? `unset (suggest ${r.suggestedContacts.join(',')})`}`,
+            formatIssues(r.issues),
+          ]
+            .filter(Boolean)
+            .join('\n')
+        );
+        return [text(lines.join('\n\n')), ...(await sheetFor(args.assetId, 'frames', args.animation))];
+      })
+  );
+
+  server.registerTool(
+    'qa_report',
+    {
+      title: 'QA report',
+      description:
+        'Every deterministic check for an asset: missing/empty/mis-sized frames, content touching the canvas edge, soft alpha in pixel art, off-palette colours, direction/frame-count mismatches, and walk-cycle QA for walk/run or animations with contacts. Status pass | warn | fail.',
+      inputSchema: { assetId: z.string() },
+    },
+    ({ assetId }) =>
+      run(async () => {
+        const r = await qaReport(project, assetId);
+        return [text(`${assetId}: ${r.status.toUpperCase()} (${r.stage})\n${formatIssues(r.issues) || 'No issues.'}`)];
+      })
   );
 
   // ---------------------------------------------------------------------------
@@ -421,6 +923,89 @@ export function createServer(projectRoot: string): McpServer {
           ),
         ];
       })
+  );
+
+  server.registerTool(
+    'export_project',
+    {
+      title: 'Export project',
+      description:
+        'Export every asset with normalised frames (or only approved ones) and write exports/content.json: all their content-list items, ready to merge into the game.',
+      inputSchema: { onlyApproved: z.boolean().optional(), assets: z.array(z.string()).optional() },
+    },
+    args =>
+      run(async () => {
+        const r = await exportProject(project, args);
+        return [
+          text(
+            [
+              `Exported ${r.exported.length} asset(s): ${r.exported.map(e => e.assetId).join(', ') || 'none'}`,
+              `Combined content list: ${project.rel(r.content)} (${r.items.length} items)`,
+              ...r.skipped.map(s => `- skipped ${s.assetId}: ${s.reason}`),
+              ...r.exported.flatMap(e => e.result.warnings.map(w => `! ${e.assetId}: ${w}`)),
+            ].join('\n')
+          ),
+        ];
+      })
+  );
+
+  // ---------------------------------------------------------------------------
+  // Human in the loop
+  // ---------------------------------------------------------------------------
+
+  const humanReply = async (req: { id: string }, timeoutSec: number | undefined, what: string) => {
+    const url = requestUrl((await ensureWeb()).url, req);
+    if (timeoutSec) {
+      const done = await waitForRequest(project, req.id, timeoutSec);
+      if (done.status !== 'pending') return [text({ id: done.id, status: done.status, result: done.result })];
+    }
+    return [
+      text(
+        `Request ${req.id}: ${what}\nOpen ${url} in the browser for the user, then call job_wait with id "${req.id}" to collect the answer.`
+      ),
+    ];
+  };
+
+  server.registerTool(
+    'human_pick',
+    {
+      title: 'Ask the user to pick',
+      description:
+        "Ask the user to choose one of a generate_variations set in the web app's gallery. Returns a URL to open in the browser; the pick is applied to raw/ when they submit. Collect it with job_wait.",
+      inputSchema: {
+        assetId: z.string(),
+        genId: z.string().optional().describe('default: the latest candidate set'),
+        title: z.string().optional(),
+        timeoutSec: timeoutArg.describe('wait this long for the answer (default 0: return the URL straight away)'),
+      },
+    },
+    args => run(async () => humanReply(createPickRequest(project, args), args.timeoutSec, 'pick a candidate'))
+  );
+
+  server.registerTool(
+    'human_review',
+    {
+      title: 'Ask the user to review',
+      description:
+        'Ask the user to review an asset in the web app: playback with onion skin, drag pivot/baseline/attachment points, then approve, request changes or reject with notes. Pivot/baseline changes re-normalise the frames. Collect the decision with job_wait.',
+      inputSchema: {
+        assetId: z.string(),
+        title: z.string().optional(),
+        focus: z.string().optional().describe('what to look at, shown to the user'),
+        timeoutSec: timeoutArg,
+      },
+    },
+    args => run(async () => humanReply(createReviewRequest(project, args), args.timeoutSec, 'review the asset'))
+  );
+
+  server.registerTool(
+    'web_app',
+    {
+      title: 'Web app URL',
+      description: 'Start (if needed) and return the URL of the companion web app: dashboard, inbox, assets.',
+      inputSchema: {},
+    },
+    () => run(async () => [text((await ensureWeb()).url)])
   );
 
   return server;
