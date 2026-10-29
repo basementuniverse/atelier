@@ -152,3 +152,36 @@ describe('web app', () => {
     expect(await rawGet(web.port, '/files/..%2F..%2Fetc%2Fpasswd', `127.0.0.1:${web.port}`)).toBe(403);
   });
 });
+
+describe('web app registry', () => {
+  it('lists the other running projects with their open requests', async () => {
+    const a = await setup();
+    const b = await setup();
+    b.project.updateConfig({ name: 'other-game' });
+    createReviewRequest(b.project, { assetId: 'hero' });
+    const list = (await a.call('/api/instances')).body;
+    const self = list.find((i: any) => i.self);
+    const other = list.find((i: any) => i.root === b.project.root);
+    expect(self).toMatchObject({ root: a.project.root, url: a.web.url, openRequests: 0 });
+    expect(other).toMatchObject({ name: 'other-game', url: b.web.url, openRequests: 1, self: false });
+  });
+
+  it('drops entries for processes that are gone, and frees its own on close', async () => {
+    const { registerInstance, listInstances } = await import('../src/web/registry.js');
+    registerInstance({ pid: 2 ** 22 + 12345, port: 1, url: 'http://127.0.0.1:1', root: '/nowhere', name: 'ghost', kind: 'web', startedAt: new Date().toISOString() });
+    expect(listInstances().some(i => i.name === 'ghost')).toBe(false);
+    const { web } = await setup();
+    expect(listInstances().some(i => i.url === web.url)).toBe(true);
+    await servers.pop()!.close();
+    expect(listInstances().some(i => i.url === web.url)).toBe(false);
+  });
+
+  it('gives each project a stable default port', async () => {
+    const { defaultPort } = await import('../src/web/registry.js');
+    const p = defaultPort('/home/someone/game-a');
+    expect(p).toBe(defaultPort('/home/someone/game-a/'));
+    expect(p).toBeGreaterThanOrEqual(4870);
+    expect(p).toBeLessThan(4970);
+    expect(new Set(['a', 'b', 'c', 'd', 'e'].map(n => defaultPort(`/games/${n}`))).size).toBeGreaterThan(1);
+  });
+});

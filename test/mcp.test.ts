@@ -4,6 +4,8 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createServer, type ServerOptions } from '../src/mcp/server.js';
 import { Providers } from '../src/providers/registry.js';
 import { tempDir } from './helpers.js';
+import { Project } from '../src/core/project.js';
+import { startWebServer } from '../src/web/server.js';
 import { fakeLudo } from './fakes.js';
 
 async function connect(root: string, opts: ServerOptions = {}) {
@@ -94,6 +96,28 @@ describe('MCP server', () => {
     const usage = await client.callTool({ name: 'usage_report', arguments: {} });
     expect(JSON.parse(textOf(usage)).session.units).toEqual({ 'ludo:credits': 2 });
     await client.close();
+  });
+
+  it('returns the review URL straight away and reuses a web app already serving the project', async () => {
+    const root = tempDir();
+    const project = new Project(root);
+    project.init({ name: 'reuse' });
+    project.createAsset({ id: 'hero', description: 'x', canvas: { width: 16, height: 16 } });
+    // e.g. `atelier web` already running for this game
+    const running = await startWebServer(project, Providers.of({}), { port: 0, kind: 'web' });
+    try {
+      const client = await connect(root);
+      expect(textOf(await client.callTool({ name: 'web_app', arguments: {} }))).toBe(running.url);
+      const started = Date.now();
+      // timeoutSec is no longer accepted: the tool must never wait for the user
+      const review = await client.callTool({ name: 'human_review', arguments: { assetId: 'hero', timeoutSec: 600 } });
+      expect(Date.now() - started).toBeLessThan(2000);
+      expect(textOf(review)).toMatch(new RegExp(`URL: ${running.url}/#/request/hum_\\w+`));
+      expect(textOf(review)).toMatch(/give the user this URL/);
+      await client.close();
+    } finally {
+      await running.close();
+    }
   });
 
   it('initialises a project and creates an asset', async () => {

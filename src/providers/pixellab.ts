@@ -2,6 +2,7 @@ import { unzipSync } from 'fflate';
 import { collectImages, findString, materialise, redactImages, type FoundImage } from './images.js';
 import {
   ProviderError,
+  fetchWithRetry,
   pollJobs,
   sleep,
   stripUndefined,
@@ -57,8 +58,8 @@ const HINTS: Record<number, string> = {
 };
 
 export class PixelLabError extends ProviderError {
-  constructor(status: number, body: string, endpoint: string) {
-    super('PixelLab', status, body, endpoint, HINTS);
+  constructor(status: number, body: string, endpoint: string, retryAfter?: string | null) {
+    super('PixelLab', status, body, endpoint, HINTS, retryAfter);
   }
 }
 
@@ -106,6 +107,8 @@ export type PixelLabClientOptions = {
   fetch?: typeof fetch;
   /** ms between job polls */
   pollInterval?: number;
+  /** waits between retries after a network error (tests shorten them) */
+  retryDelays?: number[];
 };
 
 const DONE = new Set(['completed', 'complete', 'succeeded', 'success', 'done', 'finished']);
@@ -145,6 +148,7 @@ export class PixelLabClient implements Provider {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
   readonly pollInterval: number;
+  private readonly retryDelays?: number[];
   /** style hints used by generateImage (set by the router from the style guide) */
   imageStyle: { outline?: string; shading?: string; detail?: string; view?: string; model?: 'pixflux' | 'pro'; colorImage?: string } = {};
 
@@ -153,6 +157,7 @@ export class PixelLabClient implements Provider {
     this.baseUrl = (opts.baseUrl ?? PIXELLAB_BASE_URL).replace(/\/$/, '');
     this.fetchImpl = opts.fetch ?? fetch;
     this.pollInterval = opts.pollInterval ?? 4000;
+    this.retryDelays = opts.retryDelays;
   }
 
   private async request(
@@ -160,17 +165,22 @@ export class PixelLabClient implements Provider {
     endpoint: string,
     body?: unknown
   ): Promise<{ status: number; json?: unknown; bytes?: Buffer }> {
-    const res = await this.fetchImpl(`${this.baseUrl}${endpoint}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${this.apiKey}`,
-        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    const res = await fetchWithRetry(
+      this.fetchImpl,
+      `${this.baseUrl}${endpoint}`,
+      {
+        method,
+        headers: {
+          Authorization: `Bearer ${this.apiKey}`,
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
       },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+      { provider: 'PixelLab', endpoint: `${method} ${endpoint}`, delays: this.retryDelays }
+    );
     const type = res.headers.get('content-type') ?? '';
     if (!res.ok) {
-      throw new PixelLabError(res.status, await res.text(), `${method} ${endpoint}`);
+      throw new PixelLabError(res.status, await res.text(), `${method} ${endpoint}`, res.headers.get('retry-after'));
     }
     if (type.includes('application/json')) {
       return { status: res.status, json: await res.json() };
@@ -249,7 +259,7 @@ export class PixelLabClient implements Provider {
 
   /** Poll until every job finishes or the deadline passes. */
   waitForJobs(jobIds: string[], timeoutMs: number, onProgress?: (done: number, total: number) => void) {
-    return pollJobs(id => this.getJob(id), jobIds, timeoutMs, this.pollInterval, onProgress);
+    return pollJobs(id => this.getJob(id), jobIds, timeoutMs, { pollInterval: this.pollInterval, onProgress });
   }
 
   async cancelJob(jobId: string): Promise<void> {
@@ -361,11 +371,11 @@ export class PixelLabClient implements Provider {
     }
   }
 
-  materialise = (img: FoundImage) => materialise(img, this.fetchImpl);
+  materialise = (img: FoundImage) => materialise(img, this.fetchImpl, this.retryDelays);
 
   /** Download a plain URL (character detail frames) */
   async download(url: string): Promise<Buffer> {
-    return materialise({ path: url, url }, this.fetchImpl);
+    return materialise({ path: url, url }, this.fetchImpl, this.retryDelays);
   }
 }
 

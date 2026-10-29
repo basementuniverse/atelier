@@ -1,5 +1,6 @@
 import {
   ProviderError,
+  fetchWithRetry,
   type Capability,
   type EditRequest,
   type ImageRequest,
@@ -27,8 +28,8 @@ const HINTS: Record<number, string> = {
 };
 
 export class OpenAIError extends ProviderError {
-  constructor(status: number, body: string, endpoint: string) {
-    super('OpenAI', status, body, endpoint, HINTS);
+  constructor(status: number, body: string, endpoint: string, retryAfter?: string | null) {
+    super('OpenAI', status, body, endpoint, HINTS, retryAfter);
   }
 }
 
@@ -70,7 +71,7 @@ export type OpenAIStyleArgs = {
   background: 'transparent' | 'opaque' | 'auto';
 };
 
-export type OpenAIClientOptions = { apiKey: string; baseUrl?: string; fetch?: typeof fetch };
+export type OpenAIClientOptions = { apiKey: string; baseUrl?: string; fetch?: typeof fetch; retryDelays?: number[] };
 
 function pickSize(w: number, h: number): string {
   const r = w / h;
@@ -85,6 +86,7 @@ export class OpenAIClient implements Provider {
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly retryDelays?: number[];
   style: OpenAIStyleArgs = {
     model: 'gpt-image-2.5-flare',
     editModel: 'gpt-image-2.5-sunburst',
@@ -96,6 +98,7 @@ export class OpenAIClient implements Provider {
     this.apiKey = opts.apiKey;
     this.baseUrl = (opts.baseUrl ?? OPENAI_BASE_URL).replace(/\/$/, '');
     this.fetchImpl = opts.fetch ?? fetch;
+    this.retryDelays = opts.retryDelays;
   }
 
   /** Rough cost of n images at the configured quality, for the budget pre-check */
@@ -105,12 +108,14 @@ export class OpenAIClient implements Provider {
   }
 
   private async send(endpoint: string, init: RequestInit): Promise<unknown> {
-    const res = await this.fetchImpl(`${this.baseUrl}${endpoint}`, {
-      ...init,
-      headers: { Authorization: `Bearer ${this.apiKey}`, ...(init.headers ?? {}) },
-    });
+    const res = await fetchWithRetry(
+      this.fetchImpl,
+      `${this.baseUrl}${endpoint}`,
+      { ...init, headers: { Authorization: `Bearer ${this.apiKey}`, ...(init.headers ?? {}) } },
+      { provider: 'OpenAI', endpoint: `POST ${endpoint}`, delays: this.retryDelays }
+    );
     const text = await res.text();
-    if (!res.ok) throw new OpenAIError(res.status, text, `POST ${endpoint}`);
+    if (!res.ok) throw new OpenAIError(res.status, text, `POST ${endpoint}`, res.headers.get('retry-after'));
     return JSON.parse(text);
   }
 

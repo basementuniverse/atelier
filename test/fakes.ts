@@ -12,7 +12,19 @@ export type Call = { method: string; url: string; body?: any; form?: FormData; h
  * A fake of the Ludo API: every generation returns a queued PublicJob that
  * succeeds on its second poll; images are served from https://cdn.test/.
  */
-export function fakeLudo(opts: { imageSize?: number; frames?: number; creditsPerCall?: number } = {}) {
+export function fakeLudo(
+  opts: {
+    imageSize?: number;
+    frames?: number;
+    creditsPerCall?: number;
+    /** the first N job status requests get HTTP 429 with this retry_after (seconds) */
+    rateLimit?: { polls: number; retryAfter: number };
+    /** animate requests after this many succeed fail with HTTP 500 */
+    failAnimateAfter?: number;
+  } = {}
+) {
+  let rateLimited = 0;
+  let animated = 0;
   const jobs = new Map<string, { polls: number; result: unknown; credits: number; task: string }>();
   const files = new Map<string, Buffer>();
   const calls: Call[] = [];
@@ -55,6 +67,8 @@ export function fakeLudo(opts: { imageSize?: number; frames?: number; creditsPer
       ]);
     }
     if (path === '/assets/sprite/animate' || path === '/assets/sprite/animate-keyframes') {
+      if (opts.failAnimateAfter !== undefined && animated >= opts.failAnimateAfter) return json(500, { message: 'internal error' });
+      animated++;
       const count = opts.frames ?? 6;
       const frames = await walkFrames(count, 32);
       const cols = Math.ceil(Math.sqrt(count));
@@ -70,6 +84,10 @@ export function fakeLudo(opts: { imageSize?: number; frames?: number; creditsPer
     }
     const m = path.match(/^\/assets\/jobs\/([^?]+)/);
     if (m) {
+      if (method === 'GET' && opts.rateLimit && rateLimited < opts.rateLimit.polls) {
+        rateLimited++;
+        return json(429, { message: 'Rate limit reached', code: 'RATE_LIMITED', retry_after: opts.rateLimit.retryAfter });
+      }
       const job = jobs.get(m[1]);
       if (!job) return json(404, { message: 'not found' });
       if (method === 'DELETE') return json(200, { id: m[1], status: 'canceled', task_type: job.task, created_at: 0 });
@@ -85,7 +103,7 @@ export function fakeLudo(opts: { imageSize?: number; frames?: number; creditsPer
     return json(404, { message: `no route ${method} ${path}` });
   }) as typeof fetch;
 
-  return { client: new LudoClient({ apiKey: 'test-ludo', fetch: fetchImpl, pollInterval: 1 }), calls, fetchImpl };
+  return { client: new LudoClient({ apiKey: 'test-ludo', fetch: fetchImpl, pollInterval: 1, retryDelays: [1, 1] }), calls, fetchImpl };
 }
 
 /** A fake of the OpenAI Images API: synchronous, returns b64 PNGs and token usage. */
@@ -109,4 +127,18 @@ export function fakeOpenAI(opts: { imageSize?: number } = {}) {
     });
   }) as typeof fetch;
   return { client: new OpenAIClient({ apiKey: 'test-openai', fetch: fetchImpl }), calls };
+}
+
+/** What undici throws when a request gets no response: TypeError('fetch failed') with the cause's code */
+export function networkError(code: string): TypeError {
+  return Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error(`${code} (test)`), { code }) });
+}
+
+/** Wrap a fake fetch so matching requests fail at the network level */
+export function flaky(fetchImpl: typeof fetch, fail: (url: string, method: string) => string | undefined): typeof fetch {
+  return (async (input: string | URL, init?: RequestInit) => {
+    const code = fail(String(input), init?.method ?? 'GET');
+    if (code) throw networkError(code);
+    return fetchImpl(input, init);
+  }) as typeof fetch;
 }

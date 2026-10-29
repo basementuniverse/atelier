@@ -55,7 +55,7 @@ A companion web app is served from the same process. It handles the steps that n
 | Licensing | Output is used only as game content. PixelLab forbids using its output to train other models; this is noted in the README. |
 | Persistence | Plain files in the game repo are the source of truth. Provenance is JSONL (checked in). Jobs, the cost ledger, sessions and human requests are in SQLite (`art/.atelier/atelier.db`, gitignored), through `node:sqlite`, so there's no native build. |
 | Routing | `style.render` picks the provider: pixel → PixelLab, Ludo, OpenAI; painted / prerendered-3d → Ludo, OpenAI, PixelLab. The first provider in that order with a key and the capability wins. Every generation tool takes an optional `provider`. |
-| Web app | Runs inside the MCP process, on `127.0.0.1:4870` (or the next free port up to +20). `atelier web` runs it on its own when no MCP server is up. The client is Preact + htm loaded through an import map, with no build step. This replaces the earlier Vite plan: one less toolchain, and `npm install` still builds everything. |
+| Web app | Runs inside the MCP process on `127.0.0.1`, one per project, each on a stable port derived from the project path (4870–4969) unless `web.port` is set. Running instances register themselves, so a second MCP server or `atelier web` for the same project reuses the running one, and the header can switch between projects. `atelier web` runs it on its own when no MCP server is up. The client is Preact + htm loaded through an import map, with no build step. This replaces the earlier Vite plan: one less toolchain, and `npm install` still builds everything. |
 | Budgets | A session is one `Project` instance, i.e. one MCP server process or one CLI run. Caps are `budgets.perSessionUsd` and `budgets.perSessionUnits` (`"ludo:credits"`, `"pixellab:generations"`). Non-USD units convert to USD through `budgets.usdPerUnit`. |
 
 ---
@@ -181,12 +181,13 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
     "perSessionUnits": { "ludo:credits": 200, "pixellab:generations": 40 },
     "usdPerUnit": { "ludo:credits": 0.02 }
   },
-  "web": { "enabled": true, "port": 4870 }
+  "web": { "enabled": true }
 }
 ```
 
 - `imageUrlPrefix` is how the game requests the sheet PNG, relative to the page that loads the content list.
 - `processors` holds the names the game registered in `ContentManager.initialise({ processors })`.
+- `web.port` is optional. Unset, each project gets a stable port from its path (4870–4969); the next free one up to +20 is used if it's taken. Projects created before 29 Oct 2026 have `"port": 4870` written in; delete it to get the per-project default.
 - `budgets` are enforced per session (see §2). Units without a `usdPerUnit` rate count as $0 against `perSessionUsd`, but `perSessionUnits` still caps them. `project_config_update` edits this file.
 
 ### 6.2 `style/style-guide.json` (StyleGuide)
@@ -406,9 +407,9 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 
 | Endpoint | Used for |
 | --- | --- |
-| `POST /create-character-with-{4,8}-directions` | `{ description, image_size, mode?: standard\|pro, async_mode: true, outline?, shading?, detail?, view?, seed?, template_id?, color_image?, force_colors? }`. Returns `{ character_id, background_job_id, usage }`. Atelier picks 4 or 8 by whether any non-mirrored direction is diagonal. |
+| `POST /create-character-with-{4,8}-directions` | `{ description, image_size, mode?: standard\|pro, async_mode: true, outline?, shading?, detail?, view?, seed?, template_id?, color_image?, force_colors? }`. Returns `{ character_id, background_job_id, usage }`. Atelier picks 4 or 8 by whether any non-mirrored direction is diagonal. `image_size` is the **character's** size (16–128), not the canvas: see below. |
 | `POST /animate-character` | `{ character_id, mode: 'v3' \| 'template', action_description?, template_animation_id?, frame_count? (v3: even, 4–16), keep_first_frame: false, directions?, animation_name?, animation_group_id?, async_mode: true, seed? }`. Returns `{ background_job_ids[], directions[], animation_group_id }`, one job per direction. |
-| `GET /background-jobs/{id}` | Polled every 4 s. Statuses are `processing \| completed \| failed`; `usage` and `last_response` (untyped in the spec). |
+| `GET /background-jobs/{id}` | Polled every 4 s, one job at a time. Statuses are `processing \| completed \| failed`; `usage` and `last_response` (untyped in the spec). |
 | `DELETE /background-jobs/{id}` | `job_cancel`. |
 | `GET /characters/{id}` | **Documented fallback:** `rotation_urls` keyed by direction, and `animations[].directions[].frames` URLs, grouped by `animation_group_id`. Used when a job's `last_response` has no images. |
 | `GET /characters/{id}/zip` | Last-resort fallback for rotations. Retries on 423. |
@@ -421,8 +422,9 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 
 **Behaviour:**
 
+- **Seen live (character size):** the spec describes `image_size` as the "requested character size"; standard mode expands the canvas around it. Asking for 64 gave 92×92 rotations and 96×96 animation frames with a 65–69 px character, so requesting the canvas size always overflowed the canvas. Atelier now asks for `characterFill` (default 0.85) × the height above the baseline × `workingScale`, clamped to 16–128 (with a warning when it has to cap).
 - v3 animations are requested with `keep_first_frame: false`, so exactly `frame_count` frames come back. If `frame_count + 1` arrive anyway, the first is dropped unless `keepFirstFrame` is set.
-- **Seen live (concurrency):** the account's tier caps concurrent background jobs (1 on the free tier, "Tier 0"). A request made while a job is running gets HTTP 429 (`Maximum 1 concurrent background jobs allowed (Tier 0)…`), and a v3 request for several directions only starts as many as fit (the response's `directions[]` lists just those). So Atelier animates v3 one direction at a time, each as its own op (recorded before it is waited on): it sends a direction, waits for its job to finish, then sends the next. The first request starts the `animation_group_id` and the rest pass it to join the same animation (joining is unverified live; if it is refused for any reason other than 429, that direction is re-sent on its own group). A 429 is retried with backoff (`pollInterval`, doubling, capped at 30 s) until the call's `timeoutSec`; directions not sent by then are listed in a warning to re-run with `directions`. `timeoutSec` covers the whole sequence, so allow about 2 minutes per direction. Template mode still sends every direction in one request (its behaviour on the free tier is untested).
+- **Seen live (concurrency):** the account's tier caps concurrent background jobs (1 on the free tier, "Tier 0"). A request made while a job is running gets HTTP 429 (`Maximum 1 concurrent background jobs allowed (Tier 0)…`), and a v3 request for several directions only starts as many as fit (the response's `directions[]` lists just those). So Atelier animates v3 one direction at a time, each as its own op (recorded before it is waited on): it sends a direction, waits for its job to finish, then sends the next. The first request starts the `animation_group_id` and the rest pass it to join the same animation (joining is unverified live; if it is refused with a 4xx other than 429, that direction is re-sent on its own group; after a network error it is not re-sent, since the first request may have started a job). A 429 is retried with backoff (`pollInterval`, doubling, capped at 30 s) until the call's `timeoutSec`; directions not sent by then are listed in a warning to re-run with `directions`. `timeoutSec` covers the whole sequence, so allow about 2 minutes per direction. Template mode still sends every direction in one request (its behaviour on the free tier is untested).
 - **Seen live (v3):** a finished job's `last_response` is `{ direction, frame_count, images[], storage_urls: { frames[] } }`. `images` holds the reference frame followed by the generated frames, even with `keep_first_frame: false`; `storage_urls.frames` holds the generated frames again as URLs. Atelier uses `images` (dropping the reference frame) and only falls back to the storage URLs when there are no inline images.
 - An animation warns when a requested direction gets no job or no frames, or when a direction's frame count isn't the one asked for.
 - Job ids are found under `background_job_id`, `job_id`, `background_job_ids[]`, `job_ids[]` or `jobs[].{id|job_id|background_job_id}`, and paired with `directions[]` by index.
@@ -447,7 +449,8 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 - **Base URL:** `https://api.ludo.ai/api`, with `Authorization: ApiKey <LUDO_API_KEY>`. The OpenAPI spec's security scheme confirms `Authorization`.
 - **Spec:** `https://api.ludo.ai/api-documentation/openapi.json`. `llms.txt` is at `https://ludo.ai/llms.txt`.
 - **Plans:** the API is included on Pro and Studio only. API calls always spend credits.
-- **Jobs:** generation calls take `async: true` (the default) and return 202 with a PublicJob `{ id, task_type, status: queued|running|succeeded|failed|canceled, credits_charged, result?, error?, poll_after_ms? }`. Atelier polls `GET /assets/jobs/{id}` every 3 s. `result` is the operation's synchronous response body. `DELETE /assets/jobs/{id}` cancels.
+- **Jobs:** generation calls take `async: true` (the default) and return 202 with a PublicJob `{ id, task_type, status: queued|running|succeeded|failed|canceled, credits_charged, result?, error?, poll_after_ms? }`. `result` is the operation's synchronous response body. `DELETE /assets/jobs/{id}` cancels.
+- **Seen live (rate limit):** status checks are limited to 150 requests per 5 minutes (`429 RATE_LIMITED` with `retry_after` seconds). Polling 5 jobs every 3 s hit it within 90 s. Atelier now checks jobs one at a time with long-polling (`GET /assets/jobs/{id}?wait=30`, which returns as soon as the job finishes), and on a 429 waits for `retry_after` instead of failing; if that outlasts the timeout, the job stays pending for `job_wait`.
 - **Images in:** sent as `data:image/png;base64,…` strings (fields are documented as "URL or base64"). **Unverified:** if Ludo rejects data URLs, switch to raw base64 or to `POST /assets/uploads`, which gives a PUT URL plus a public `file_url`.
 - **Images out:** URLs, downloaded straight away (they expire).
 
@@ -517,7 +520,7 @@ Used for `qwen/qwen-image-layered` (mockup → 2–8 RGBA layers) and matting mo
 | `qa_walk_cycle` / `qa_report` | See §7. |
 | `preview_gif` | `exports/<id>/<id>_<anim>_<dir>.gif`, returned as `image/gif`. |
 | `export_asset` / `export_project` | Sheet, content fragment and preview; the project export also writes the combined `exports/content.json`. |
-| `human_pick` / `human_review` | Create a request and return its URL (or wait `timeoutSec`). |
+| `human_pick` / `human_review` | Create a request and return its URL immediately (they never wait: the user can't see the URL while a tool call runs). |
 | `web_app` | The web app URL. |
 
 **Conventions:**
@@ -539,14 +542,15 @@ Used for `qwen/qwen-image-layered` (mockup → 2–8 RGBA layers) and matting mo
 
 ## 11. Companion web app
 
-- **Serving:** the MCP process serves it on `http://127.0.0.1:<web.port>` (default 4870, or the next free port up to +20), using the same `Project` and SQLite database. `atelier web` serves it without the MCP server. Set `web.enabled: false` to turn it off.
+- **Serving:** the MCP process serves it on `http://127.0.0.1:<port>`, using the same `Project` and SQLite database. The port is `web.port`, else a stable per-project port in 4870–4969; the next free one up to +20 is used if it's taken. `atelier web` serves it without the MCP server. Set `web.enabled: false` to turn it off.
+- **Registry:** each running web app writes `<pid>-<port>.json` under `$ATELIER_STATE_DIR`, else `$XDG_STATE_HOME/atelier`, else `~/.local/state/atelier` (`instances/`), and removes it on exit; entries for dead pids are cleaned up when read. Before starting its own, an MCP server (or `atelier web`) reuses a live instance that answers for the same project root. `GET /api/instances` lists every running project with its open request count: the header has a project switcher, the page title names the project, and the Inbox points at requests waiting in other projects. (QA 28–29 Oct: a review for one game was waiting on port 4871 while the browser showed the other game's 4870.)
 - **Security:** it only listens on 127.0.0.1. Requests whose `Host` isn't 127.0.0.1/localhost/[::1] are refused (DNS rebinding), as are cross-origin writes, writes that aren't JSON, and `/files/` paths outside `art/`. Asset PATCHes are validated against a strict schema (pivot, baseline, attachment points, status, defaults, animation fps/mode/contacts).
 - **Human-step protocol:**
-  1. A `human_*` tool writes a `pending` request row and returns its URL (`/#/request/<id>`).
-  2. Claude opens the URL in the built-in browser.
+  1. A `human_*` tool makes sure the web app is up, writes a `pending` request row and returns its URL (`/#/request/<id>`) straight away. It never waits: during a tool call the user sees nothing new, so waiting first hid the URL (QA: a 900 s wait had to be interrupted).
+  2. Claude gives the user the URL and opens it in the built-in browser, then calls `job_wait`.
   3. The person submits. The server applies the result (promotes the candidate; sets status, notes, pivot, baseline and attachment points, re-normalising if the geometry changed), records provenance, and marks the row `done`.
   4. `job_wait { id }` returns the result and a contact sheet.
-- **API:** `GET /api/status | balance | jobs | ledger | history | requests[/:id] | assets[/:id] | assets/:id/qa`, `POST /api/requests/:id`, `POST /api/requests/:id/cancel`, `PATCH /api/assets/:id`, `POST /api/assets/:id/normalise`, `GET /files/<path under art/>`.
+- **API:** `GET /api/status | instances | balance | jobs | ledger | history | requests[/:id] | assets[/:id] | assets/:id/qa`, `POST /api/requests/:id`, `POST /api/requests/:id/cancel`, `PATCH /api/assets/:id`, `POST /api/assets/:id/normalise`, `GET /files/<path under art/>`.
 - **Client:** `web/app.js`, Preact + htm through an import map (`/vendor/*.mjs` served from `node_modules`), hash routing, polling for status.
 
 | Page | Purpose | Status |
@@ -569,7 +573,7 @@ Used for `qwen/qwen-image-layered` (mockup → 2–8 RGBA layers) and matting mo
 | Phase | Scope | Gate | Status |
 | --- | --- | --- | --- |
 | 0 | Scaffold, project/style/asset model, PixelLab characters + animations, import, normalise, mirror, contact sheets, export + preview | A PixelLab walk cycle plays in a real game through `content-manager` + `sprite` | **Built.** Tested offline with a mocked API and real-package preview. Awaiting the live PixelLab run. |
-| 1 | Ludo + OpenAI adapters, routing by `render`, SQLite job queue, budgets + cost ledger, `usage_report`, `quantise_palette`, `qa_walk_cycle`, web app (Dashboard, Inbox, Gallery, Asset), `human_pick` / `human_review` | One pixel and one painted character exported without hand-editing | **Built** (24 Oct 2026). 52 offline tests; web app checked in a browser. Gate not yet passed: needs the live runs below. |
+| 1 | Ludo + OpenAI adapters, routing by `render`, SQLite job queue, budgets + cost ledger, `usage_report`, `quantise_palette`, `qa_walk_cycle`, web app (Dashboard, Inbox, Gallery, Asset), `human_pick` / `human_review` | One pixel and one painted character exported without hand-editing | **Built** (24 Oct 2026). 81 offline tests (after the first QA round); web app checked in a browser. Gate not yet passed: needs the live runs below. |
 | 2 | Background removal, layer decomposition, object extraction, mask painter, deterministic variants, collision shapes, tilesets + tile-map export | Mockup → separated, exported props | Not started |
 | 3 | Skeleton format + editor, templates (`walk-8`, `run-6`, `idle`), `animate_from_skeleton`, `animate_from_keyframes`, skeleton overlay in QA | Two different characters share one walk animation and both pass QA | Not started |
 | 4 | Runtime cut-out skeletal animation via `@basementuniverse/animation`, normal maps, 2D → 3D proxy rotation | — | Not started |
@@ -603,6 +607,7 @@ Used for `qwen/qwen-image-layered` (mockup → 2–8 RGBA layers) and matting mo
 - **Tests run without network.** Providers get an injectable `fetch`. `test/pixellab.test.ts` and `test/fakes.ts` (Ludo, OpenAI) have fake servers whose jobs finish on the second poll. Inject clients with `Providers.of({ name: client })`; copy that pattern for every new provider.
 - **Every paid call goes through `runOp`** (`core/pipeline.ts`): budget check, `sources/`, provenance, ledger, pending job. Don't call provider generation methods directly from tools.
 - **Never block on a human.** `human_*` tools return a URL; `job_wait` collects.
+- **Network failures must not lose paid work.** Provider requests go through `fetchWithRetry` (`providers/provider.ts`): idempotent requests retry on any network error, POSTs only when the connection never opened (`NetworkError.sent === false`), so a paid request is never sent twice. `pollJobs` treats network errors, 429s (honouring `Retry-After`/`retry_after`) and 5xx as transient: an op that can't be polled stays pending with the reason, and `collectPending` never throws for a submitted op. Multi-request ops use `submitEach`, which keeps the requests already sent when a later one fails. (QA: a PixelLab outage turned submitted jobs into tool errors.)
 - **Pixel exactness matters.** Use the RGBA helpers in `image/raw.ts` (blit, flips, bbox) rather than `sharp` compositing when offsets can be negative or exact placement matters.
 - **Paths:** tool inputs are relative to the game project root, and output messages use `project.rel()`.
 - **TypeScript 7** (`tsc` 7.0.2) builds the project. If tooling misbehaves, pinning `typescript@5` is fine.

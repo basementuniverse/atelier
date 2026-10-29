@@ -12,6 +12,7 @@ import { normaliseAsset } from '../core/ops.js';
 import { qaReport } from '../core/qa.js';
 import { Vec2, SpriteMode } from '../core/schema.js';
 import type { Providers } from '../providers/registry.js';
+import { listInstances, registerInstance, type Instance } from './registry.js';
 import { IMAGE_PROVIDERS } from '../providers/registry.js';
 import { redactImages } from '../providers/images.js';
 import { z } from 'zod';
@@ -22,7 +23,13 @@ import { z } from 'zod';
  * Bound to 127.0.0.1 only, with Host and Origin checks against DNS rebinding.
  */
 
-export type WebServer = { url: string; port: number; close(): Promise<void> };
+export type WebServer = {
+  url: string;
+  port: number;
+  close(): Promise<void>;
+  /** another process's web app for the same project, reused rather than started */
+  external?: boolean;
+};
 
 const STATIC_DIR = path.join(ATELIER_ROOT, 'web');
 
@@ -81,9 +88,16 @@ const AssetPatch = z
 export async function startWebServer(
   project: Project,
   providers: Providers,
-  opts: { port: number; host?: string; maxTries?: number }
+  opts: {
+    port: number;
+    host?: string;
+    maxTries?: number;
+    /** who is serving: an MCP server or `atelier web` (shown in the project switcher) */
+    kind?: Instance['kind'];
+  }
 ): Promise<WebServer> {
   const host = opts.host ?? '127.0.0.1';
+  let selfUrl = '';
   let balanceCache: { time: number; value: unknown } | undefined;
 
   const fileUrl = (abs: string) => `/files/${path.relative(project.art, abs).split(path.sep).map(encodeURIComponent).join('/')}`;
@@ -110,6 +124,7 @@ export async function startWebServer(
 
   async function api(method: string, parts: string[], query: URLSearchParams, body: unknown): Promise<unknown> {
     const [resource, id, sub] = parts;
+    if (resource === 'instances' && method === 'GET') return instances();
     if (!project.isInitialised()) throw new HttpError(409, `No Atelier project at ${project.root}`);
     const db = project.db();
 
@@ -202,6 +217,43 @@ export async function startWebServer(
     throw new HttpError(404, `No route ${method} /api/${parts.join('/')}`);
   }
 
+  /**
+   * Every running Atelier web app (one per project), for the project switcher,
+   * with each one's open request count so work waiting elsewhere is visible.
+   */
+  async function instances() {
+    const byRoot = new Map<string, { name: string; root: string; url: string; kind: string; self: boolean; openRequests?: number }>();
+    const own = project.isInitialised() ? project.db().requests({ status: 'pending' }).length : undefined;
+    byRoot.set(project.root, {
+      name: project.isInitialised() ? project.config().name : path.basename(project.root),
+      root: project.root,
+      url: selfUrl,
+      kind: opts.kind ?? 'mcp',
+      self: true,
+      openRequests: own,
+    });
+    await Promise.all(
+      listInstances()
+        .filter(i => i.pid !== process.pid || i.port !== Number(new URL(selfUrl).port))
+        .map(async i => {
+          if (byRoot.has(i.root)) return;
+          let openRequests: number | undefined;
+          let name = i.name;
+          try {
+            const r = await fetch(`${i.url}/api/status`, { signal: AbortSignal.timeout(1500) });
+            const body = (await r.json()) as { project?: { name?: string }; openRequests?: number };
+            if (!r.ok) return;
+            openRequests = body.openRequests;
+            name = body.project?.name ?? name;
+          } catch {
+            return; // not answering: leave it out
+          }
+          if (!byRoot.has(i.root)) byRoot.set(i.root, { name, root: i.root, url: i.url, kind: i.kind, self: false, openRequests });
+        })
+    );
+    return [...byRoot.values()].sort((a, b) => Number(b.self) - Number(a.self) || a.name.localeCompare(b.name));
+  }
+
   function send(res: http.ServerResponse, status: number, body: string | Buffer, type: string) {
     res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     res.end(body);
@@ -283,11 +335,22 @@ export async function startWebServer(
   }
   const port = (server.address() as AddressInfo).port;
   const url = `http://127.0.0.1:${port}`;
+  selfUrl = url;
+  const unregister = registerInstance({
+    pid: process.pid,
+    port,
+    url,
+    root: project.root,
+    name: project.isInitialised() ? project.config().name : path.basename(project.root),
+    kind: opts.kind ?? 'mcp',
+    startedAt: new Date().toISOString(),
+  });
   return {
     url,
     port,
     close: () =>
       new Promise<void>(resolve => {
+        unregister();
         server.closeAllConnections();
         server.close(() => resolve());
       }),

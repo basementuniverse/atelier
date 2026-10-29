@@ -11,6 +11,7 @@ import {
   buildPrompt,
   mergeResults,
   runOp,
+  submitEach,
   workingSize,
   type OpResult,
 } from './pipeline.js';
@@ -35,6 +36,30 @@ function readPaletteImage(project: Project): string | undefined {
   const p = path.resolve(project.styleDir, file);
   if (!fs.existsSync(p)) throw new Error(`Palette image not found: ${project.rel(p)}`);
   return fs.readFileSync(p).toString('base64');
+}
+
+/** PixelLab accepts character sizes from 16 to 128 */
+const PIXELLAB_CHARACTER_SIZE = { min: 16, max: 128 };
+
+/**
+ * The image_size to ask PixelLab for. It is the character's size, not the
+ * canvas: standard mode draws a character about that tall (a 64 request gave
+ * 65-69 px figures on 92 px canvases), so asking for the full canvas always
+ * overflows it. Ask for characterFill (default 0.85) of the height above the
+ * baseline, scaled to the working resolution.
+ */
+export function pixellabCharacterSize(project: Project, asset: AssetRecord): { size: { width: number; height: number }; warning?: string } {
+  const style = project.styleGuide();
+  const fill = style.providerStyle.pixellab.characterFill ?? 0.85;
+  const scale = style.resolution.workingScale;
+  const room = Math.min(asset.baselineY + 1, asset.canvas.height) * scale;
+  const wanted = Math.round(room * fill);
+  const n = Math.max(PIXELLAB_CHARACTER_SIZE.min, Math.min(PIXELLAB_CHARACTER_SIZE.max, wanted));
+  const warning =
+    wanted > PIXELLAB_CHARACTER_SIZE.max
+      ? `PixelLab characters are at most ${PIXELLAB_CHARACTER_SIZE.max}px; asked for ${n} (wanted ${wanted}). Lower resolution.workingScale or expect a small character.`
+      : undefined;
+  return { size: { width: n, height: n }, warning };
 }
 
 /**
@@ -72,7 +97,8 @@ export async function generateCharacter(
   });
   const needs8 = providerDirs.some(d => d.includes('-'));
   const pl = style.providerStyle.pixellab;
-  return runOp(project, providers, {
+  const sized = pixellabCharacterSize(project, asset);
+  const result = await runOp(project, providers, {
     asset,
     provider: client,
     op: 'generate_character',
@@ -81,7 +107,7 @@ export async function generateCharacter(
     submit: () =>
       client.createCharacter({
         description: buildPrompt(project, asset, opts.extraPrompt),
-        imageSize: workingSize(project, asset),
+        imageSize: sized.size,
         directions: needs8 ? 8 : 4,
         mode: pl.characterMode,
         seed: opts.seed,
@@ -98,8 +124,9 @@ export async function generateCharacter(
       if (characterId) project.updateAsset(asset.id, { provider: { pixellab: { characterId } } });
     },
     extra: sub => ({ characterId: extractCharacterId(sub.response), animation: opts.animation ?? DEFAULT_STAND_ANIMATION }),
-    note: 'pixellab character',
+    note: `pixellab character, ${sized.size.width}px`,
   });
+  return sized.warning ? { ...result, warnings: [sized.warning, ...result.warnings] } : result;
 }
 
 // -----------------------------------------------------------------------------
@@ -273,7 +300,10 @@ async function animatePixelLab(project: Project, providers: Providers, asset: As
         unsent = batches.slice(i);
         break;
       }
-      if (group) {
+      // Only a real refusal (4xx) means "this group can't take it": a network error
+      // may have started the job already, and resending would pay for it twice.
+      const refused = e instanceof PixelLabError && e.status >= 400 && e.status < 500;
+      if (group && refused) {
         // joining the group was refused: animate this direction on its own instead
         warnings.push(`${labelOf(dirs)}: adding to animation group ${group} failed (${message(e)}); sent on its own.`);
         try {
@@ -336,23 +366,24 @@ async function animateWithImageProvider(project: Project, providers: Providers, 
     note: `${opts.animation}: ${opts.action} (${dirs.join(', ')})`,
     target: { stage: 'raw', animation: opts.animation, sheet: true },
     extra: { animation: opts.animation },
-    submit: async () => {
-      const subs = [];
-      for (const s of sources) {
-        const sub = await provider.animateImage!({
-          image: s.image,
-          size,
-          // Ludo animates what the image shows: describe only the motion
-          prompt: opts.action,
-          frames: opts.frames,
-          loop,
-          pixel,
-        });
-        sub.jobs = sub.jobs.map(j => ({ ...j, direction: s.providerDir }));
-        subs.push(sub);
-      }
-      return subs;
-    },
+    submit: () =>
+      submitEach(
+        sources,
+        async s => {
+          const sub = await provider.animateImage!({
+            image: s.image,
+            size,
+            // Ludo animates what the image shows: describe only the motion
+            prompt: opts.action,
+            frames: opts.frames,
+            loop,
+            pixel,
+          });
+          sub.jobs = sub.jobs.map(j => ({ ...j, direction: s.providerDir }));
+          return sub;
+        },
+        s => s.dir
+      ),
   });
 }
 

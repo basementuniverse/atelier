@@ -1,6 +1,8 @@
 import {
   ProviderError,
+  describeError,
   download,
+  fetchWithRetry,
   pollJobs,
   stripUndefined,
   type AnimateImageRequest,
@@ -37,8 +39,8 @@ const HINTS: Record<number, string> = {
 };
 
 export class LudoError extends ProviderError {
-  constructor(status: number, body: string, endpoint: string) {
-    super('Ludo', status, body, endpoint, HINTS);
+  constructor(status: number, body: string, endpoint: string, retryAfter?: string | null) {
+    super('Ludo', status, body, endpoint, HINTS, retryAfter);
   }
 }
 
@@ -55,7 +57,11 @@ export type LudoClientOptions = {
   apiKey: string;
   baseUrl?: string;
   fetch?: typeof fetch;
+  /** ms between status checks when not long-polling */
   pollInterval?: number;
+  /** seconds a status request may wait for the job to finish (GET /assets/jobs/{id}?wait=, max 60) */
+  longPollSec?: number;
+  retryDelays?: number[];
 };
 
 /** Camera azimuth (Ludo rotateSprite) for each of our compass directions, seen from a south-facing source. */
@@ -125,6 +131,8 @@ export class LudoClient implements Provider {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
   readonly pollInterval: number;
+  readonly longPollSec: number;
+  private readonly retryDelays?: number[];
   style: LudoStyleArgs = {};
 
   constructor(opts: LudoClientOptions) {
@@ -132,19 +140,27 @@ export class LudoClient implements Provider {
     this.baseUrl = (opts.baseUrl ?? LUDO_BASE_URL).replace(/\/$/, '');
     this.fetchImpl = opts.fetch ?? fetch;
     this.pollInterval = opts.pollInterval ?? 3000;
+    this.longPollSec = opts.longPollSec ?? 30;
+    this.retryDelays = opts.retryDelays;
   }
 
   private async request(method: 'GET' | 'POST' | 'DELETE', endpoint: string, body?: unknown): Promise<unknown> {
-    const res = await this.fetchImpl(`${this.baseUrl}${endpoint}`, {
-      method,
-      headers: {
-        Authorization: `ApiKey ${this.apiKey}`,
-        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    const label = `${method} ${endpoint.split('?')[0]}`;
+    const res = await fetchWithRetry(
+      this.fetchImpl,
+      `${this.baseUrl}${endpoint}`,
+      {
+        method,
+        headers: {
+          Authorization: `ApiKey ${this.apiKey}`,
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
       },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+      { provider: 'Ludo', endpoint: label, delays: this.retryDelays }
+    );
     const text = await res.text();
-    if (!res.ok) throw new LudoError(res.status, text, `${method} ${endpoint.split('?')[0]}`);
+    if (!res.ok) throw new LudoError(res.status, text, label, res.headers.get('retry-after'));
     return text ? JSON.parse(text) : undefined;
   }
 
@@ -158,8 +174,10 @@ export class LudoClient implements Provider {
     return this.request('GET', '/assets/account');
   }
 
-  async getJob(id: string): Promise<JobState> {
-    const raw = (await this.request('GET', `/assets/jobs/${encodeURIComponent(id)}`)) as Record<string, unknown>;
+  /** waitSec > 0 long-polls: Ludo holds the request until the job finishes or the wait runs out */
+  async getJob(id: string, waitSec = 0): Promise<JobState> {
+    const query = waitSec > 0 ? `?wait=${Math.min(60, Math.floor(waitSec))}` : '';
+    const raw = (await this.request('GET', `/assets/jobs/${encodeURIComponent(id)}${query}`)) as Record<string, unknown>;
     const s = String(raw?.status ?? '');
     const error = raw?.error as Record<string, unknown> | undefined;
     return {
@@ -171,8 +189,17 @@ export class LudoClient implements Provider {
     };
   }
 
+  /**
+   * Ludo allows 150 status requests per 5 minutes, so jobs are checked one at
+   * a time with long-polling (a few requests per job, not one every few
+   * seconds), and a 429 waits for its retry_after instead of failing.
+   */
   waitForJobs(jobIds: string[], timeoutMs: number, onProgress?: (done: number, total: number) => void) {
-    return pollJobs(id => this.getJob(id), jobIds, timeoutMs, this.pollInterval, onProgress);
+    return pollJobs((id, wait) => this.getJob(id, wait), jobIds, timeoutMs, {
+      pollInterval: this.pollInterval,
+      longPollSec: this.longPollSec,
+      onProgress,
+    });
   }
 
   async cancelJob(id: string): Promise<void> {
@@ -194,13 +221,13 @@ export class LudoClient implements Provider {
         const columns = Number(item.num_cols ?? 0) || Math.ceil(Math.sqrt(count || 1));
         const rows = Number(item.num_rows ?? 0) || Math.ceil((count || 1) / columns);
         out.push({
-          png: await download(item.spritesheet_url, this.fetchImpl),
+          png: await download(item.spritesheet_url, this.fetchImpl, this.retryDelays),
           sheet: { columns, rows, count: count || columns * rows },
         });
       } else if (typeof item.url === 'string') {
         const rotation = typeof item.camera_rotation === 'number' ? item.camera_rotation : undefined;
         out.push({
-          png: await download(item.url, this.fetchImpl),
+          png: await download(item.url, this.fetchImpl, this.retryDelays),
           direction: rotation === undefined ? undefined : DIRECTION_ORDER.find(d => LUDO_CAMERA_ROTATION[d] === rotation),
         });
       }
@@ -255,13 +282,22 @@ export class LudoClient implements Provider {
   async rotate(req: RotateRequest): Promise<Submitted> {
     const base = LUDO_CAMERA_ROTATION[req.from] ?? 0;
     const submitted: Submitted[] = [];
+    const warnings: string[] = [];
     for (const dir of req.directions) {
       const target = LUDO_CAMERA_ROTATION[dir];
       if (target === undefined || dir === req.from) continue;
       let rotation = target - base;
       if (rotation > 180) rotation -= 360;
       if (rotation <= -180) rotation += 360;
-      submitted.push(await this.post('/assets/sprite/rotate', { image: dataUrl(req.image), camera_rotation: rotation, n: 1 }, dir));
+      try {
+        submitted.push(await this.post('/assets/sprite/rotate', { image: dataUrl(req.image), camera_rotation: rotation, n: 1 }, dir));
+      } catch (e) {
+        // keep the jobs already paid for; report the rest
+        if (!submitted.length) throw e;
+        const rest = req.directions.slice(req.directions.indexOf(dir)).filter(d => d !== req.from);
+        warnings.push(`Rotation request for ${dir} failed, so ${rest.join(', ')} were not sent: ${describeError(e)}`);
+        break;
+      }
     }
     return {
       endpoint: '/assets/sprite/rotate',
@@ -271,6 +307,7 @@ export class LudoClient implements Provider {
       usage: submitted.some(s => s.usage)
         ? { amount: submitted.reduce((t, s) => t + (s.usage?.amount ?? 0), 0), unit: 'credits' }
         : undefined,
+      warnings,
     };
   }
 

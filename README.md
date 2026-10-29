@@ -68,7 +68,7 @@ Long generations don't block. If a provider is still working when `timeoutSec` r
 
 ### The web app
 
-The MCP server serves a companion app on `http://127.0.0.1:4870` (or the next free port). It has a dashboard (spend, caps, jobs, ledger), an inbox, a gallery for `human_pick`, and an asset page for `human_review` (playback, onion skin, click to place pivot/baseline/attachment points, approve). Claude opens it in the built-in browser when it needs you. `atelier web` runs it without the MCP server.
+The MCP server serves a companion app on `http://127.0.0.1`, on a stable port per game (4870–4969; the page header switches between running games). It has a dashboard (spend, caps, jobs, ledger), an inbox, a gallery for `human_pick`, and an asset page for `human_review` (playback, onion skin, click to place pivot/baseline/attachment points, approve). Claude opens it in the built-in browser when it needs you. `atelier web` runs it without the MCP server.
 
 ### Using an export in a game
 

@@ -12,6 +12,7 @@ import {
   ensureAnimation,
   mergeResults,
   runOp,
+  submitEach,
   workingSize,
   type OpResult,
 } from './pipeline.js';
@@ -111,9 +112,11 @@ export async function generateImage(project: Project, providers: Providers, opts
     submit: async () => {
       // PixelLab draws one image per call; others take n
       if (provider.name === 'pixellab' && n > 1) {
-        const subs = [];
-        for (let i = 0; i < n; i++) subs.push(await provider.generateImage!({ ...req, n: 1, seed: req.seed != null ? req.seed + i : undefined }));
-        return subs;
+        return submitEach(
+          [...Array(n).keys()],
+          i => provider.generateImage!({ ...req, n: 1, seed: req.seed != null ? req.seed + i : undefined }),
+          i => `image ${i + 1}`
+        );
       }
       return provider.generateImage!(req);
     },

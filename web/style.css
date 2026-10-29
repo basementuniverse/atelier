@@ -36,7 +36,8 @@ a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 header.top { display: flex; align-items: center; gap: 20px; padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; flex-wrap: wrap; }
 header.top .brand { font-weight: 700; letter-spacing: 0.02em; }
-header.top .brand small { font-weight: 400; color: var(--muted); margin-left: 6px; }
+header.top .project { font-weight: 600; font-size: 15px; }
+header.top select.project { padding: 3px 6px; }
 header.top nav { display: flex; gap: 14px; }
 header.top nav a { color: var(--fg); padding: 4px 2px; border-bottom: 2px solid transparent; }
 header.top nav a.active { border-color: var(--accent); }

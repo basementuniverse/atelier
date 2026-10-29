@@ -12,6 +12,7 @@ import { formatIssues, qaReport } from './core/qa.js';
 import { exportAsset, exportProject } from './export/export.js';
 import { IMAGE_PROVIDERS, Providers, type ImageProviderName } from './providers/registry.js';
 import { startWebServer } from './web/server.js';
+import { defaultPort, findServing } from './web/registry.js';
 
 // node:sqlite is stable enough for us; keep its ExperimentalWarning off stderr
 process.removeAllListeners('warning');
@@ -64,9 +65,15 @@ async function main() {
     }
     case 'web': {
       project.assertInitialised();
-      const port = values.port ? Number(values.port) : project.config().web.port;
-      const web = await startWebServer(project, new Providers(), { port });
+      const existing = await findServing(root);
+      if (existing && !values.port) {
+        console.log(`The web app for ${root} is already running: ${existing.url} (started by ${existing.kind === 'web' ? '`atelier web`' : 'the MCP server'})`);
+        return;
+      }
+      const port = values.port ? Number(values.port) : (project.config().web.port ?? defaultPort(root));
+      const web = await startWebServer(project, new Providers(), { port, kind: 'web' });
       console.log(`Atelier web app for ${root}: ${web.url}  (Ctrl+C to stop)`);
+      for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => web.close().then(() => process.exit(0)));
       return;
     }
     case 'qa': {

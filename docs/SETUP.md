@@ -41,7 +41,7 @@ Check that `.env` is **not** in the commit (`git ls-files | grep env` should lis
 cd ~/Projects/atelier
 npm install      # installs dependencies and builds dist/ (the "prepare" script)
 npm run prepare  # only if ignore-scripts=true or for some other reason the "prepare" script wasn't run automatically
-npm test         # 52 tests, no network needed
+npm test         # 81 tests, no network needed
 npm link         # puts the `atelier` command on your PATH
 atelier          # prints help
 ```
@@ -173,15 +173,16 @@ Desktop apps often don't inherit your shell's PATH (common with nvm). If the ser
 }
 ```
 
-**Check it:** ask Claude to "run Atelier's project_status". It should report `initialised: true`, your keys (`pixellab: true`, …) and a `webApp` URL such as `http://127.0.0.1:4870`.
+**Check it:** ask Claude to "run Atelier's project_status". It should report `initialised: true`, your keys (`pixellab: true`, …) and a `webApp` URL such as `http://127.0.0.1:4903`.
 
 ### The companion web app
 
-The MCP server also serves a small web app on `127.0.0.1` (port 4870, or the next free one). It has a dashboard (spend, caps, balances, jobs), an inbox of things waiting for you, a gallery for picking variations, and an asset page with playback, onion skin, and click-to-place pivot, baseline and attachment points.
+The MCP server also serves a small web app on `127.0.0.1`. Each game gets its own port, worked out from the project's path (somewhere in 4870–4969), so its URL stays the same between sessions. It has a dashboard (spend, caps, balances, jobs), an inbox of things waiting for you, a gallery for picking variations, and an asset page with playback, onion skin, and click-to-place pivot, baseline and attachment points.
 
-- Claude opens it in the desktop app's built-in browser when it needs you (`human_pick`, `human_review`). You can also open it yourself in any browser.
-- With no MCP server running, `atelier web` (in the game folder) serves it on its own.
-- To change the port or turn it off, set `web.port` / `web.enabled` in `art/atelier.json`.
+- Claude gives you the link and opens it in the desktop app's built-in browser when it needs you (`human_pick`, `human_review`). You can also open it yourself in any browser.
+- With several games open, the project name at the top of the page is a switcher: it lists the other running games and how many requests are waiting in each. The Inbox also says when something is waiting in another game.
+- With no MCP server running, `atelier web` (in the game folder) serves it on its own. If the game's web app is already running, `atelier web` just prints its URL.
+- To pin the port or turn the web app off, set `web.port` / `web.enabled` in `art/atelier.json`. Games set up before 29 Oct 2026 have `"port": 4870` in that file; delete the line to get the per-game port.
 
 ## 7. First runs: the Phase 1 gate
 
@@ -256,13 +257,16 @@ Then restart the MCP server: restart Claude Code, or toggle the server in Deskto
 | `…_API_KEY is not set` | The key is missing from `~/Projects/atelier/.env`, or the server was started before you added it. Restart it. |
 | `HTTP 401` | Wrong or expired key. |
 | `HTTP 402` | Out of credits or generations. |
-| `HTTP 429` / `529` | Too many concurrent jobs. Wait, then `asset_collect`. |
+| `HTTP 429` / `529` | Too many concurrent jobs or requests. Atelier waits and retries until the timeout; anything still running stays pending for `job_wait`. |
+| "couldn't be polled … still pending" | The provider was unreachable or rate-limited when the tool's timeout came. The job is safe; ask Claude to `job_wait` for it later. |
+| "may or may not have reached …" | The connection dropped while a paid request was being sent, so Atelier didn't resend it. Check the provider's site (or `usage_balance`) before asking for it again. |
+| Review/pick page shows nothing waiting | You're probably looking at another game's web app. Use the project switcher at the top, or open the URL Claude gave you. |
 | "Still running" | Normal for slow jobs. Ask Claude to run `job_wait` for the job (or the asset). |
 | "Budget reached for this session" | Raise `budgets` in `art/atelier.json` (Claude: `project_config_update`) or restart the MCP server. The dashboard shows what was spent. |
 | `Ludo … HTTP 403` | The Ludo plan has no API access (Pro or Studio only). |
 | `OpenAI … HTTP 400` mentioning background | The model rejects transparent backgrounds; set `providerStyle.openai.model` to a 2.5 model. |
 | `OpenAI … HTTP 403` | The organisation isn't verified for GPT image models yet. |
-| Web app URL "unavailable" | `web.enabled` is false, or no port was free from `web.port` to +20. |
+| Web app URL "unavailable" | `web.enabled` is false, or no port was free from the game's port to +20. |
 | `No such built-in module: node:sqlite` | Node is older than 22.13. Upgrade it. |
 | "returned no images" / missing directions | A response shape mismatch. The raw responses are in `art/assets/<id>/sources/<genId>/`. Hand that folder to Claude to fix. |
 | Preview page is blank | Open the browser console. If the scripts didn't load, install the packages in the game or set `ATELIER_GAME_COMPONENTS`. |

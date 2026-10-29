@@ -62,8 +62,11 @@ export const ProjectConfig = z.object({
   web: z
     .object({
       enabled: z.boolean().default(true),
-      /** First port to try; the next free one up to +20 is used if it's taken */
-      port: z.number().int().min(0).max(65535).default(4870),
+      /**
+       * First port to try; the next free one up to +20 is used if it's taken.
+       * Unset: a stable port per project in 4870–4969, derived from its path.
+       */
+      port: z.number().int().min(0).max(65535).optional(),
     })
     .prefault({}),
 });
@@ -105,6 +108,12 @@ export const PixelLabStyle = z.object({
   /** Palette image (relative to art/style/) sent as color_image */
   colorImage: z.string().optional(),
   forceColors: z.boolean().optional(),
+  /**
+   * PixelLab's image_size for characters is the character's own size (it pads
+   * the canvas around it), so we ask for this share of the room between the
+   * top of the canvas and the baseline (default 0.85) to leave headroom.
+   */
+  characterFill: z.number().min(0.3).max(1).optional(),
   /** Character creation mode: standard (1 generation) or pro (10-25 generations, higher quality) */
   characterMode: z.enum(['standard', 'pro']).optional(),
   /** generate_image endpoint: pixflux (synchronous, cheap) or pro (/generate-image-v2) */

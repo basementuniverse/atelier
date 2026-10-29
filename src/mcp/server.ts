@@ -36,6 +36,7 @@ import { exportAsset, exportProject } from '../export/export.js';
 import { IMAGE_PROVIDERS, Providers } from '../providers/registry.js';
 import { redactImages } from '../providers/images.js';
 import { startWebServer, type WebServer } from '../web/server.js';
+import { defaultPort, findServing, listInstances } from '../web/registry.js';
 import { contactSheet } from '../image/sheet.js';
 
 const VERSION = '0.2.0';
@@ -95,14 +96,30 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   const providers = opts.providers ?? new Providers();
 
   let web: Promise<WebServer> | undefined;
+  /**
+   * The project's web app: one already serving this project (e.g. `atelier
+   * web`) is reused, otherwise this process starts its own. A reused one is
+   * checked on every call, since it can be stopped at any time.
+   */
   const ensureWeb = async (): Promise<WebServer> => {
     project.assertInitialised();
     const config = project.config().web;
     if (!config.enabled) throw new Error('The web app is disabled (atelier.json web.enabled = false).');
-    web ??= startWebServer(project, providers, { port: config.port }).then(w => {
+    if (web) {
+      const current = await web.catch(() => undefined);
+      if (current && (!current.external || listInstances().some(i => i.url === current.url))) return current;
+      web = undefined;
+    }
+    web = (async (): Promise<WebServer> => {
+      const existing = await findServing(project.root);
+      if (existing) {
+        log(`Web app: reusing ${existing.url} (started by ${existing.kind === 'web' ? '`atelier web`' : 'another MCP server'})`);
+        return { url: existing.url, port: existing.port, close: async () => {}, external: true };
+      }
+      const w = await startWebServer(project, providers, { port: config.port ?? defaultPort(project.root), kind: 'mcp' });
       log(`Web app: ${w.url}`);
       return w;
-    });
+    })();
     try {
       return await web;
     } catch (e) {
@@ -594,7 +611,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Wait for a job',
       description:
-        'Wait for a provider job (gen_…) or a human request (hum_…) and collect its result. With assetId instead of id, collects every pending provider job for that asset.',
+        "Wait for a provider job (gen_…) or a human request (hum_…) and collect its result. With assetId instead of id, collects every pending provider job for that asset. For a human request, make sure the user already has its URL (from human_pick / human_review) before waiting: they can't see anything new while this runs.",
       inputSchema: { id: z.string().optional(), assetId: z.string().optional(), timeoutSec: timeoutArg },
     },
     ({ id, assetId, timeoutSec }) =>
@@ -953,15 +970,23 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   // Human in the loop
   // ---------------------------------------------------------------------------
 
-  const humanReply = async (req: { id: string }, timeoutSec: number | undefined, what: string) => {
-    const url = requestUrl((await ensureWeb()).url, req);
-    if (timeoutSec) {
-      const done = await waitForRequest(project, req.id, timeoutSec);
-      if (done.status !== 'pending') return [text({ id: done.id, status: done.status, result: done.result })];
-    }
+  /**
+   * Human steps never wait here. While a tool call runs, the user sees nothing
+   * new, so the URL has to come back first: Claude shows it and opens it in the
+   * built-in browser, and only then waits with job_wait.
+   */
+  const humanReply = async (create: () => { id: string }, what: string) => {
+    const web = await ensureWeb(); // before creating the request, so it's never orphaned
+    const req = create();
+    const url = requestUrl(web.url, req);
     return [
       text(
-        `Request ${req.id}: ${what}\nOpen ${url} in the browser for the user, then call job_wait with id "${req.id}" to collect the answer.`
+        [
+          `Request ${req.id}: ${what} for project "${project.config().name}".`,
+          `URL: ${url}`,
+          'Next: give the user this URL in your reply and open it in the built-in browser; then call job_wait with',
+          `id "${req.id}" to collect the answer. Don't wait before the user has the link.`,
+        ].join('\n')
       ),
     ];
   };
@@ -971,15 +996,14 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Ask the user to pick',
       description:
-        "Ask the user to choose one of a generate_variations set in the web app's gallery. Returns a URL to open in the browser; the pick is applied to raw/ when they submit. Collect it with job_wait.",
+        "Ask the user to choose one of a generate_variations set in the web app's gallery. Returns straight away with the request's URL: show it to the user and open it in the built-in browser, then call job_wait to wait for their pick (applied to raw/ when they submit).",
       inputSchema: {
         assetId: z.string(),
         genId: z.string().optional().describe('default: the latest candidate set'),
         title: z.string().optional(),
-        timeoutSec: timeoutArg.describe('wait this long for the answer (default 0: return the URL straight away)'),
       },
     },
-    args => run(async () => humanReply(createPickRequest(project, args), args.timeoutSec, 'pick a candidate'))
+    args => run(async () => humanReply(() => createPickRequest(project, args), 'pick a candidate'))
   );
 
   server.registerTool(
@@ -987,15 +1011,14 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Ask the user to review',
       description:
-        'Ask the user to review an asset in the web app: playback with onion skin, drag pivot/baseline/attachment points, then approve, request changes or reject with notes. Pivot/baseline changes re-normalise the frames. Collect the decision with job_wait.',
+        'Ask the user to review an asset in the web app: playback with onion skin, drag pivot/baseline/attachment points, then approve, request changes or reject with notes. Pivot/baseline changes re-normalise the frames. Returns straight away with the URL: show it to the user and open it in the built-in browser, then call job_wait for the decision.',
       inputSchema: {
         assetId: z.string(),
         title: z.string().optional(),
         focus: z.string().optional().describe('what to look at, shown to the user'),
-        timeoutSec: timeoutArg,
       },
     },
-    args => run(async () => humanReply(createReviewRequest(project, args), args.timeoutSec, 'review the asset'))
+    args => run(async () => humanReply(() => createReviewRequest(project, args), 'review the asset'))
   );
 
   server.registerTool(

@@ -1,3 +1,5 @@
+import { download } from './provider.js';
+
 /**
  * Helpers for pulling images out of loosely-typed provider JSON.
  * Providers return images as { type: 'base64', base64, format }, bare base64
@@ -54,13 +56,9 @@ export function decodeBase64Image(s: string): Buffer {
   return Buffer.from(raw, 'base64');
 }
 
-export async function materialise(img: FoundImage, fetchImpl: typeof fetch = fetch): Promise<Buffer> {
+export async function materialise(img: FoundImage, fetchImpl: typeof fetch = fetch, delays?: number[]): Promise<Buffer> {
   if (img.base64) return decodeBase64Image(img.base64);
-  if (img.url) {
-    const res = await fetchImpl(img.url);
-    if (!res.ok) throw new Error(`Failed to download ${img.url}: HTTP ${res.status}`);
-    return Buffer.from(await res.arrayBuffer());
-  }
+  if (img.url) return download(img.url, fetchImpl, delays);
   throw new Error(`No image data at ${img.path}`);
 }
 

@@ -7,7 +7,7 @@ import { assertBudget, recordCost, type Usage } from './costs.js';
 import { fromProviderDirection, generatedDirections } from './directions.js';
 import { log } from './env.js';
 import type { Providers } from '../providers/registry.js';
-import type { JobState, Provider, ResultImage, Submitted } from '../providers/provider.js';
+import { describeError, type JobState, type Provider, type ResultImage, type Submitted } from '../providers/provider.js';
 import {
   PixelLabClient,
   animationImages,
@@ -149,6 +149,33 @@ export type RunOpOptions = {
   onSubmitted?: (sub: Submitted, genId: string) => void;
 };
 
+/**
+ * Send several requests that make up one op, one after another. If a later one
+ * fails, the ones already sent (and paid for) are kept and the failure becomes
+ * a warning; only a failure of the very first request is thrown.
+ */
+export async function submitEach<T>(
+  items: T[],
+  send: (item: T) => Promise<Submitted>,
+  label: (item: T) => string
+): Promise<Submitted[]> {
+  const subs: Submitted[] = [];
+  for (const [i, item] of items.entries()) {
+    try {
+      subs.push(await send(item));
+    } catch (e) {
+      if (!subs.length) throw e;
+      const rest = items.slice(i).map(label).join(', ');
+      subs[subs.length - 1].warnings = [
+        ...(subs[subs.length - 1].warnings ?? []),
+        `Request for ${label(item)} failed, so ${rest} ${items.length - i > 1 ? 'were' : 'was'} not sent: ${describeError(e)}`,
+      ];
+      break;
+    }
+  }
+  return subs;
+}
+
 function combine(list: Submitted[]): Submitted & { syncPayloads: unknown[] } {
   const usages = list.map(s => s.usage).filter((u): u is Usage => !!u);
   return {
@@ -165,6 +192,7 @@ function combine(list: Submitted[]): Submitted & { syncPayloads: unknown[] } {
         }
       : undefined,
     syncPayloads: list.filter(s => !s.jobs.length).map(s => s.response),
+    warnings: list.flatMap(s => s.warnings ?? []),
   };
 }
 
@@ -205,10 +233,11 @@ export async function runOp(project: Project, providers: Providers, o: RunOpOpti
     project.db().putJob(o.asset.id, op, 'done');
     const synthetic: JobState[] = sub.syncPayloads.map((p, i) => ({ id: `${genId}-${i}`, status: 'completed', raw: p }));
     const warnings = await importOp(project, providers, o.asset.id, op, synthetic, true);
-    return { assetId: o.asset.id, done: [genId], pending: [], warnings };
+    return { assetId: o.asset.id, done: [genId], pending: [], warnings: [...(sub.warnings ?? []), ...warnings] };
   }
   project.addPending(o.asset.id, op);
-  return collectPending(project, providers, o.asset.id, o.timeoutSec, [genId]);
+  const collected = await collectPending(project, providers, o.asset.id, o.timeoutSec, [genId]);
+  return { ...collected, warnings: [...(sub.warnings ?? []), ...collected.warnings] };
 }
 
 /** Wait for (some of) an asset's pending jobs and import whatever has finished. */
@@ -223,14 +252,25 @@ export async function collectPending(
   const result: OpResult = { assetId, done: [], pending: [], warnings: [] };
   for (const op of project.pending(assetId)) {
     if (only && !only.includes(op.id)) continue;
-    const provider = providers.configure(project, providers.get(op.provider));
-    const { finished, pending } = await provider.waitForJobs(
-      op.jobs.map(j => j.jobId),
-      Math.max(0, deadline - Date.now()),
-      (d, t) => log(`${op.id}: ${d}/${t} jobs finished`)
-    );
+    // Once a job is submitted, nothing here may throw: a poll that fails leaves
+    // the op pending (it's paid for), with the reason, for job_wait to resume.
+    let polled: Awaited<ReturnType<Provider['waitForJobs']>>;
+    try {
+      const provider = providers.configure(project, providers.get(op.provider));
+      polled = await provider.waitForJobs(
+        op.jobs.map(j => j.jobId),
+        Math.max(0, deadline - Date.now()),
+        (d, t) => log(`${op.id}: ${d}/${t} jobs finished`)
+      );
+    } catch (e) {
+      result.pending.push(op);
+      result.warnings.push(`${op.id}: couldn't check the job (${describeError(e)}); it is still pending.`);
+      continue;
+    }
+    const { finished, pending, error } = polled;
     if (pending.length) {
       result.pending.push(op);
+      if (error) result.warnings.push(`${op.id}: ${op.provider} couldn't be polled (${error}); the job is still pending.`);
       continue;
     }
     if (!op.costRecorded) {

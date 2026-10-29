@@ -60,13 +60,33 @@ const unitsText = units =>
 // Shell
 // -----------------------------------------------------------------------------
 
+/** Other running Atelier web apps (one per project), with requests waiting in them */
+function ProjectSwitcher({ instances, name }) {
+  const others = (instances ?? []).filter(i => !i.self);
+  if (!others.length) return html`<span class="project">${name}</span>`;
+  return html`<select
+    class="project"
+    aria-label="Project"
+    value="self"
+    onChange=${e => e.target.value !== 'self' && (location.href = `${e.target.value}/#/inbox`)}
+  >
+    <option value="self">${name}</option>
+    ${others.map(i => html`<option value=${i.url}>${i.name}${i.openRequests ? ` (${i.openRequests} waiting)` : ''}</option>`)}
+  </select>`;
+}
+
 function App() {
   const route = useRoute();
   const status = useApi('status', { interval: 5000 });
+  const instances = useApi('instances', { interval: 10000 });
   const page = route[0] ?? '';
+  const name = status.data?.project.name ?? '';
+  useEffect(() => {
+    if (name) document.title = `${name} · Atelier`;
+  }, [name]);
   let body;
   if (page === '') body = html`<${Dashboard} status=${status} />`;
-  else if (page === 'inbox') body = html`<${Inbox} />`;
+  else if (page === 'inbox') body = html`<${Inbox} others=${(instances.data ?? []).filter(i => !i.self && i.openRequests)} />`;
   else if (page === 'assets') body = html`<${Assets} />`;
   else if (page === 'asset') body = html`<${AssetPage} id=${route[1]} key=${route[1]} />`;
   else if (page === 'request') body = html`<${RequestPage} id=${route[1]} key=${route[1]} onDone=${status.reload} />`;
@@ -76,7 +96,8 @@ function App() {
     html`<a href=${href} class=${(href === '#/' ? page === '' : `#/${page}` === href) ? 'active' : ''}>${label}${extra}</a>`;
   return html`
     <header class="top">
-      <span class="brand">Atelier<small>${status.data?.project.name ?? ''}</small></span>
+      <span class="brand">Atelier</span>
+      <${ProjectSwitcher} instances=${instances.data} name=${name} />
       <nav>
         ${nav('#/', 'Dashboard')} ${nav('#/inbox', 'Inbox', open ? html`<span class="badge">${open}</span>` : null)}
         ${nav('#/assets', 'Assets')}
@@ -186,12 +207,17 @@ function Dashboard({ status }) {
 // Inbox
 // -----------------------------------------------------------------------------
 
-function Inbox() {
+function Inbox({ others = [] }) {
   const open = useApi('requests?status=pending', { interval: 3000 });
   const all = useApi('requests', { interval: 10000 });
   const done = (all.data ?? []).filter(r => r.status !== 'pending').slice(0, 20);
   return html`
     <h1>Inbox</h1>
+    ${others.map(
+      i => html`<div class="notice" style="margin-bottom:12px">
+        ${i.openRequests} request(s) waiting in <strong>${i.name}</strong>: <a href=${`${i.url}/#/inbox`}>open its inbox</a>
+      </div>`
+    )}
     <div class="card">
       <h2>Waiting for you</h2>
       ${!open.data?.length && html`<p class="muted">Nothing to do. Claude will send you links here when it needs a pick or a review.</p>`}
