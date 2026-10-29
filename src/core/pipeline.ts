@@ -17,7 +17,7 @@ import {
   parseCharacterZip,
 } from '../providers/pixellab.js';
 import { redactImages } from '../providers/images.js';
-import { decode, encode, flipAroundColumn, flipHorizontal } from '../image/raw.js';
+import { alphaBBox, decode, encode, flipAroundColumn, flipHorizontal, resize } from '../image/raw.js';
 import { fitToCanvas } from '../image/fit.js';
 import { sliceGrid } from '../image/sheet.js';
 import { mirrorWarning } from './mirror.js';
@@ -289,7 +289,13 @@ export async function collectPending(
           op: op.kind,
           genId: op.id,
           assetId,
-          usage: { amount: usages.reduce((t, u) => t + u.amount, 0), unit: usages[0].unit },
+          usage: {
+            amount: usages.reduce((t, u) => t + u.amount, 0),
+            unit: usages[0].unit,
+            usd: usages.every(u => u.usd != null) ? usages.reduce((t, u) => t + (u.usd ?? 0), 0) : undefined,
+            estimated: usages.some(u => u.estimated) || undefined,
+            note: usages.map(u => u.note).filter(Boolean).join('; ') || undefined,
+          },
         });
       }
     }
@@ -358,6 +364,9 @@ async function importOp(
   }
   if (op.kind === 'animation') {
     return [...warnings, ...(await importSheetAnimation(project, provider, assetId, op, ok))];
+  }
+  if (op.kind === 'layers') {
+    return [...warnings, ...(await importLayers(project, provider, assetId, op, ok))];
   }
   return [...warnings, ...(await importImages(project, provider, assetId, op, ok))];
 }
@@ -471,6 +480,54 @@ async function importSheetAnimation(project: Project, provider: Provider, assetI
   const counts = Object.values(project.framesOnDisk(assetId, 'raw')[anim] ?? {}).map(f => f.length);
   if (counts.length) ensureAnimation(project, assetId, anim, Math.max(...counts));
   await applyMirror(project, project.asset(assetId), 'raw', anim);
+  return warnings;
+}
+
+/** One layer of a decomposition, as listed in layers/<genId>/layers.json */
+export type LayerInfo = {
+  /** 1-based, in the model's order */
+  index: number;
+  file: string;
+  /** share of the image's pixels that are visible (alpha > 8) */
+  coverage: number;
+  bbox: { left: number; top: number; right: number; bottom: number } | null;
+};
+
+/**
+ * Layer decomposition: every layer is kept full-size and aligned with the
+ * source image (resized back to it if the model worked at another size), in
+ * layers/<genId>/, never fitted to the asset canvas.
+ */
+async function importLayers(project: Project, provider: Provider, assetId: string, op: PendingOp, jobs: JobState[]): Promise<string[]> {
+  const warnings: string[] = [];
+  const results = await resultsOf(provider, op, jobs);
+  if (!results.length) return [`${op.id}: ${provider.name} returned no layers`];
+  const style = project.styleGuide();
+  const kernel = style.render === 'pixel' ? 'nearest' : 'lanczos3';
+  const dir = project.layersDir(assetId, op.id);
+  fs.mkdirSync(dir, { recursive: true });
+  const layers: LayerInfo[] = [];
+  let resized = false;
+  for (let i = 0; i < results.length; i++) {
+    saveSource(project, assetId, op.id, `layer-${String(i + 1).padStart(2, '0')}.png`, results[i].png);
+    let img = await decode(results[i].png);
+    if (op.source && (img.width !== op.source.width || img.height !== op.source.height)) {
+      img = await resize(img, op.source.width, op.source.height, kernel);
+      resized = true;
+    }
+    const file = path.join(dir, `${String(i + 1).padStart(2, '0')}.png`);
+    fs.writeFileSync(file, await encode(img));
+    let visible = 0;
+    for (let p = 3; p < img.data.length; p += 4) if (img.data[p] > 8) visible++;
+    layers.push({ index: i + 1, file: project.rel(file), coverage: Math.round((visible / (img.width * img.height)) * 1000) / 1000, bbox: alphaBBox(img) });
+  }
+  if (resized && op.source) warnings.push(`Layers came back at another size; resized to the source's ${op.source.width}×${op.source.height}.`);
+  const empty = layers.filter(l => !l.bbox).map(l => l.index);
+  if (empty.length) warnings.push(`Layer(s) ${empty.join(', ')} are empty.`);
+  fs.writeFileSync(
+    path.join(dir, 'layers.json'),
+    JSON.stringify({ genId: op.id, provider: op.provider, source: op.source, createdAt: op.createdAt, layers }, null, 2) + '\n'
+  );
   return warnings;
 }
 

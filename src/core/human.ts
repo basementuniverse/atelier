@@ -1,9 +1,12 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Project } from './project.js';
 import { affectsExport, changedPaths, newId } from './project.js';
 import type { HumanRequest } from './db.js';
-import { listCandidates, selectCandidate } from './generate.js';
-import { normaliseAsset } from './ops.js';
+import { listCandidates, primaryDirection, selectCandidate } from './generate.js';
+import { DEFAULT_STAND_ANIMATION, normaliseAsset } from './ops.js';
 import { Vec2 } from './schema.js';
+import { blank, decode, encode, imageSize } from '../image/raw.js';
 import { z } from 'zod';
 
 /**
@@ -25,6 +28,12 @@ export const ReviewResult = z.object({
   pivot: Vec2.optional(),
   baselineY: z.number().int().nonnegative().optional(),
   attachmentPoints: z.record(z.string(), Vec2).optional(),
+});
+
+export const MaskResult = z.object({
+  /** PNG as a data URL, the size of the frame: painted (opaque, light) pixels = area to change */
+  mask: z.string().regex(/^data:image\/png;base64,/, 'a PNG data URL'),
+  note: z.string().optional(),
 });
 
 export function requestUrl(baseUrl: string, req: { id: string }): string {
@@ -66,6 +75,48 @@ export function createReviewRequest(project: Project, opts: { assetId: string; t
   });
 }
 
+/**
+ * Ask the user to paint the area of one raw frame that edit_image may change.
+ * The mask is saved as assets/<id>/masks/<hum id>.png (white = change), to
+ * pass to edit_image as `mask`.
+ */
+export async function createMaskRequest(
+  project: Project,
+  opts: { assetId: string; animation?: string; direction?: string; frame?: number; title?: string; focus?: string }
+): Promise<HumanRequest> {
+  const asset = project.asset(opts.assetId);
+  const animation = opts.animation ?? asset.defaultAnimation ?? DEFAULT_STAND_ANIMATION;
+  const direction = opts.direction ?? primaryDirection(asset);
+  const frame = opts.frame ?? 1;
+  const file = project.listFrameFiles(asset.id, 'raw', animation, direction)[frame - 1];
+  if (!file) throw new Error(`No raw frame ${frame} at ${animation}/${direction} to paint a mask on`);
+  const size = await imageSize(file);
+  return project.db().addRequest({
+    id: newId('hum'),
+    kind: 'mask',
+    assetId: asset.id,
+    title: opts.title ?? `Paint the area to change on ${asset.id} (${animation}/${direction}${frame > 1 ? ` #${frame}` : ''})`,
+    payload: { image: project.rel(file), animation, direction, frame, width: size.width, height: size.height, focus: opts.focus },
+  });
+}
+
+/** A painted mask as an opaque black/white PNG (white = change), with the share of the frame it covers */
+export async function normaliseMask(png: Buffer, size: { width: number; height: number }): Promise<{ png: Buffer; coverage: number }> {
+  const img = await decode(png);
+  if (img.width !== size.width || img.height !== size.height) {
+    throw new Error(`The mask is ${img.width}×${img.height}; the frame is ${size.width}×${size.height}`);
+  }
+  const out = blank(img.width, img.height);
+  let painted = 0;
+  for (let i = 0; i < img.data.length; i += 4) {
+    const on = img.data[i + 3] > 127 && (img.data[i] + img.data[i + 1] + img.data[i + 2]) / 3 > 40;
+    if (on) painted++;
+    out.data.fill(on ? 255 : 0, i, i + 3);
+    out.data[i + 3] = 255;
+  }
+  return { png: await encode(out), coverage: painted / (img.width * img.height) };
+}
+
 /** Apply a submitted result and close the request. Called by the web app. */
 export async function submitRequest(project: Project, id: string, input: unknown): Promise<HumanRequest> {
   const req = project.db().request(id);
@@ -85,6 +136,23 @@ export async function submitRequest(project: Project, id: string, input: unknown
       note: r.note ? `picked by human: ${r.note}` : 'picked by human',
     });
     result = { ...r, file: project.rel(picked.file), animation: picked.animation, direction: picked.direction };
+  } else if (req.kind === 'mask') {
+    const r = MaskResult.parse(input);
+    const p = req.payload as { width: number; height: number; animation: string; direction: string; frame: number };
+    const mask = await normaliseMask(Buffer.from(r.mask.slice(r.mask.indexOf(',') + 1), 'base64'), p);
+    if (mask.coverage === 0) throw new Error('The mask is empty: paint the area to change first');
+    const dir = project.masksDir(req.assetId!);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${req.id}.png`);
+    fs.writeFileSync(file, mask.png);
+    project.record({
+      assetId: req.assetId,
+      op: 'human_mask',
+      note: `${p.animation}/${p.direction}#${p.frame}: ${Math.round(mask.coverage * 100)}% painted${r.note ? ` — ${r.note}` : ''}`,
+      outputs: [project.rel(file)],
+      affectsExport: false,
+    });
+    result = { mask: project.rel(file), coverage: Math.round(mask.coverage * 1000) / 1000, animation: p.animation, direction: p.direction, frame: p.frame, note: r.note };
   } else {
     const r = ReviewResult.parse(input);
     const asset = project.asset(req.assetId!);

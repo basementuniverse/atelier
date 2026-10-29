@@ -48,6 +48,8 @@ Without `npm link`: `"command": "node", "args": ["/home/gordon/Projects/atelier/
   assets/<id>/frames/<anim>/<dir>/0001.png  normalised frames (fixed canvas, pivot, baseline)
   exports/<id>/                sheet PNG, content list fragment, preview page
   assets/<id>/candidates/      variations waiting to be picked
+  assets/<id>/layers/<genId>/  layers from decompose_layers (full-size, aligned with the source)
+  assets/<id>/masks/           masks painted in the web app (white = change), for edit_image
   .atelier/provenance.jsonl    every generation and operation
   .atelier/atelier.db          jobs, cost ledger, human requests (gitignored)
 ```
@@ -62,13 +64,15 @@ Without `npm link`: `"command": "node", "args": ["/home/gordon/Projects/atelier/
 6. `qa_report` / `qa_walk_cycle` check it (`clean_strays` removes detached specks); `human_review` asks you to approve it in the web app.
 7. `export_asset` writes `exports/<id>/<id>.png`, `<id>.content.json` and `<id>.preview.html`. `export_project` exports everything and writes a combined `exports/content.json`.
 
+**Taking a mockup apart:** `decompose_layers` splits a mockup or concept image into RGBA layers (Replicate's qwen-image-layered), creating a `scene` asset for it. `extract_objects` then cuts each object out of the layers into its own prop asset (or into candidates for an existing asset), ready to normalise and export. `human_mask` has you paint the area of a frame that `edit_image` may change.
+
 `import_frames` brings in existing PNGs or slices a sprite sheet, so steps 5–7 work on art from anywhere. `edit_image`, `remove_background`, `quantise_palette`, `palette_extract`, `animate_retime` and `preview_gif` work on any asset.
 
 Long generations don't block. If a provider is still working when `timeoutSec` runs out, the job stays in the database, and `job_wait` (or `asset_collect`) picks it up later. Spend is capped per session by `budgets` in `art/atelier.json`; `usage_report` and the web app dashboard show it.
 
 ### The web app
 
-The MCP server serves a companion app on `http://127.0.0.1`, on a stable port per game (4870–4969; the page header switches between running games). It has a dashboard (spend, caps, balance bars, jobs, ledger), an inbox, a gallery for `human_pick`, and an asset page for `human_review` (playback, onion skin, click to place pivot/baseline/attachment points, approve). Claude opens it in the built-in browser when it needs you. `atelier web` runs it without the MCP server.
+The MCP server serves a companion app on `http://127.0.0.1`, on a stable port per game (4870–4969; the page header switches between running games). It has a dashboard (spend, caps, balance bars, jobs, ledger), an inbox, a gallery for `human_pick`, an asset page for `human_review` (playback, onion skin, click to place pivot/baseline/attachment points, approve), and a mask painter for `human_mask`. Claude opens it in the built-in browser when it needs you. `atelier web` runs it without the MCP server.
 
 ### Using an export in a game
 
@@ -101,7 +105,7 @@ atelier mcp | web | init | status | normalise <asset> | sheet <asset> | qa <asse
 ## Development
 
 ```bash
-npm test            # vitest: normalisation, PixelLab/Ludo/OpenAI pipelines against fake APIs, budgets, QA, palette, web app, export, MCP tools
+npm test            # vitest: normalisation, PixelLab/Ludo/OpenAI/Replicate pipelines against fake APIs, budgets, QA, palette, objects, web app, export, MCP tools
 npm run typecheck
 npm run dev -- status --project ../some-game
 ```
@@ -118,5 +122,6 @@ Logs go to stderr only, because stdout is the MCP transport.
 - **PixelLab** (`https://api.pixellab.ai/v2`). Characters use `/create-character-with-{4,8}-directions` and animations use `/animate-character` (v3 custom or template mode, `keep_first_frame: false`), polled through `/background-jobs/{id}`. If a job returns no images, Atelier reads `rotation_urls` and animation frames from `GET /characters/{id}`, then falls back to the character ZIP. Images use `/create-image-pixflux` (or `/generate-image-v2`); rotations use `/generate-8-rotations-v3`.
 - **Ludo** (`https://api.ludo.ai/api`, `Authorization: ApiKey …`, Pro/Studio plans). Images, edits, background removal, camera rotation, and sprite animation (`frame_size: -9`, so frames line up with the input), as async jobs that report `credits_charged`.
 - **OpenAI** (`/v1/images/generations`, `/v1/images/edits`). `gpt-image-2.5-flare` / `-sunburst` (transparent backgrounds), synchronous, costed from token usage.
+- **Replicate** (`https://api.replicate.com/v1`, `Authorization: Bearer …`). Predictions for `qwen/qwen-image-layered` (layers) and `bria/remove-background` (matting), polled through `/predictions/{id}`, costed from list prices. Models are set in `providerStyle.replicate`.
 
 Raw requests, responses and job payloads are saved under `sources/`, so any mismatch with a live API is easy to see. SPEC.md §9 lists what still has to be confirmed live.

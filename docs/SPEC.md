@@ -1,8 +1,8 @@
 # Atelier — Specification
 
-Status as of 29 Oct 2026: **Phase 1 built, first live QA round done.** It is tested offline against fake provider APIs built from each provider's published OpenAPI spec, and the web app was checked in a real browser. The first live runs (PixelLab pixel character, Ludo painted character, 28 Oct) worked end to end; their bugs and the improvements they suggested are in. OpenAI has not been called live yet (see §9 and §12).
+Status as of 29 Oct 2026: **Phase 1 built, first live QA round done; Phase 2 started.** Everything is tested offline against fake provider APIs built from each provider's published API spec, and the web app was checked in a real browser. The first live runs (PixelLab pixel character, Ludo painted character, 28 Oct) worked end to end; their bugs and the improvements they suggested are in. OpenAI and Replicate have not been called live yet (see §9 and §12). Phase 2 steps 1–2 are built: the Replicate adapter, `decompose_layers`, `extract_objects` and `human_mask` with the mask painter (§12).
 
-This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0 and 1 are built, and the plan for Phase 2 onwards. For installing and configuring Atelier, see [SETUP.md](./SETUP.md).
+This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–2 are built so far, and the plan for the rest. For installing and configuring Atelier, see [SETUP.md](./SETUP.md).
 
 ---
 
@@ -19,7 +19,7 @@ Atelier is a local MCP server for producing 2D game art with AI. It owns everyth
 
 Pixel generation is delegated to hosted providers. Atelier talks to them through their REST APIs, behind one tool surface.
 
-A companion web app is served from the same process. It handles the steps that need a human: picking from a gallery, approving an asset, dragging pivots, and checking usage. Posing a skeleton (Phase 3) and painting a mask (Phase 2) will join it.
+A companion web app is served from the same process. It handles the steps that need a human: picking from a gallery, approving an asset, dragging pivots, painting masks and checking usage. Posing a skeleton (Phase 3) will join it.
 
 ### Goals
 
@@ -54,7 +54,8 @@ A companion web app is served from the same process. It handles the steps that n
 | Resolution | Each game's style guide sets `resolution.workingScale` and `downscaleKernel`. Providers draw at canvas × workingScale, and normalisation scales down. |
 | Licensing | Output is used only as game content. PixelLab forbids using its output to train other models; this is noted in the README. |
 | Persistence | Plain files in the game repo are the source of truth. Provenance is JSONL (checked in). Jobs, the cost ledger, sessions and human requests are in SQLite (`art/.atelier/atelier.db`, gitignored), through `node:sqlite`, so there's no native build. |
-| Routing | `style.render` picks the provider: pixel → PixelLab, Ludo, OpenAI; painted / prerendered-3d → Ludo, OpenAI, PixelLab. The first provider in that order with a key and the capability wins. Every generation tool takes an optional `provider`. |
+| Routing | `style.render` picks the provider: pixel → PixelLab, Ludo, OpenAI, Replicate; painted / prerendered-3d → Ludo, OpenAI, PixelLab, Replicate. The first provider in that order with a key and the capability wins. Every generation tool takes an optional `provider`. Replicate is last everywhere: it is the only one with `layers`, and a fallback for background removal. |
+| Mockups | A mockup is a `scene` asset (one direction, `default`; canvas = the image). `decompose_layers` keeps its layers full-size in `layers/<genId>/`; `extract_objects` turns each object into its own single-direction `prop` asset (or into candidates for an existing asset), so props go through the normal normalise → export path. |
 | Web app | Runs inside the MCP process on `127.0.0.1`, one per project, each on a stable port derived from the project path (4870–4969) unless `web.port` is set. Running instances register themselves, so a second MCP server or `atelier web` for the same project reuses the running one, and the header can switch between projects. `atelier web` runs it on its own when no MCP server is up. The client is Preact + htm loaded through an import map, with no build step. This replaces the earlier Vite plan: one less toolchain, and `npm install` still builds everything. |
 | Budgets | A session is one `Project` instance, i.e. one MCP server process or one CLI run. Caps are `budgets.perSessionUsd` and `budgets.perSessionUnits` (`"ludo:credits"`, `"pixellab:generations"`). Non-USD units convert to USD through `budgets.usdPerUnit`. |
 
@@ -72,14 +73,14 @@ A companion web app is served from the same process. It handles the steps that n
 │  provider router │ image ops (local) │ QA + exporter        │
 └───────┬──────────────────────────────────────┬──────────────┘
         │ REST                                 │ writes
-  PixelLab · Ludo · OpenAI (· Replicate)  <game>/art/  →  game's content list
+  PixelLab · Ludo · OpenAI · Replicate    <game>/art/  →  game's content list
 ```
 
 - **Provider adapters** implement one `Provider` interface (`src/providers/provider.ts`) and sit behind a router (`Providers` in `registry.ts`). The router picks a provider by the style guide's `render` value and by capability, and copies the style guide's provider settings onto the client before each call.
 - **The pipeline** (`core/pipeline.ts`) wraps every paid call the same way. It checks the budget, submits, and saves the request and response to `sources/`. It records provenance and cost, then either imports a synchronous result or writes a pending job and waits. Finished results land in `raw/` or `candidates/`, mirrored.
 - **REST, not the vendors' MCP servers.** One MCP server calling another cannot share budgets, provenance or file paths, and Claude would see overlapping tool sets.
 - **Deterministic work runs locally and costs nothing:** normalise, mirror, slice, quantise, QA, export. It uses `sharp` plus hand-written RGBA loops where exactness matters.
-- **ML steps with no good JS option** (matting, depth → normals, layer decomposition) go to Replicate or, optionally, a Python sidecar.
+- **ML steps with no good JS option** (matting, depth → normals, layer decomposition) go to Replicate (built for layers and matting) or, optionally, a Python sidecar.
 
 ---
 
@@ -103,8 +104,9 @@ src/
                          normaliseAsset (+ palette enforcement), contact sheet, quantise, palette extract, GIF, retime
     generate.ts          generateImage / variations, candidates, generateRotation, editImage, removeBackground,
                          generateCharacterFromImage (non-PixelLab characters)
+    layers.ts            scene assets, decomposeLayers, layer sets + sheet, extractObjects (→ prop assets or candidates)
     qa.ts                qaWalkCycle, qaReport
-    human.ts             pick / review requests: create, submit (applies the result), wait, cancel
+    human.ts             pick / review / mask requests: create, submit (applies the result), wait, cancel
     directions.ts        presets, provider direction mapping, default mirror map
   providers/
     provider.ts          Provider interface, capabilities, request types, pollJobs, ProviderError
@@ -112,12 +114,14 @@ src/
     pixellab.ts          PixelLab v2 client (Provider + character endpoints), usage, character detail parsing, ZIP
     ludo.ts              Ludo client: images, edit, background removal, rotate, animate (+ keyframes)
     openai.ts            OpenAI Images client: generate, edit (multipart), token-priced usage
+    replicate.ts         Replicate predictions: layers (qwen-image-layered), matting (bria), list-price usage
     images.ts            find/decode images in loosely typed provider JSON
   image/
     raw.ts               RGBA decode/encode, alpha bbox, blit, flips, resize, imageSize
     normalise.ts         frame normalisation + drift report
     symmetry.ts          silhouette mismatch (1 − IoU, aligned on the feet)
     strays.ts            connected components, stray fragment detection and removal
+    objects.ts           objects in an image: components merged by pixel distance, specks dropped, backgrounds marked
     fit.ts               fit any-size provider output onto the working canvas (trim, scale, stand on the baseline)
     palette.ts           palette files, median-cut extraction, quantise (redmean), off-palette / soft-alpha ratios
     gif.ts               animated GIF (sharp join)
@@ -127,8 +131,8 @@ src/
     preview.ts           standalone preview HTML using the real packages
   web/server.ts          node:http JSON API + static client; Host/Origin checks
 web/                     client: index.html (import map), app.js (Preact + htm), style.css
-test/                    vitest, no network: fakes.ts (Ludo, OpenAI), pixellab, ludo, openai, qa, web, export, normalise, mcp,
-                         resilience, mirror, balance, history
+test/                    vitest, no network: fakes.ts (Ludo, OpenAI, Replicate), pixellab, ludo, openai, replicate, objects, qa,
+                         web, export, normalise, mcp, resilience, mirror, balance, history
 scripts/verify-preview.mjs   headless check of a preview page (needs Playwright)
 ```
 
@@ -153,6 +157,9 @@ Stack: Node ≥ 22.13 (`node:sqlite`), ESM, TypeScript (strict, NodeNext), `@mod
     frames/<anim>/<dir>/0001.png   normalised frames: fixed canvas, pivot, baseline
     unmirrored/<anim>/<dir>/       a provider's real views of directions the asset flips (PixelLab draws every
                                    rotation): used by the symmetry check, and restored by asset_set_mirror "generate"
+    layers/<genId>/01.png …        decompose_layers output: full-size RGBA layers aligned with the source, + layers.json
+                                   (index, file, coverage, bbox per layer)
+    masks/<hum id>.png             masks painted in the web app (opaque; white = change), for edit_image
   exports/<id>/                    <id>.png, <id>.content.json, <id>.preview.html, <id>_<anim>_<dir>.gif
   exports/content.json             export_project: every exported asset's items
   .atelier/provenance.jsonl        one JSON line per generation/operation (checked in)
@@ -216,7 +223,8 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
     "pixellab": { "outline": "selective outline", "shading": "basic shading", "detail": "medium detail", "view": "low top-down",
                   "colorImage": "palette.png", "forceColors": false, "characterMode": "standard", "imageModel": "pixflux" },
     "ludo": { "artStyle": "Hand-Painted", "perspective": "High Angle", "styleImage": "refs/look.png", "animateModel": "forge", "animateDuration": 3 },
-    "openai": { "model": "gpt-image-2.5-flare", "editModel": "gpt-image-2.5-sunburst", "quality": "medium", "background": "transparent" }
+    "openai": { "model": "gpt-image-2.5-flare", "editModel": "gpt-image-2.5-sunburst", "quality": "medium", "background": "transparent" },
+    "replicate": { "layersModel": "qwen/qwen-image-layered", "mattingModel": "bria/remove-background", "goFast": true }
   },
   "notes": ""
 }
@@ -229,6 +237,7 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 - PixelLab `detail` follows the character endpoints (`low detail | medium detail | high detail`); `highly detailed` is accepted and mapped. `characterMode: pro` costs 10–25 generations per character. `imageModel: pro` uses `/generate-image-v2`, which also takes `target_palette`, style images and references.
 - Ludo `artStyle` / `perspective` default from `render` / `projection` (pixel → 16-Bit, painted → Hand-Painted, prerendered-3d → Stylized 3D; three-quarter → High Angle, top-down → Top-Down, side → Side-Scroll). `styleImage` routes images through `/assets/image/style`.
 - OpenAI models must support `background: transparent`. `gpt-image-2` does not; the 2.5 models do.
+- Replicate models are `owner/name` (official models, latest version) or `owner/name:<version>` (community models need a version). Only the two defaults are in the price table; another model runs, but its cost isn't recorded.
 
 ### 6.3 `assets/<id>/asset.json` (AssetRecord)
 
@@ -256,7 +265,8 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 }
 ```
 
-- **Defaults:** `baselineY = height − max(2, round(height/16))` and `pivot = (floor(width/2), baselineY)`.
+- **`kind`:** `character | object | prop | tile | effect | ui | scene`. A `scene` is a mockup to take apart (§10: `decompose_layers`, `extract_objects`).
+- **Defaults:** `baselineY = height − max(2, round(height/16))` and `pivot = (floor(width/2), baselineY)`. Props from `extract_objects` get a canvas of the object plus `padding` (default 2) on each side, with the baseline `padding` rows above the bottom.
 - **`mode`** uses the values of `sprite`'s `SpriteAnimationRepeatMode`: `repeat`, `play-once-and-stop` and `play-once-and-reset`.
 - **`contacts`** lists the 0-based frames where a foot is planted. `qa_walk_cycle` checks them; when unset, it records the set most directions agree on (if it's at most half the frames). `set` normalisation stands the contact frames on the baseline.
 - **`reviewNotes`** holds the notes from the last `human_review`. `status` changes there or through `asset_update` / the web app.
@@ -267,10 +277,10 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 
 | Table | Holds |
 | --- | --- |
-| `jobs` | One row per op (`gen_…`): asset, provider, kind (`character`, `animation`, `image`, `rotation`, `edit`, `remove-background`), status (`pending`, `done`, `failed`, `cancelled`), and the `PendingOp` JSON (provider job ids with directions, character id, animation group, frame count, `target`). Synchronous ops are stored as `done` too, for history. |
+| `jobs` | One row per op (`gen_…`): asset, provider, kind (`character`, `animation`, `image`, `rotation`, `edit`, `remove-background`, `layers`), status (`pending`, `done`, `failed`, `cancelled`), and the `PendingOp` JSON (provider job ids with directions, character id, animation group, frame count, `target`). Synchronous ops are stored as `done` too, for history. |
 | `ledger` | One row per paid call: session, provider, op, asset, `amount` + `unit` (`usd`, `credits`, `generations`), estimated `usd` (null when there's no rate), `estimated` flag. |
 | `sessions` | Session id, start time, pid. |
-| `human_requests` | `hum_…` rows: kind (`pick`, `review`), asset, status (`pending`, `done`, `cancelled`), title, payload, result. |
+| `human_requests` | `hum_…` rows: kind (`pick`, `review`, `mask`), asset, status (`pending`, `done`, `cancelled`), title, payload, result. |
 
 ```json
 { "id": "gen_…", "kind": "animation", "provider": "ludo", "animation": "walk",
@@ -287,6 +297,7 @@ A pending op is written before polling starts, and `job_wait` (or `asset_collect
 | PixelLab | `usage: { type: 'usd' \| 'generations', usd, generations }` on create responses and on background jobs |
 | Ludo | `credits_charged` on the 202 job (refunded to 0 if it fails) |
 | OpenAI | token `usage` × the price table in `providers/openai.ts` |
+| Replicate | list prices × outputs (`REPLICATE_PRICES` in `providers/replicate.ts`), marked estimated; Replicate reports no cost |
 
 The cost is taken from the submit response when it's there, otherwise summed from the finished jobs.
 
@@ -301,7 +312,7 @@ Each line looks like this:
 The id is also appended to `asset.history`. Requests are stored with image payloads redacted. `cost` holds the provider's usage for generations.
 
 - Edits through `asset_update` and the web app are recorded (as `asset_update` / `web_edit`, the note listing the changed paths) only when something changed.
-- `affectsExport: false` marks entries that leave the export as it was: status, notes, contacts, palette extraction, reviews that changed nothing else. `Project.exportState(id)` calls an export **stale** when anything else was recorded after the last `export_asset`; `asset_get`, `asset_list`, `project_status` and the web app show it.
+- `affectsExport: false` marks entries that leave the export as it was: status, notes, contacts, palette extraction, reviews that changed nothing else, masks, and the scene's own `extract_objects` record. `Project.exportState(id)` calls an export **stale** when anything else was recorded after the last `export_asset`; `asset_get`, `asset_list`, `project_status` and the web app show it.
 
 ### 6.6 Skeleton (Phase 3, designed but not built)
 
@@ -501,9 +512,26 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 - Organisation verification is needed for GPT image models.
 - **Balance:** API keys can't read the prepaid balance, and the `dashboard/billing` endpoints people suggest don't accept them. Atelier estimates it: `OPENAI_PREPAID_USD` (and `OPENAI_PREPAID_SINCE`) in `.env`, minus either the organisation's spend from the official Costs API (`GET /v1/organization/costs`, daily buckets, paged; needs `OPENAI_ADMIN_KEY`) or, without an admin key, the project's own ledger (which misses spend elsewhere). The meter is marked as an estimate.
 
-### 9.4 Replicate — Phase 2
+### 9.4 Replicate — implemented from the HTTP API reference and model schemas, unverified live
 
-Used for `qwen/qwen-image-layered` (mockup → 2–8 RGBA layers) and matting models, with `REPLICATE_API_TOKEN`.
+- **Base URL:** `https://api.replicate.com/v1`, with `Authorization: Bearer <REPLICATE_API_TOKEN>`.
+- **Docs:** `https://replicate.com/docs/reference/http`; each model's input/output schema is on its `/api/schema` page (fetched 29 Oct 2026).
+- **Predictions:** official models are run with `POST /models/{owner}/{name}/predictions { input }`; other models need a version, `POST /predictions { version, input }` (`providerStyle.replicate.*Model` as `owner/name:<version>`). The response is a prediction `{ id, model, status: starting|processing|succeeded|failed|canceled, input, output, error, metrics, urls }`. `Prefer: wait` is not used: every prediction is polled with `GET /predictions/{id}` (every 2 s; limits are 600 creates and 3000 other requests a minute). `POST /predictions/{id}/cancel` cancels. A prediction that is already finished in the create response is imported straight away.
+- **Images in:** data URLs (`data:image/png;base64,…`). The docs recommend URLs above 256 KB (a hint, not a documented cap). **Unverified:** if large mockups are refused, upload them first (Files API) and pass the URL.
+- **Images out:** URLs on `replicate.delivery`, downloaded straight away. API outputs are deleted after an hour (`data_removed`), so a prediction collected later than that fails with a message to run it again. URLs on `api.replicate.com` get the token.
+- **Cost:** nothing in the response, so `REPLICATE_PRICES` (list prices, 29 Oct 2026) prices each finished prediction by its outputs: qwen-image-layered $0.03 a run with `go_fast` ($0.07 without) + $0.01 per layer; bria/remove-background $0.018 per image. The budget pre-check uses the same table.
+- **Balance:** no endpoint; `usage_balance` shows a note and the billing URL.
+
+| Model | Used for | Input |
+| --- | --- | --- |
+| `qwen/qwen-image-layered` (official) | `decompose_layers` | `{ image, num_layers: 2–8 (default 4), description: 'auto' \| text, go_fast, seed?, output_format: 'png' }` → `output: string[]` (one URL per layer) |
+| `bria/remove-background` (official) | `remove_background` when routed to Replicate | `{ image, preserve_alpha: true }` → `output: string` |
+
+**Still unknown until the first live run:**
+
+1. The order of the layers (background first?) and whether they come back at the input's size. Layers are resized back to the source size if not (with a warning), and `layers.json` records each one's coverage so the background is easy to spot.
+2. Whether data URLs of large mockups are accepted.
+3. Whether a prediction's `model` field is the bare `owner/name` (the price lookup uses it).
 
 ---
 
@@ -541,7 +569,9 @@ Used for `qwen/qwen-image-layered` (mockup → 2–8 RGBA layers) and matting mo
 | `clean_strays` | Remove detached specks from raw frames (`maxShare`, `dryRun`), then re-normalise. |
 | `preview_gif` | `exports/<id>/<id>_<anim>_<dir>.gif`, returned as `image/gif`. |
 | `export_asset` / `export_project` | Sheet, content fragment and preview; the project export also writes the combined `exports/content.json`. |
-| `human_pick` / `human_review` | Create a request and return its URL immediately (they never wait: the user can't see the URL while a tool call runs). |
+| `human_pick` / `human_review` / `human_mask` | Create a request and return its URL immediately (they never wait: the user can't see the URL while a tool call runs). `human_mask` asks for a mask over one raw frame; `job_wait` returns its path for `edit_image`. |
+| `decompose_layers` | An image (path or frame reference) → 2–8 RGBA layers in `layers/<genId>/`, plus a sheet with each layer's coverage. A new `assetId` with an image path becomes a `scene` asset first. Replicate only. |
+| `extract_objects` | Local. Objects in layers (default: every layer of the latest set) or any image with transparency: 8-connected components above `threshold` (16); objects at most `mergeDistance` empty px apart (default 1.5% of the longer side) merge, but a piece smaller than `minArea` only joins the first object near it, so trails of specks can't chain objects together; objects whose box covers more than `maxShare` (0.6) of the image are skipped as background. `into: assets` makes one prop asset per object (`names`, or `<prefix>-01…`; `scale`, `padding`); `into: candidates` fits them to `targetAssetId` for picking. `dryRun` lists and shows them without writing. |
 | `web_app` | The web app URL. |
 
 **Conventions:**
@@ -555,7 +585,7 @@ Used for `qwen/qwen-image-layered` (mockup → 2–8 RGBA layers) and matting mo
 | Phase | Tools |
 | --- | --- |
 | 1 (left over) | `animate_transfer_motion` (Ludo presets/video), `pixelate`, `asset_revert`, `style_guide_derive` |
-| 2 | `decompose_layers`, `extract_objects`, `slice_grid` (standalone), `outline`, `drop_shadow`, `palette_swap`, `hit_flash`, `silhouette`, `collision_shape`, `generate_tileset`, `human_mask`, tile-map export |
+| 2 (left) | `slice_grid` (standalone), `outline`, `drop_shadow`, `palette_swap`, `hit_flash`, `silhouette`, `collision_shape`, `generate_tileset`, tile-map export |
 | 3 | `skeleton_create`, `skeleton_estimate`, `skeleton_animate`, `skeleton_render_guides`, `animate_from_skeleton`, `human_pose` |
 | 4 | runtime skeleton export (`animation` package), `normal_map`, 2D → 3D proxy rotation |
 
@@ -571,7 +601,7 @@ Used for `qwen/qwen-image-layered` (mockup → 2–8 RGBA layers) and matting mo
   2. Claude gives the user the URL and opens it in the built-in browser, then calls `job_wait`.
   3. The person submits. The server applies the result (promotes the candidate; sets status, notes, pivot, baseline and attachment points, re-normalising if the geometry changed), records provenance, and marks the row `done`.
   4. `job_wait { id }` returns the result and a contact sheet.
-- **API:** `GET /api/status | instances | balance | jobs | ledger | history | requests[/:id] | assets[/:id] | assets/:id/qa`, `POST /api/requests/:id`, `POST /api/requests/:id/cancel`, `PATCH /api/assets/:id`, `POST /api/assets/:id/normalise`, `GET /files/<path under art/>`.
+- **API:** `GET /api/status | instances | balance | jobs | ledger | history | requests[/:id] | assets[/:id] | assets/:id/qa` (a mask request also carries the frame's `image` URL and, once done, the `mask` URL), `POST /api/requests/:id` (a mask is `{ mask: <PNG data URL>, note? }`: painted pixels are those with alpha > 127 and not black; saved opaque, white = change; refused if empty or the wrong size), `POST /api/requests/:id/cancel`, `PATCH /api/assets/:id`, `POST /api/assets/:id/normalise`, `GET /files/<path under art/>`.
 - **Client:** `web/app.js`, Preact + htm through an import map (`/vendor/*.mjs` served from `node_modules`), hash routing, polling for status.
 
 | Page | Purpose | Status |
@@ -584,7 +614,7 @@ Used for `qwen/qwen-image-layered` (mockup → 2–8 RGBA layers) and matting mo
 | Style guide | Palette, references, prompt prefix | Not yet (use `style_guide_update`) |
 | Atlas preview | Reuses `preview.ts` | Not yet (open `exports/<id>/<id>.preview.html`) |
 | History | Provenance | API only (`/api/history`) |
-| Mask painter | Phase 2 | |
+| Mask painter (`mask` request) | The raw frame at an integer zoom with a mask overlay: brush (size), erase (or Alt), whole sprite, invert, all, clear; overlay opacity; note; submit | Built (checked in a browser) |
 | Skeleton editor | Phase 3 | |
 
 ---
@@ -595,7 +625,7 @@ Used for `qwen/qwen-image-layered` (mockup → 2–8 RGBA layers) and matting mo
 | --- | --- | --- | --- |
 | 0 | Scaffold, project/style/asset model, PixelLab characters + animations, import, normalise, mirror, contact sheets, export + preview | A PixelLab walk cycle plays in a real game through `content-manager` + `sprite` | **Built.** Tested offline with a mocked API and real-package preview. Awaiting the live PixelLab run. |
 | 1 | Ludo + OpenAI adapters, routing by `render`, SQLite job queue, budgets + cost ledger, `usage_report`, `quantise_palette`, `qa_walk_cycle`, web app (Dashboard, Inbox, Gallery, Asset), `human_pick` / `human_review` | One pixel and one painted character exported without hand-editing | **Built** (24 Oct 2026). 98 offline tests (after the first QA round's fixes and improvements); web app checked in a browser. Gate not yet passed: needs the live runs below. |
-| 2 | Background removal, layer decomposition, object extraction, mask painter, deterministic variants, collision shapes, tilesets + tile-map export | Mockup → separated, exported props | Not started |
+| 2 | Background removal, layer decomposition, object extraction, mask painter, deterministic variants, collision shapes, tilesets + tile-map export | Mockup → separated, exported props | **Started** (29 Oct 2026). Steps 1–2 built and tested offline (Replicate adapter, `decompose_layers`, `extract_objects`, `human_mask` + mask painter; 22 new tests, 120 total). Gate needs a live Replicate run. Steps 3–4 not started. |
 | 3 | Skeleton format + editor, templates (`walk-8`, `run-6`, `idle`), `animate_from_skeleton`, `animate_from_keyframes`, skeleton overlay in QA | Two different characters share one walk animation and both pass QA | Not started |
 | 4 | Runtime cut-out skeletal animation via `@basementuniverse/animation`, normal maps, 2D → 3D proxy rotation | — | Not started |
 
@@ -612,12 +642,16 @@ Runs 1 and 2 were done in the first QA round (28 Oct 2026) and exported cleanly;
 
 `animate_transfer_motion`, `pixelate`, `asset_revert`, `style_guide_derive`; the Style guide, Atlas preview and History pages; per-frame attachment point keyframes.
 
-### Suggested order for Phase 2
+### Phase 2
 
-1. Replicate adapter (`qwen/qwen-image-layered`, matting) behind the same `Provider` interface.
-2. `decompose_layers` / `extract_objects` → candidates, then `human_mask` (mask painter page writing white = change masks for `edit_image`).
+1. ~~Replicate adapter (`qwen/qwen-image-layered`, matting) behind the same `Provider` interface.~~ Built.
+2. ~~`decompose_layers` / `extract_objects`, then `human_mask` (mask painter page writing white = change masks for `edit_image`).~~ Built.
 3. Deterministic variants (`palette_swap`, `outline`, `drop_shadow`, `hit_flash`, `silhouette`), `collision_shape`.
 4. Tilesets (PixelLab `/create-tileset`, Ludo tiles) and tile-map export (`TileDefinition[]`), checked against `tile-map`'s source.
+
+**To pass the Phase 2 gate** (mockup → separated, exported props): with `REPLICATE_API_TOKEN` set, run SETUP.md §7c on a real mockup. Check `sources/<genId>/` against §9.4's unknowns (layer order and size, `model` field), tune `extract_objects`' defaults on real layers (soft edges, shadows on their own layer), add a fixture test from the real response, and drop the props into a game.
+
+**Ideas noticed while building 1–2:** a layer picker page (choose which layers/objects to keep before extracting); keeping each prop's position in the scene (from the provenance note) for rebuilding the layout as a tile-map object layer; matting a fully opaque mockup with `remove_background` before `extract_objects` when layers aren't wanted.
 
 ---
 
@@ -644,6 +678,7 @@ Runs 1 and 2 were done in the first QA round (28 Oct 2026) and exported cleanly;
 - OpenAI: whether the 2.5 models' transparent output is clean enough for sprites at small sizes.
 - Web app in-process vs. separate: in-process is built, and `atelier web` covers the "no MCP server running" case. Two MCP servers for the same game would both try to serve it; the second takes the next port.
 - Palette enforcement for painted styles: `warn` is probably right; `quantise` is better suited to pixel art.
+- Replicate: layer order and size from qwen-image-layered, large data-URL inputs, the `model` field used for pricing (see 9.4).
 
 ## 15. References
 

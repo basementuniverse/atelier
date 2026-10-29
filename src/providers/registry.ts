@@ -7,15 +7,20 @@ import type { Capability, Provider } from './provider.js';
 import { PixelLabClient } from './pixellab.js';
 import { LudoClient } from './ludo.js';
 import { OpenAIClient } from './openai.js';
+import { ReplicateClient } from './replicate.js';
 
-/** Provider preference by the style guide's `render`, first match wins */
+/**
+ * Provider preference by the style guide's `render`, first match wins.
+ * Replicate comes last everywhere: it only does layers (which nothing else
+ * does) and matting (a fallback for background removal).
+ */
 export const ROUTES: Record<StyleGuide['render'], ProviderName[]> = {
-  pixel: ['pixellab', 'ludo', 'openai'],
-  painted: ['ludo', 'openai', 'pixellab'],
-  'prerendered-3d': ['ludo', 'openai', 'pixellab'],
+  pixel: ['pixellab', 'ludo', 'openai', 'replicate'],
+  painted: ['ludo', 'openai', 'pixellab', 'replicate'],
+  'prerendered-3d': ['ludo', 'openai', 'pixellab', 'replicate'],
 };
 
-export const IMAGE_PROVIDERS = ['pixellab', 'ludo', 'openai'] as const;
+export const IMAGE_PROVIDERS = ['pixellab', 'ludo', 'openai', 'replicate'] as const;
 export type ImageProviderName = (typeof IMAGE_PROVIDERS)[number];
 
 const LUDO_ART_STYLE: Record<StyleGuide['render'], string> = {
@@ -66,8 +71,9 @@ export class Providers {
         case 'openai':
           client = new OpenAIClient({ apiKey: requireKey('openai') });
           break;
-        default:
-          throw new Error(`"${name}" is not an image provider yet (Phase 2)`);
+        case 'replicate':
+          client = new ReplicateClient({ apiKey: requireKey('replicate') });
+          break;
       }
       this.cache.set(name, client);
     }
@@ -111,6 +117,8 @@ export class Providers {
       };
     } else if (provider instanceof OpenAIClient) {
       provider.style = { ...style.providerStyle.openai };
+    } else if (provider instanceof ReplicateClient) {
+      provider.style = { ...style.providerStyle.replicate };
     }
     return provider;
   }
@@ -154,4 +162,5 @@ const STATIC_CAPABILITIES: Record<ImageProviderName, readonly Capability[]> = {
   pixellab: ['image', 'edit', 'remove-background', 'rotate', 'character', 'animate-character', 'balance'],
   ludo: ['image', 'edit', 'remove-background', 'rotate', 'animate-image', 'animate-keyframes', 'balance'],
   openai: ['image', 'edit'],
+  replicate: ['remove-background', 'layers'],
 };

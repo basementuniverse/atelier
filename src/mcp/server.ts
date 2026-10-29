@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -34,7 +35,8 @@ import {
 import { budgetStatus } from '../core/costs.js';
 import { balances, formatBalances } from '../core/balance.js';
 import { formatIssues, qaReport, qaWalkCycle } from '../core/qa.js';
-import { cancelRequest, createPickRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
+import { cancelRequest, createMaskRequest, createPickRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
+import { decomposeLayers, extractObjects, layerSheet, listLayerSets } from '../core/layers.js';
 import { exportAsset, exportProject } from '../export/export.js';
 import { IMAGE_PROVIDERS, Providers } from '../providers/registry.js';
 import { redactImages } from '../providers/images.js';
@@ -79,7 +81,7 @@ function opSummary(r: OpResult): string {
 const providerArg = z
   .enum(IMAGE_PROVIDERS)
   .optional()
-  .describe("pixellab | ludo | openai. Default: routed by the style guide's render (pixel → pixellab first; painted/prerendered-3d → ludo first)");
+  .describe("pixellab | ludo | openai | replicate. Default: routed by the style guide's render (pixel → pixellab first; painted/prerendered-3d → ludo first; replicate last)");
 
 const timeoutArg = z.number().int().nonnegative().max(900).optional();
 
@@ -370,6 +372,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
             frames: summarise('frames'),
             pending: project.pending(id).map(p => ({ id: p.id, kind: p.kind, provider: p.provider, animation: p.animation, jobs: p.jobs.length })),
             candidates: listCandidates(project, id).map(c => ({ genId: c.genId, count: c.files.length, target: c.target })),
+            layers: listLayerSets(project, id).map(l => ({ genId: l.genId, count: l.layers.length, coverage: l.layers.map(x => x.coverage) })),
           }),
         ];
       })
@@ -576,6 +579,78 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   );
 
   server.registerTool(
+    'decompose_layers',
+    {
+      title: 'Decompose into layers',
+      description:
+        "Split an image (a mockup, concept art or a busy frame) into 2-8 full-size RGBA layers with Replicate's qwen-image-layered (~$0.03 + $0.01 per layer). With a new assetId and an image path, creates a 'scene' asset for the mockup first. Layers go to assets/<id>/layers/<genId>/ aligned with the source; returns a sheet of them with each layer's coverage. Next: extract_objects to cut the objects out of the layers.",
+      inputSchema: {
+        assetId: z.string().describe('a scene asset (created if missing, from image) or any asset'),
+        image: z.string().optional().describe('PNG path relative to the project root, or a frame reference ("raw:stand/default"); default: the asset\'s own image'),
+        layers: z.number().int().min(2).max(8).optional().describe('default 4'),
+        description: z.string().optional().describe('what the image shows (helps the split); default: the asset description, or auto-captioned'),
+        seed: z.number().int().optional(),
+        provider: providerArg,
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await decomposeLayers(project, providers, args);
+        const out: Content[] = [text(opSummary(r))];
+        if (r.done.length) {
+          const set = listLayerSets(project, args.assetId).find(l => l.genId === r.done[0]);
+          if (set) out.push(text(set.layers.map(l => `layers:${set.genId}/${l.index}  ${l.file}  ${Math.round(l.coverage * 100)}% visible`).join('\n')));
+          out.push(image(await layerSheet(project, args.assetId, r.done[0])));
+        }
+        return out;
+      })
+  );
+
+  server.registerTool(
+    'extract_objects',
+    {
+      title: 'Extract objects',
+      description:
+        'Cut separate objects out of an image with transparency (local, free): by default every layer of the asset\'s latest decompose_layers set. Pieces close together are merged into one object, specks are dropped and anything covering most of the image is skipped as background. into "assets" (default) creates one single-direction prop asset per object (raw/stand/default, canvas = the object plus padding, standing on its baseline), ready for normalise_frames and export_asset; into "candidates" fits them to targetAssetId\'s canvas as a candidate set for candidate_select / human_pick. Use dryRun first to see what would be cut, then name the objects with names.',
+      inputSchema: {
+        assetId: z.string(),
+        sources: z.array(z.string()).optional().describe('"layers:<genId>/<n>", "layers:<n>" (latest set), frame references or PNG paths'),
+        into: z.enum(['assets', 'candidates']).optional(),
+        targetAssetId: z.string().optional().describe('for into "candidates"'),
+        names: z.array(z.string()).optional().describe('ids for the new assets, in the order objects are listed (reading order)'),
+        prefix: z.string().optional().describe('id prefix for unnamed objects (default <assetId>-obj → -01, -02…)'),
+        padding: z.number().int().nonnegative().max(64).optional().describe('canvas px around each prop (default 2)'),
+        scale: z.number().positive().max(8).optional().describe('mockup px → game px, when the mockup is drawn bigger/smaller than the game (default 1)'),
+        threshold: z.number().int().min(0).max(254).optional().describe('alpha above which a pixel is part of an object (default 16)'),
+        mergeDistance: z.number().int().nonnegative().optional().describe('px gap within which pieces are one object (default 1.5% of the image)'),
+        minArea: z.number().int().nonnegative().optional().describe('smallest object in visible px'),
+        maxShare: z.number().min(0).max(1).optional().describe('objects whose box covers more of the image are backgrounds (default 0.6)'),
+        includeBackground: z.boolean().optional(),
+        dryRun: z.boolean().optional(),
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await extractObjects(project, args);
+        const lines = [
+          `${r.objects.length} object(s)${args.dryRun ? ' (dry run, nothing written)' : ''}:`,
+          ...r.objects.map(
+            (o, i) =>
+              `${i + 1}. ${o.label}: ${o.bbox.right - o.bbox.left + 1}×${o.bbox.bottom - o.bbox.top + 1} at (${o.bbox.left}, ${o.bbox.top}), ${o.area} px` +
+              (o.assetId ? ` → asset ${o.assetId}` : o.candidate ? ` → candidate ${o.candidate}` : '')
+          ),
+          ...r.skipped.map(s => `- skipped ${s.label}: ${s.reason}`),
+        ];
+        if (r.candidates) lines.push(`Candidate set ${r.candidates} on ${args.targetAssetId}: pick with candidate_select or human_pick.`);
+        if (!args.dryRun && r.objects.some(o => o.assetId)) {
+          lines.push('Next: asset_update each new asset\'s description, then normalise_frames and export_asset (or export_project).');
+        }
+        return [text(lines.join('\n')), ...(r.sheet ? [image(r.sheet)] : [])];
+      })
+  );
+
+  server.registerTool(
     'animate_from_prompt',
     {
       title: 'Animate',
@@ -693,7 +768,10 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
             return [text(`Still waiting for the user: ${requestUrl((await ensureWeb()).url, req)}\nCall job_wait again later.`)];
           }
           const out: Content[] = [text({ id: req.id, kind: req.kind, status: req.status, result: req.result })];
-          if (req.status === 'done' && req.assetId) out.push(...(await sheetFor(req.assetId, req.kind === 'review' ? 'frames' : 'raw')));
+          if (req.status === 'done' && req.kind === 'mask' && typeof req.result?.mask === 'string') {
+            out.push(text(`Pass mask "${req.result.mask}" to edit_image (white = the area to change).`));
+            out.push(image(fs.readFileSync(path.resolve(project.root, req.result.mask))));
+          } else if (req.status === 'done' && req.assetId) out.push(...(await sheetFor(req.assetId, req.kind === 'review' ? 'frames' : 'raw')));
           return out;
         }
         const job = project.db().job(id);
@@ -1069,9 +1147,9 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
    * new, so the URL has to come back first: Claude shows it and opens it in the
    * built-in browser, and only then waits with job_wait.
    */
-  const humanReply = async (create: () => { id: string }, what: string) => {
+  const humanReply = async (create: () => { id: string } | Promise<{ id: string }>, what: string) => {
     const web = await ensureWeb(); // before creating the request, so it's never orphaned
-    const req = create();
+    const req = await create();
     const url = requestUrl(web.url, req);
     return [
       text(
@@ -1113,6 +1191,24 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       },
     },
     args => run(async () => humanReply(() => createReviewRequest(project, args), 'review the asset'))
+  );
+
+  server.registerTool(
+    'human_mask',
+    {
+      title: 'Ask the user to paint a mask',
+      description:
+        'Ask the user to paint, in the web app, the part of one raw frame that edit_image may change (brush, erase, whole sprite, invert). The mask is saved as assets/<id>/masks/<request id>.png (white = change): pass that path to edit_image as mask. Returns straight away with the URL: show it to the user and open it in the built-in browser, then call job_wait for the mask path.',
+      inputSchema: {
+        assetId: z.string(),
+        animation: z.string().optional().describe("default: the asset's default animation, else 'stand'"),
+        direction: z.string().optional().describe("default 's' (or the asset's first generated direction)"),
+        frame: z.number().int().positive().optional().describe('1-based, default 1'),
+        title: z.string().optional(),
+        focus: z.string().optional().describe('what to paint, shown to the user'),
+      },
+    },
+    args => run(async () => humanReply(() => createMaskRequest(project, args), 'paint a mask'))
   );
 
   server.registerTool(

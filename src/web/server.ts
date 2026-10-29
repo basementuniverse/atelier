@@ -167,7 +167,9 @@ export async function startWebServer(
       if (!req) throw new HttpError(404, `No request ${id}`);
       if (!sub && method === 'GET') {
         const candidates = req.kind === 'pick' ? (req.payload.candidates as string[]).map(rel => fileUrl(path.join(project.root, rel))) : undefined;
-        return { ...req, candidates };
+        const image = req.kind === 'mask' ? fileUrl(path.join(project.root, String(req.payload.image))) : undefined;
+        const mask = req.kind === 'mask' && typeof req.result?.mask === 'string' ? fileUrl(path.join(project.root, req.result.mask)) : undefined;
+        return { ...req, candidates, image, mask };
       }
       if (!sub && method === 'POST') return submitRequest(project, id, body);
       if (sub === 'cancel' && method === 'POST') return { cancelled: cancelRequest(project, id) };

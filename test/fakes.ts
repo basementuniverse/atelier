@@ -1,7 +1,9 @@
 import { LudoClient } from '../src/providers/ludo.js';
 import { OpenAIClient } from '../src/providers/openai.js';
+import { ReplicateClient } from '../src/providers/replicate.js';
 import { assembleGrid } from '../src/image/sheet.js';
-import { figurePng, walkFrames } from './helpers.js';
+import { blank, decode, encode } from '../src/image/raw.js';
+import { figurePng, fillRect, walkFrames } from './helpers.js';
 
 const json = (status: number, v: unknown) =>
   new Response(JSON.stringify(v), { status, headers: { 'content-type': 'application/json' } });
@@ -127,6 +129,97 @@ export function fakeOpenAI(opts: { imageSize?: number } = {}) {
     });
   }) as typeof fetch;
   return { client: new OpenAIClient({ apiKey: 'test-openai', fetch: fetchImpl }), calls };
+}
+
+/**
+ * Layers for a w×h mockup, like qwen-image-layered's: an opaque background,
+ * then a layer with two separate crates, then a lamp whose flame floats a few
+ * px above it (one object), then a layer with only a 1px speck.
+ */
+export async function fakeLayers(w: number, h: number): Promise<Buffer[]> {
+  const bg = blank(w, h);
+  fillRect(bg, 0, 0, w, h, [90, 140, 90]);
+  const crates = blank(w, h);
+  fillRect(crates, 4, h - 20, 12, 12, [150, 100, 50]);
+  fillRect(crates, w - 20, h - 18, 14, 10, [140, 90, 40]);
+  const lamp = blank(w, h);
+  fillRect(lamp, Math.floor(w / 2) - 2, h - 30, 4, 20, [60, 60, 60]);
+  fillRect(lamp, Math.floor(w / 2) - 2, h - 36, 4, 4, [250, 200, 60]); // flame, 2px gap
+  const speck = blank(w, h);
+  fillRect(speck, 1, 1, 1, 1, [255, 255, 255]);
+  return Promise.all([bg, crates, lamp, speck].map(encode));
+}
+
+/**
+ * A fake of Replicate's prediction API: a prediction starts, is processing on
+ * its first poll and succeeds on the second, with outputs served from
+ * https://replicate.delivery/. qwen-image-layered returns fakeLayers at the
+ * input's size × layerScale; bria/remove-background returns a figure.
+ */
+export function fakeReplicate(opts: { layerScale?: number; fail?: boolean; dataRemoved?: boolean } = {}) {
+  const predictions = new Map<string, { polls: number; model: string; input: Record<string, unknown>; output: string[] }>();
+  const files = new Map<string, Buffer>();
+  const calls: Call[] = [];
+  let n = 0;
+  const serve = (name: string, buf: Buffer) => {
+    files.set(name, buf);
+    return `https://replicate.delivery/xezq/${name}`;
+  };
+  const prediction = (id: string, p: { model: string; input: Record<string, unknown> }, status: string, output: unknown = null, extra = {}) => ({
+    id,
+    model: p.model,
+    version: 'hidden',
+    input: { ...p.input, image: '<data url>' },
+    logs: '',
+    output,
+    error: null,
+    status,
+    created_at: '2026-10-29T00:00:00Z',
+    urls: { get: `https://api.replicate.com/v1/predictions/${id}`, cancel: `https://api.replicate.com/v1/predictions/${id}/cancel` },
+    ...extra,
+  });
+
+  const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ method, url, body, headers: init?.headers as Record<string, string> });
+    if (url.startsWith('https://replicate.delivery/xezq/')) {
+      const f = files.get(url.slice('https://replicate.delivery/xezq/'.length));
+      return f ? new Response(new Uint8Array(f), { status: 200, headers: { 'content-type': 'image/png' } }) : new Response('gone', { status: 404 });
+    }
+    const path = url.replace(/^https:\/\/api\.replicate\.com\/v1/, '');
+    const create = path.match(/^\/models\/([^/]+\/[^/]+)\/predictions$/);
+    if (method === 'POST' && (create || path === '/predictions')) {
+      const model = create ? create[1] : String(body.version);
+      const id = `rep${++n}`;
+      const img = await decode(Buffer.from(String(body.input.image).split(',')[1], 'base64'));
+      let output: string[] = [];
+      if (model === 'qwen/qwen-image-layered') {
+        const k = opts.layerScale ?? 1;
+        const layers = await fakeLayers(img.width * k, img.height * k);
+        output = layers.slice(0, Number(body.input.num_layers ?? 4)).map((b, i) => serve(`${id}-${i}.png`, b));
+      } else {
+        output = [serve(`${id}-cut.png`, await figurePng({ size: img.width }))];
+      }
+      predictions.set(id, { polls: 0, model, input: body.input, output });
+      return json(201, prediction(id, { model, input: body.input }, 'starting'));
+    }
+    const m = path.match(/^\/predictions\/([^/]+)(\/cancel)?$/);
+    if (m) {
+      const p = predictions.get(m[1]);
+      if (!p) return json(404, { detail: 'Not found.' });
+      if (m[2]) return json(200, prediction(m[1], p, 'canceled'));
+      p.polls++;
+      if (p.polls < 2) return json(200, prediction(m[1], p, 'processing'));
+      if (opts.fail) return json(200, { ...prediction(m[1], p, 'failed'), error: 'CUDA out of memory' });
+      if (opts.dataRemoved) return json(200, prediction(m[1], p, 'succeeded', null, { data_removed: true }));
+      return json(200, prediction(m[1], p, 'succeeded', p.model === 'qwen/qwen-image-layered' ? p.output : p.output[0], { metrics: { predict_time: 4.2 } }));
+    }
+    return json(404, { detail: `no route ${method} ${path}` });
+  }) as typeof fetch;
+
+  return { client: new ReplicateClient({ apiKey: 'test-replicate', fetch: fetchImpl, pollInterval: 1, retryDelays: [1, 1] }), calls, fetchImpl };
 }
 
 /** What undici throws when a request gets no response: TypeError('fetch failed') with the cause's code */

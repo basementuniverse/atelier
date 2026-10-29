@@ -6,10 +6,11 @@ import { Project } from '../src/core/project.js';
 import { Providers } from '../src/providers/registry.js';
 import { generateImage } from '../src/core/generate.js';
 import { importFrames, normaliseAsset } from '../src/core/ops.js';
-import { createPickRequest, createReviewRequest, submitRequest, waitForRequest } from '../src/core/human.js';
+import { createMaskRequest, createPickRequest, createReviewRequest, submitRequest, waitForRequest } from '../src/core/human.js';
+import { blank, decode, encode } from '../src/image/raw.js';
 import { assertBudget, BudgetError, recordCost } from '../src/core/costs.js';
 import { startWebServer, type WebServer } from '../src/web/server.js';
-import { tempDir, walkFrames } from './helpers.js';
+import { fillRect, tempDir, walkFrames } from './helpers.js';
 import { fakeLudo } from './fakes.js';
 
 const servers: WebServer[] = [];
@@ -101,6 +102,43 @@ describe('human requests', () => {
     const asset = project.asset('hero');
     expect(asset).toMatchObject({ status: 'approved', reviewNotes: 'lovely', pivot: { x: 12, y: 28 }, baselineY: 28 });
     expect(fs.readFileSync(project.listFrameFiles('hero', 'frames', 'walk', 's')[0])).not.toEqual(before);
+  });
+});
+
+describe('mask requests', () => {
+  it('saves a painted mask as white = change and records it without staling the export', async () => {
+    const { project, providers, call } = await setup();
+    await generateImage(project, providers, { assetId: 'hero', timeoutSec: 5 });
+    const req = await createMaskRequest(project, { assetId: 'hero', focus: 'the shield' });
+    expect(req.payload).toMatchObject({ animation: 'stand', direction: 's', frame: 1, width: 32, height: 32 });
+    const got = await call(`/api/requests/${req.id}`);
+    expect(got.body.image).toMatch(/^\/files\/assets\/hero\/raw\/stand\/s\/0001\.png$/);
+
+    // what the painter sends: painted pixels opaque, the rest transparent
+    const painted = blank(32, 32);
+    fillRect(painted, 4, 4, 8, 8, [255, 45, 111]);
+    const empty = await call(`/api/requests/${req.id}`, { method: 'POST', body: JSON.stringify({ mask: `data:image/png;base64,${(await encode(blank(32, 32))).toString('base64')}` }) });
+    expect(empty.body.error).toMatch(/empty/);
+    const wrong = await call(`/api/requests/${req.id}`, { method: 'POST', body: JSON.stringify({ mask: `data:image/png;base64,${(await encode(blank(16, 16))).toString('base64')}` }) });
+    expect(wrong.body.error).toMatch(/16×16; the frame is 32×32/);
+    const posted = await call(`/api/requests/${req.id}`, {
+      method: 'POST',
+      body: JSON.stringify({ mask: `data:image/png;base64,${(await encode(painted)).toString('base64')}`, note: 'shield only' }),
+    });
+    expect(posted.body.status).toBe('done');
+    expect(posted.body.result).toMatchObject({ mask: `art/assets/hero/masks/${req.id}.png`, coverage: 0.063 });
+
+    const mask = await decode(path.join(project.root, posted.body.result.mask));
+    const at = (x: number, y: number) => [...mask.data.subarray((y * 32 + x) * 4, (y * 32 + x) * 4 + 4)];
+    expect(at(5, 5)).toEqual([255, 255, 255, 255]);
+    expect(at(20, 20)).toEqual([0, 0, 0, 255]);
+    expect(project.provenance('hero').at(-1)).toMatchObject({ op: 'human_mask', affectsExport: false });
+    expect((await call(`/api/requests/${req.id}`)).body.mask).toMatch(/masks/);
+  });
+
+  it('needs a raw frame to paint on', async () => {
+    const { project } = await setup();
+    await expect(createMaskRequest(project, { assetId: 'hero' })).rejects.toThrow(/No raw frame 1 at stand\/s/);
   });
 });
 

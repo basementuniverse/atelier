@@ -187,6 +187,15 @@ export const OpenAIStyle = z.object({
   background: z.enum(['transparent', 'opaque', 'auto']).default('transparent'),
 });
 
+export const ReplicateStyle = z.object({
+  /** Layer decomposition model: an official model ("owner/name") or "owner/name:version" */
+  layersModel: z.string().default('qwen/qwen-image-layered'),
+  /** Background removal (matting) model, used when remove_background routes to Replicate */
+  mattingModel: z.string().default('bria/remove-background'),
+  /** qwen-image-layered go_fast: $0.03 a run instead of $0.07, plus $0.01 per layer either way */
+  goFast: z.boolean().default(true),
+});
+
 export const StyleGuide = z.object({
   name: z.string(),
   render: RenderStyle.default('pixel'),
@@ -222,6 +231,7 @@ export const StyleGuide = z.object({
       pixellab: PixelLabStyle.prefault({}),
       ludo: LudoStyle.prefault({}),
       openai: OpenAIStyle.prefault({}),
+      replicate: ReplicateStyle.prefault({}),
     })
     .prefault({}),
   notes: z.string().default(''),
@@ -245,7 +255,8 @@ export const AnimationSpec = z.object({
 });
 export type AnimationSpec = z.infer<typeof AnimationSpec>;
 
-export const AssetKind = z.enum(['character', 'object', 'prop', 'tile', 'effect', 'ui']);
+/** 'scene': a mockup or concept image to take apart (decompose_layers, extract_objects), not exported as a sprite */
+export const AssetKind = z.enum(['character', 'object', 'prop', 'tile', 'effect', 'ui', 'scene']);
 
 export const AssetRecord = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/, 'lowercase letters, digits, - and _'),

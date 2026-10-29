@@ -332,7 +332,9 @@ function RequestPage({ id, onDone }) {
     </div>`}
     ${r.kind === 'pick'
       ? html`<${Gallery} req=${r} disabled=${finished} onSubmitted=${() => (req.reload(), onDone?.())} />`
-      : html`<${AssetEditor} assetId=${r.assetId} review=${finished ? undefined : r} onReviewed=${() => (req.reload(), onDone?.())} />`}
+      : r.kind === 'mask'
+        ? html`<${MaskPainter} req=${r} disabled=${finished} onSubmitted=${() => (req.reload(), onDone?.())} />`
+        : html`<${AssetEditor} assetId=${r.assetId} review=${finished ? undefined : r} onReviewed=${() => (req.reload(), onDone?.())} />`}
   `;
 }
 
@@ -386,6 +388,185 @@ function Gallery({ req, disabled, onSubmitted }) {
       </div>
       ${error && html`<p class="error-box">${error}</p>`}
     </div>`}
+  `;
+}
+
+// -----------------------------------------------------------------------------
+// Mask painter: paint the area of a frame that edit_image may change
+// -----------------------------------------------------------------------------
+
+const MASK_COLOUR = '#ff2d6f';
+
+function MaskPainter({ req, disabled, onSubmitted }) {
+  const { width, height, animation, direction, frame } = req.payload;
+  const maskRef = useRef();
+  const [img, setImg] = useState();
+  const [brush, setBrush] = useState(Math.max(2, Math.round(Math.max(width, height) / 12)));
+  const [erase, setErase] = useState(false);
+  const [opacity, setOpacity] = useState(0.55);
+  const [zoom, setZoom] = useState(() => Math.max(1, Math.min(12, Math.floor(640 / Math.max(width, height)))));
+  const [note, setNote] = useState('');
+  const [error, setError] = useState();
+  const [busy, setBusy] = useState(false);
+  const last = useRef();
+
+  useEffect(() => {
+    loadImages([req.image]).then(([i]) => setImg(i));
+  }, [req.image]);
+
+  // a finished request shows the saved mask
+  useEffect(() => {
+    if (!req.mask || !maskRef.current) return;
+    loadImages([req.mask]).then(([m]) => {
+      if (!m) return;
+      const ctx = maskRef.current.getContext('2d');
+      const tmp = document.createElement('canvas');
+      tmp.width = width;
+      tmp.height = height;
+      const t = tmp.getContext('2d');
+      t.drawImage(m, 0, 0);
+      const data = t.getImageData(0, 0, width, height);
+      for (let i = 0; i < data.data.length; i += 4) {
+        const on = data.data[i] > 127;
+        data.data[i] = 255;
+        data.data[i + 1] = 45;
+        data.data[i + 2] = 111;
+        data.data[i + 3] = on ? 255 : 0;
+      }
+      ctx.putImageData(data, 0, 0);
+    });
+  }, [req.mask]);
+
+  const toPixel = e => {
+    const rect = maskRef.current.getBoundingClientRect();
+    return { x: ((e.clientX - rect.left) / rect.width) * width, y: ((e.clientY - rect.top) / rect.height) * height };
+  };
+
+  const dab = (ctx, p) => {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, brush / 2, 0, Math.PI * 2);
+    ctx.fill();
+  };
+
+  const paint = e => {
+    if (disabled || !(e.buttons & 1)) return;
+    const ctx = maskRef.current.getContext('2d');
+    ctx.globalCompositeOperation = erase || e.altKey ? 'destination-out' : 'source-over';
+    ctx.fillStyle = MASK_COLOUR;
+    const p = toPixel(e);
+    const from = last.current ?? p;
+    const steps = Math.max(1, Math.ceil(Math.hypot(p.x - from.x, p.y - from.y) / Math.max(0.5, brush / 4)));
+    for (let i = 1; i <= steps; i++) dab(ctx, { x: from.x + ((p.x - from.x) * i) / steps, y: from.y + ((p.y - from.y) * i) / steps });
+    last.current = p;
+  };
+
+  const fill = mode => {
+    const ctx = maskRef.current.getContext('2d');
+    if (mode === 'clear') return ctx.clearRect(0, 0, width, height);
+    if (mode === 'all') {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = MASK_COLOUR;
+      return ctx.fillRect(0, 0, width, height);
+    }
+    // invert, or paint just the sprite (every visible pixel of the frame)
+    const data = ctx.getImageData(0, 0, width, height);
+    let sprite;
+    if (mode === 'sprite') {
+      const tmp = document.createElement('canvas');
+      tmp.width = width;
+      tmp.height = height;
+      const t = tmp.getContext('2d');
+      t.drawImage(img, 0, 0);
+      sprite = t.getImageData(0, 0, width, height).data;
+    }
+    for (let i = 0; i < data.data.length; i += 4) {
+      const on = mode === 'invert' ? data.data[i + 3] <= 127 : data.data[i + 3] > 127 || sprite[i + 3] > 8;
+      data.data[i] = 255;
+      data.data[i + 1] = 45;
+      data.data[i + 2] = 111;
+      data.data[i + 3] = on ? 255 : 0;
+    }
+    ctx.putImageData(data, 0, 0);
+  };
+
+  const submit = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      // white = change, black = keep
+      const src = maskRef.current.getContext('2d').getImageData(0, 0, width, height);
+      const out = document.createElement('canvas');
+      out.width = width;
+      out.height = height;
+      const o = out.getContext('2d');
+      const data = o.createImageData(width, height);
+      for (let i = 0; i < src.data.length; i += 4) {
+        const v = src.data[i + 3] > 127 ? 255 : 0;
+        data.data[i] = data.data[i + 1] = data.data[i + 2] = v;
+        data.data[i + 3] = 255;
+      }
+      o.putImageData(data, 0, 0);
+      await api(`requests/${req.id}`, { method: 'POST', body: { mask: out.toDataURL('image/png'), note: note || undefined } });
+      onSubmitted();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const w = width * zoom;
+  const h = height * zoom;
+  return html`
+    <p class="muted">
+      ${animation} / ${direction}${frame > 1 ? ` · frame ${frame}` : ''} · ${width}×${height}. Paint over what may change; everything else is
+      kept.${!disabled && ' Hold Alt to erase.'}
+    </p>
+    <div class="editor">
+      <div class="card stage">
+        <div class="maskwrap checker" style=${`width:${w}px;height:${h}px`}>
+          ${img && html`<img class="pix" src=${req.image} width=${w} height=${h} alt="frame" />`}
+          <canvas
+            ref=${maskRef}
+            width=${width}
+            height=${height}
+            style=${`width:${w}px;height:${h}px;opacity:${opacity}`}
+            onPointerDown=${e => (e.target.setPointerCapture(e.pointerId), (last.current = undefined), paint(e))}
+            onPointerMove=${paint}
+            onPointerUp=${() => (last.current = undefined)}
+          />
+        </div>
+      </div>
+      <div class="stack">
+        ${!disabled &&
+        html`<div class="card stack">
+          <div class="seg">
+            <button class=${!erase ? 'on' : ''} onClick=${() => setErase(false)}>Paint</button>
+            <button class=${erase ? 'on' : ''} onClick=${() => setErase(true)}>Erase</button>
+          </div>
+          <label>Brush ${brush}px<input type="range" min="1" max=${Math.max(8, Math.round(Math.max(width, height) / 3))} value=${brush} onInput=${e => setBrush(Number(e.target.value))} /></label>
+          <div class="row">
+            <button onClick=${() => fill('sprite')} disabled=${!img}>Whole sprite</button>
+            <button onClick=${() => fill('invert')}>Invert</button>
+            <button onClick=${() => fill('all')}>All</button>
+            <button onClick=${() => fill('clear')}>Clear</button>
+          </div>
+        </div>`}
+        <div class="card stack">
+          <label>Zoom ${zoom}×<input type="range" min="1" max="16" value=${zoom} onInput=${e => setZoom(Number(e.target.value))} /></label>
+          <label>Overlay<input type="range" min="0.1" max="1" step="0.05" value=${opacity} onInput=${e => setOpacity(Number(e.target.value))} /></label>
+        </div>
+        ${!disabled &&
+        html`<div class="card stack">
+          <label>Note for Claude (optional)<textarea value=${note} onInput=${e => setNote(e.target.value)} placeholder="e.g. replace the sword with an axe" /></label>
+          <div class="row">
+            <button class="primary" disabled=${busy} onClick=${submit}>Use this mask</button>
+            <button class="danger" disabled=${busy} onClick=${async () => (await api(`requests/${req.id}/cancel`, { method: 'POST', body: {} }), onSubmitted())}>Cancel</button>
+          </div>
+          ${error && html`<p class="error-box">${error}</p>`}
+        </div>`}
+      </div>
+    </div>
   `;
 }
 

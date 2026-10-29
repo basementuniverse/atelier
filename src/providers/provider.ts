@@ -20,6 +20,8 @@ export type Capability =
   /** animate from a still image (Ludo) */
   | 'animate-image'
   | 'animate-keyframes'
+  /** split an image into RGBA layers (Replicate qwen-image-layered) */
+  | 'layers'
   | 'balance';
 
 export type JobState = {
@@ -83,6 +85,15 @@ export type EditRequest = {
 
 export type RemoveBackgroundRequest = { image: Buffer; size: ImageSize; hint?: string };
 
+export type LayersRequest = {
+  image: Buffer;
+  /** how many layers to ask for (2–8) */
+  layers: number;
+  /** what the image shows (default: the model captions it) */
+  description?: string;
+  seed?: number;
+};
+
 export type RotateRequest = {
   image: Buffer;
   size: ImageSize;
@@ -143,6 +154,8 @@ export interface Provider {
   removeBackground?(req: RemoveBackgroundRequest): Promise<Submitted>;
   rotate?(req: RotateRequest): Promise<Submitted>;
   animateImage?(req: AnimateImageRequest): Promise<Submitted>;
+  /** one result image per layer, in the model's order (unverified live: expected background first) */
+  decomposeLayers?(req: LayersRequest): Promise<Submitted>;
 }
 
 export class ProviderError extends Error {

@@ -152,6 +152,12 @@ export class Project {
   candidatesDir(id: string, genId: string) {
     return path.join(this.assetDir(id), 'candidates', genId);
   }
+  layersDir(id: string, genId: string) {
+    return path.join(this.assetDir(id), 'layers', genId);
+  }
+  masksDir(id: string) {
+    return path.join(this.assetDir(id), 'masks');
+  }
   get dbFile() {
     return path.join(this.internalDir, 'atelier.db');
   }

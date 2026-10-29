@@ -10,13 +10,13 @@ import type { ProviderName } from './env.js';
  * art/.atelier/atelier.db (gitignored). Uses node:sqlite, so no native build.
  */
 
-export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background';
+export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers';
 export type JobStatus = 'pending' | 'done' | 'failed' | 'cancelled';
 
 /** Where a job's images go when it finishes */
 export type JobTarget = {
-  /** raw frames, or candidates/<genId>/ for picking later */
-  stage: 'raw' | 'candidates';
+  /** raw frames, candidates/<genId>/ for picking later, or layers/<genId>/ (full-size, unfitted) */
+  stage: 'raw' | 'candidates' | 'layers';
   animation?: string;
   direction?: string;
   /** replace one frame (0-based) instead of the whole direction */
@@ -42,6 +42,8 @@ export type PendingOp = {
   target?: JobTarget;
   /** the submit response already carried the cost */
   costRecorded?: boolean;
+  /** layers: the image that was decomposed (project-relative) and its size, which every layer is brought to */
+  source?: { file: string; width: number; height: number };
 };
 
 export type JobRow = {
@@ -74,7 +76,7 @@ export type LedgerEntry = {
   note?: string;
 };
 
-export type HumanKind = 'pick' | 'review';
+export type HumanKind = 'pick' | 'review' | 'mask';
 export type HumanStatus = 'pending' | 'done' | 'cancelled';
 
 export type HumanRequest = {

@@ -110,12 +110,22 @@ OPENAI_PREPAID_SINCE=2026-10-20
 
 Atelier then shows the prepaid amount minus the OpenAI spend it recorded for that game since that date (its cost ledger, from token usage), marked as an estimate. It doesn't see spend from other games or other apps. For the real figure, also create an **admin key** (*Settings → Organization → Admin keys*, read-only is enough) and add `OPENAI_ADMIN_KEY=sk-admin-...`: Atelier then subtracts the organisation's spend from OpenAI's Costs API instead. Top up again → update both values.
 
-### 4d. Optional settings
+### 4d. Replicate (taking mockups apart; background removal fallback)
 
-- `REPLICATE_API_TOKEN`: Phase 2 (layer decomposition). Get it from <https://replicate.com/account/api-tokens>.
+Replicate runs the models Atelier uses to split a mockup into layers (`qwen/qwen-image-layered`) and, when no other provider is set up for it, to remove backgrounds (`bria/remove-background`). It's pay as you go, billed by the run.
+
+1. Go to <https://replicate.com> and sign in (GitHub or email).
+2. **Add billing.** Go to *Account → Billing* and add a payment method or prepaid credit. A layer split costs about $0.07 (4 layers); a background removal about $0.02.
+3. **Create a token.** Go to <https://replicate.com/account/api-tokens> → **Create token** → name it `atelier` → copy it.
+4. In `.env`: `REPLICATE_API_TOKEN=r8_...`
+
+Replicate has no balance endpoint, so `atelier balance` shows a note instead of a bar. Atelier prices each run from Replicate's list prices (marked as estimates in the ledger), so `budgets.perSessionUsd` still caps it. Outputs are deleted an hour after a run finishes; Atelier downloads them straight away, but a job left pending for over an hour has to be run again.
+
+### 4e. Optional settings
+
 - `ATELIER_GAME_COMPONENTS=/home/gordon/Projects/game-components`: preview pages fall back to these `build/` files when a game has no `node_modules` copy of the packages.
 
-### 4e. Checking balances
+### 4f. Checking balances
 
 ```bash
 atelier balance            # a bar per provider: what's left of the allowance, and when it renews
@@ -124,7 +134,7 @@ atelier balance --json     # the same, plus each provider's raw response
 
 The web app's dashboard shows the same bars. Balance checks are free at every provider.
 
-### 4f. Budgets (recommended before the first paid run)
+### 4g. Budgets (recommended before the first paid run)
 
 Budgets live in each game's `art/atelier.json` and apply per session (one MCP server process). Ask Claude to set them, e.g. "set Atelier's budget to $3 per session and 100 Ludo credits", or edit the file:
 
@@ -198,9 +208,9 @@ Desktop apps often don't inherit your shell's PATH (common with nvm). If the ser
 
 ### The companion web app
 
-The MCP server also serves a small web app on `127.0.0.1`. Each game gets its own port, worked out from the project's path (somewhere in 4870–4969), so its URL stays the same between sessions. It has a dashboard (spend, caps, balance bars, jobs), an inbox of things waiting for you, a gallery for picking variations, and an asset page with playback, onion skin, and click-to-place pivot, baseline and attachment points.
+The MCP server also serves a small web app on `127.0.0.1`. Each game gets its own port, worked out from the project's path (somewhere in 4870–4969), so its URL stays the same between sessions. It has a dashboard (spend, caps, balance bars, jobs), an inbox of things waiting for you, a gallery for picking variations, an asset page with playback, onion skin, and click-to-place pivot, baseline and attachment points, and a mask painter for marking the part of a frame an edit may change.
 
-- Claude gives you the link and opens it in the desktop app's built-in browser when it needs you (`human_pick`, `human_review`). You can also open it yourself in any browser.
+- Claude gives you the link and opens it in the desktop app's built-in browser when it needs you (`human_pick`, `human_review`, `human_mask`). You can also open it yourself in any browser.
 - With several games open, the project name at the top of the page is a switcher: it lists the other running games and how many requests are waiting in each. The Inbox also says when something is waiting in another game.
 - With no MCP server running, `atelier web` (in the game folder) serves it on its own. If the game's web app is already running, `atelier web` just prints its URL.
 - To pin the port or turn the web app off, set `web.port` / `web.enabled` in `art/atelier.json`. Games set up before 29 Oct 2026 have `"port": 4870` in that file; delete the line to get the per-game port.
@@ -231,6 +241,18 @@ In a game with `render: painted`, the same request routes to Ludo:
 1. `generate_character` draws the front view, then rotates it into the other directions. Ask for `generate_variations` + `human_pick` first if you want to choose the look from several candidates.
 2. `animate_from_prompt` animates each direction's standing pose into a sprite sheet, which is sliced into frames. Ludo picks the frame count (4, 9, 16…); keep it and change the fps rather than resampling, which can make the loop hitch.
 3. Normalise, QA, review and export as above.
+
+### 7c. Taking a mockup apart (Phase 2, needs Replicate)
+
+Put a mockup or concept image of a scene in the game, e.g. `art/style/refs/tavern.png`, and ask Claude something like:
+
+> Using Atelier: decompose `art/style/refs/tavern.png` into layers as a scene asset `tavern`, show me what objects it would extract, then extract them as props with sensible names, normalise and export them.
+
+1. `decompose_layers` creates the `tavern` scene asset and splits the image into layers (4 by default, up to 8), returning a sheet of them. Background, furniture and small props usually land on different layers.
+2. `extract_objects` with `dryRun` lists the objects it would cut out of the layers; anything covering most of the image is skipped as background. Pieces close together (a lamp and its flame) stay one object. Claude then extracts them for real, naming each one. Every object becomes a single-direction prop asset standing on its baseline.
+3. Normalise and export as usual. If the mockup was drawn bigger than the game, pass `scale` (e.g. 0.5) when extracting.
+
+To fix part of a frame, ask Claude to have you paint a mask: `human_mask` opens the mask painter, and the saved mask goes to `edit_image`.
 
 **If something didn't work the first time,** keep `art/assets/<id>/sources/` and ask Claude in Code mode to fix the parsing from it. Every request, response and job payload is saved there.
 

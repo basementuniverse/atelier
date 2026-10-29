@@ -6,7 +6,11 @@ import { Providers } from '../src/providers/registry.js';
 import { tempDir } from './helpers.js';
 import { Project } from '../src/core/project.js';
 import { startWebServer } from '../src/web/server.js';
-import { fakeLudo } from './fakes.js';
+import { fakeLudo, fakeReplicate } from './fakes.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { blank, encode } from '../src/image/raw.js';
+import { fillRect } from './helpers.js';
 
 async function connect(root: string, opts: ServerOptions = {}) {
   const server = createServer(root, opts);
@@ -68,6 +72,10 @@ describe('MCP server', () => {
         // after the first live QA round
         'asset_set_mirror',
         'clean_strays',
+        // Phase 2
+        'decompose_layers',
+        'extract_objects',
+        'human_mask',
       ].sort()
     );
   });
@@ -98,6 +106,43 @@ describe('MCP server', () => {
 
     const usage = await client.callTool({ name: 'usage_report', arguments: {} });
     expect(JSON.parse(textOf(usage)).session.units).toEqual({ 'ludo:credits': 2 });
+    await client.close();
+  });
+
+  it('takes a mockup apart: decompose_layers → extract_objects → human_mask → job_wait', async () => {
+    const root = tempDir();
+    const { client: replicate } = fakeReplicate();
+    const client = await connect(root, { providers: Providers.of({ replicate }) });
+    await client.callTool({ name: 'project_init', arguments: { name: 'e2e', render: 'painted' } });
+    await client.callTool({ name: 'project_config_update', arguments: { patch: { web: { port: 0 } } } });
+    const img = blank(96, 64);
+    fillRect(img, 0, 0, 96, 64, [90, 140, 90]);
+    fs.writeFileSync(path.join(root, 'mockup.png'), await encode(img));
+
+    const layers = await client.callTool({ name: 'decompose_layers', arguments: { assetId: 'tavern', image: 'mockup.png', timeoutSec: 5 } });
+    expect(layers.isError).toBeFalsy();
+    expect(textOf(layers)).toMatch(/layers:gen_\w+\/2 .*layers\/gen_\w+\/02\.png/);
+    expect((layers.content as any[]).some(c => c.type === 'image')).toBe(true);
+
+    const dry = await client.callTool({ name: 'extract_objects', arguments: { assetId: 'tavern', dryRun: true } });
+    expect(textOf(dry)).toMatch(/3 object\(s\) \(dry run/);
+    const cut = await client.callTool({ name: 'extract_objects', arguments: { assetId: 'tavern', names: ['crate-small', 'crate-big', 'lamp'] } });
+    expect(textOf(cut)).toMatch(/→ asset lamp/);
+    const list = JSON.parse(textOf(await client.callTool({ name: 'asset_list', arguments: {} })));
+    expect(JSON.stringify(list)).toMatch(/lamp/);
+
+    const ask = await client.callTool({ name: 'human_mask', arguments: { assetId: 'lamp', focus: 'the flame' } });
+    const url = textOf(ask).match(/http:\/\/127\.0\.0\.1:\d+\/#\/request\/(hum_\w+)/)!;
+    const [base, id] = [url[0].split('/#')[0], url[1]];
+    const mask = blank(8, 30);
+    fillRect(mask, 2, 0, 4, 6, [255, 45, 111]);
+    await fetch(`${base}/api/requests/${id}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mask: `data:image/png;base64,${(await encode(mask)).toString('base64')}` }),
+    });
+    const waited = await client.callTool({ name: 'job_wait', arguments: { id, timeoutSec: 5 } });
+    expect(textOf(waited)).toMatch(new RegExp(`Pass mask "art/assets/lamp/masks/${id}\\.png" to edit_image`));
     await client.close();
   });
 
