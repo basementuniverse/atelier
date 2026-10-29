@@ -119,6 +119,50 @@ export type AnimateRequest = {
   forceColors?: boolean;
 };
 
+export type TilesetRequest = {
+  lower: string;
+  /** top-down sets only */
+  upper?: string;
+  transition?: string;
+  tileSize: 16 | 32 | 64;
+  /** 0 (flat) … 1 (cliff sets, 25 tiles) */
+  transitionSize?: number;
+  mode?: 'standard' | 'pro';
+  shapeStyle?: 'square' | 'round';
+  sidescroller?: boolean;
+  palette?: string[];
+  seed?: number;
+};
+
+/** One tile of a PixelLab tileset, as found in GET /tilesets/{id} (or a job payload holding it) */
+export type PixelLabTile = {
+  name: string;
+  corners?: { NW: string; NE: string; SW: string; SE: string };
+  /** row, col in PixelLab's own grid (kept for ordering) */
+  position?: { row: number; col: number };
+  image: FoundImage;
+};
+
+/** The tiles of a tileset response: { tileset: { tiles: [{ name, image, corners, original_position }] } } */
+export function tilesetTiles(payload: unknown): PixelLabTile[] {
+  const root = (payload ?? {}) as Record<string, any>;
+  const list = root.tileset?.tiles ?? root.tiles ?? root.last_response?.tileset?.tiles;
+  if (!Array.isArray(list)) return [];
+  const out: PixelLabTile[] = [];
+  list.forEach((t: Record<string, any>, i: number) => {
+    const [image] = collectImages(t.image ?? t);
+    if (!image) return;
+    const c = t.corners;
+    out.push({
+      name: typeof t.name === 'string' && t.name ? t.name : `tile-${i + 1}`,
+      corners: c && ['NW', 'NE', 'SW', 'SE'].every(k => typeof c[k] === 'string') ? { NW: c.NW, NE: c.NE, SW: c.SW, SE: c.SE } : undefined,
+      position: t.original_position && typeof t.original_position.row === 'number' ? { row: t.original_position.row, col: t.original_position.col } : undefined,
+      image,
+    });
+  });
+  return out;
+}
+
 export type PixelLabClientOptions = {
   apiKey: string;
   baseUrl?: string;
@@ -177,6 +221,7 @@ export class PixelLabClient implements Provider {
     'rotate',
     'character',
     'animate-character',
+    'tileset',
     'balance',
   ];
   private readonly apiKey: string;
@@ -276,6 +321,41 @@ export class PixelLabClient implements Provider {
 
   async animateCharacter(req: AnimateRequest): Promise<Submitted> {
     return this.post('/animate-character', PixelLabClient.animateBody(req));
+  }
+
+  static tilesetBody(req: TilesetRequest, style: PixelLabClient['imageStyle']): Record<string, unknown> {
+    const common = {
+      lower_description: req.lower,
+      transition_description: req.transition ?? '',
+      tile_size: { width: req.tileSize, height: req.tileSize },
+      transition_size: req.transitionSize ?? 0,
+      shading: style.shading,
+      detail: imageDetail(style.detail),
+      seed: req.seed,
+    };
+    if (req.sidescroller) {
+      return stripUndefined({ ...common, outline: style.outline, color_image: style.colorImage ? b64(style.colorImage) : undefined });
+    }
+    const pro = req.mode === 'pro';
+    return stripUndefined({
+      ...common,
+      upper_description: req.upper,
+      mode: req.mode ?? 'standard',
+      // standard tilesets always draw high top-down; pro takes the view (low or high only)
+      view: pro && (style.view === 'low top-down' || style.view === 'high top-down') ? style.view : undefined,
+      shape_style: pro ? undefined : req.shapeStyle,
+      target_palette: pro && req.palette?.length ? { colors: req.palette } : undefined,
+    });
+  }
+
+  /** A Wang corner tileset (two terrains) or, with sidescroller, a platform tileset. One background job. */
+  async createTileset(req: TilesetRequest): Promise<Submitted> {
+    return this.post(req.sidescroller ? '/create-tileset-sidescroller' : '/create-tileset', PixelLabClient.tilesetBody(req, this.imageStyle));
+  }
+
+  /** GET /tilesets/{id}: the finished tileset, for top-down and sidescroller sets alike */
+  async getTileset(tilesetId: string): Promise<unknown> {
+    return (await this.request('GET', `/tilesets/${encodeURIComponent(tilesetId)}`)).json;
   }
 
   async getCharacter(characterId: string): Promise<unknown> {

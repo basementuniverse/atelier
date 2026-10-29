@@ -1,6 +1,6 @@
 # Atelier — Specification
 
-Status as of 29 Oct 2026: **Phase 1 built, first live QA round done; Phase 2 started.** Everything is tested offline against fake provider APIs built from each provider's published API spec, and the web app was checked in a real browser. The first live runs (PixelLab pixel character, Ludo painted character, 28 Oct) worked end to end; their bugs and the improvements they suggested are in. OpenAI and Replicate have not been called live yet (see §9 and §12). Phase 2 steps 1–3 are built: the Replicate adapter, `decompose_layers`, `extract_objects`, `human_mask` with the mask painter, deterministic effects and variants (`outline`, `drop_shadow`, `hit_flash`, `silhouette`, `palette_swap`) and `collision_shape` (§12).
+Status as of 29 Oct 2026: **Phase 1 built, first live QA round done; Phase 2 built, its gate not yet passed.** Everything is tested offline against fake provider APIs built from each provider's published API spec, and the web app was checked in a real browser. The first live runs (PixelLab pixel character, Ludo painted character, 28 Oct) worked end to end; their bugs and the improvements they suggested are in. OpenAI and Replicate have not been called live yet (see §9 and §12). Phase 2 is built: the Replicate adapter, `decompose_layers`, `extract_objects`, `human_mask` with the mask painter, deterministic effects and variants (`outline`, `drop_shadow`, `hit_flash`, `silhouette`, `palette_swap`), `collision_shape`, and tilesets (`generate_tileset`, `import_tileset`) with tile-map export (§12).
 
 This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–2 are built so far, and the plan for the rest. For installing and configuring Atelier, see [SETUP.md](./SETUP.md).
 
@@ -56,6 +56,7 @@ A companion web app is served from the same process. It handles the steps that n
 | Persistence | Plain files in the game repo are the source of truth. Provenance is JSONL (checked in). Jobs, the cost ledger, sessions and human requests are in SQLite (`art/.atelier/atelier.db`, gitignored), through `node:sqlite`, so there's no native build. |
 | Routing | `style.render` picks the provider: pixel → PixelLab, Ludo, OpenAI, Replicate; painted / prerendered-3d → Ludo, OpenAI, PixelLab, Replicate. The first provider in that order with a key and the capability wins. Every generation tool takes an optional `provider`. Replicate is last everywhere: it is the only one with `layers`, and a fallback for background removal. |
 | Effects | Deterministic effects are recipes on the asset (`effects`: baked into every frame; `variants`: extra animations such as `walk-hit`), applied at the end of `normalise_frames`. They survive re-normalising, regenerating and pivot changes, and never touch `raw/`. `base/` keeps the frames before effects for walk QA and collision shapes. A palette swap is usually a new asset (`derivedFrom`) with the source's raw frames and the swap baked in. |
+| Tilesets | A tileset is an asset of kind `tileset`: the canvas is one tile, every animation is a tile (direction `default`), and `tileset.tiles` holds each tile's Wang corners and custom fields. That keeps normalise, QA, contact sheets, effects and the web app working on tiles. Tiles are only scaled (`align: 'none'`), and provider images are scaled to fill the cell rather than fitted. Export writes a tile-map options item whose layer carries the tile definitions and a demo map; maps themselves are the game's (or a level editor's) job. |
 | Collision | One shape per asset (`rect`, `circle` or `polygon`, canvas px), computed from the pre-effect frames or given. `sprite` has no collision field, so export writes it as a plain `json` item, `<id>-collision`, relative to the pivot. |
 | Mockups | A mockup is a `scene` asset (one direction, `default`; canvas = the image). `decompose_layers` keeps its layers full-size in `layers/<genId>/`; `extract_objects` turns each object into its own single-direction `prop` asset (or into candidates for an existing asset), so props go through the normal normalise → export path. |
 | Web app | Runs inside the MCP process on `127.0.0.1`, one per project, each on a stable port derived from the project path (4870–4969) unless `web.port` is set. Running instances register themselves, so a second MCP server or `atelier web` for the same project reuses the running one, and the header can switch between projects. `atelier web` runs it on its own when no MCP server is up. The client is Preact + htm loaded through an import map, with no build step. This replaces the earlier Vite plan: one less toolchain, and `npm install` still builds everything. |
@@ -107,6 +108,8 @@ src/
     generate.ts          generateImage / variations, candidates, generateRotation, editImage, removeBackground,
                          generateCharacterFromImage (non-PixelLab characters)
     layers.ts            scene assets, decomposeLayers, layer sets + sheet, extractObjects (→ prop assets or candidates)
+    tiles.ts             tileset assets, generateTileset (PixelLab Wang / sidescroller) + import, importTileSheet,
+                         Wang naming, tile-map export (sheet, atlas, layer + demo map, autotile lookup), seam QA
     effects.ts           asset effects/variants applied after normalising, setEffect, palette-swapped copies,
                          collision shapes (box, feet, circle, convex polygon), collision export + preview image
     qa.ts                qaWalkCycle, qaReport
@@ -284,6 +287,7 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 - **`attachmentPoints`** are in canvas pixels. Export converts them to offsets from the pivot. Per-frame keyframes are Phase 1.
 - **`effects`** (at most one of each type) and **`variants`** (name → `{ effect, animations?, shadow? }`) are explained in §7 "Effects". Variant animations are on the record with `derived: { from, variant }` and copy their source's frame count, fps and mode; they're rebuilt by every normalise, so don't edit them.
 - **`collision`** is in canvas pixels: `{ type: 'rect', x, y, width, height }`, `{ type: 'circle', x, y, radius }` or `{ type: 'polygon', points }`.
+- **`tileset`** (kind `tileset`): `{ terrains?, alignment, tiles: { <tile>: { corners?: { NW, NE, SW, SE }, fields } }, provider: { pixellab?: { tilesetId } } }`. Each tile is an animation of the asset (usually 1 frame) with direction `default`. `corners` are terrain names (Wang corner autotiling); `fields` are copied onto the tile definition for the game (`getLayerRectangles` tests them), set with `asset_update`. `alignment` is tile-map's `TileAlignment` (`bottom` for tiles taller than wide).
 - **`derivedFrom`** marks a palette-swapped copy; `palette_swap` with the same `newId` refreshes its raw frames from the source.
 
 ### 6.4 Jobs, ledger and human requests (`.atelier/atelier.db`)
@@ -405,6 +409,13 @@ The union of visible pixels (alpha > 64) over the chosen animations (default: th
 - `box`: its bounds. `feet`: the bottom `feet` share (default 0.25) of the bounds, as wide as the pixels in that band (the default for characters in three-quarter and top-down projections, where movement collides at the feet). `circle`: centred on the bounds, radius the mean of half the width and half the height. `polygon`: convex hull of the pixel corners, reduced to `maxPoints` (default 8) by dropping the vertex that loses the least area.
 - `inset` shrinks rects and circles (forgiving hitboxes). `set` stores a shape given by hand.
 
+### Tilesets (`src/core/tiles.ts`)
+
+- **Wang names:** a pure tile is named after its terrain (`water`); a mixed one `<lower>-<upper>-<code>`, one digit per corner in NW NE SW SE order, 0 = lower, 1 = upper, 2 = the third terrain of a cliff set (`water-sand-0011`: sand along the bottom). Cliff sets have several tiles per pattern; repeats get `-2`, `-3`.
+- **Normalising** uses `align: 'none'`: frames are scaled by `workingScale` and placed at the top-left, never re-centred, since a tile's edges must stay where they were drawn. `fitForAsset` scales provider images to cover the cell (cropping the longer side) instead of trimming and padding them.
+- **QA** skips the edge, stray and mirror checks (tiles touch their edges and textures are speckled) and checks seams instead. A pure tile must tile with itself, right edge → left and bottom → top. Two Wang tiles that share corners (A's NE/SE = B's NW/SW, or A's SW/SE = B's NW/NE) must meet without a jump. An edge is a seam when its mean RGB difference is over 12 and over 2.5× the tiles' own texture (the median difference between neighbouring columns and rows inside them).
+- **Contact sheets** show tiles eight to a row, captioned with their names.
+
 ### Contact sheet (`src/image/sheet.ts`)
 
 - The sheet has one row per animation × direction. Single-frame animations are packed into one row, captioned by direction.
@@ -423,7 +434,7 @@ The union of visible pixels (alpha > 64) over the chosen animations (default: th
 | `content-manager` | A content list fragment: `image` → `json` atlas (`textureAtlas` processor, arg = sheet name) → `json` sprite (`sprite` processor) | Processors run item by item **in list order**, so the atlas must come before the sprite. |
 | `sprite` | `SpriteOptionsData`: `size`, `origin` = pivot, `directions`, `defaultDirection`, `defaultAnimation`, `animations[anim][dir] = { name, frameCount, frameRate, mode, imageNames }`, `attachmentPoints` | There is no flip support, so mirrored directions are baked into the sheet. `isSpriteOptionsData` validates the shape. Missing directions fall back to `'*'` or the first available. |
 | (collision) | `<id>-collision`: a `json` item with no processor, `{ type, … }` relative to the sprite's origin (the pivot), after the sprite item. The preview draws it. | `sprite` has no collision field; `isSpriteOptionsData` would accept an extra key, but `Sprite` ignores it, so a separate item is clearer. The game reads it with `ContentManager.get('<id>-collision')`. |
-| `tile-map` | Phase 2: `TileDefinition[]` with `name`, `imageName` and custom fields | The processor swaps `imageName` for `image`. Custom fields feed `getLayerRectangles`. |
+| `tile-map` | For a tileset: a compact sheet (⌈√n⌉ columns), a texture-atlas with one region per tile (`<tile>`, or `<tile>-<n>` for each frame of an animated tile), then `<id>-tilemap`: `TileMapOptionsData` `{ tileSize, clampPositionToBounds: false, layers: [{ name: <id>, alignment, tiles: [{ name, imageName: '<id>-atlas_<region>', …fields, corners? }], data }] }` with the `tileMap` processor. `data` is a demo: an autotiled island for a complete two-terrain Wang set, else every tile once. For Wang sets, `<id>-autotile` (plain JSON): `{ type: 'wang-corner', layer, order: [NW, NE, SW, SE], terrains, tiles: { "water\|water\|sand\|sand": [index…] } }`, indexes into the layer's tiles. | Tile definitions live per layer; the processor swaps each `imageName` for the image already in content (so the atlas item comes first) and decodes RLE `data` only with its `decompressData` option (not used: `data` is a plain 2D array, `-1` = empty). Custom fields feed `getLayerRectangles`. `TileMap` has no animated tiles. `tileSize` is one number (square cells); taller images use the layer's `alignment`. Checked: the exported item loads through content-manager → texture-atlas → tile-map and `TileMap` draws the demo (in a browser, with the real packages). |
 | `animation` | Phase 3/4: skeleton tracks | — |
 
 ### Names
@@ -434,6 +445,9 @@ The union of visible pixels (alpha > 64) over the chosen animations (default: th
 | Atlas | `<id>-atlas` |
 | Sprite | `<id>-sprite` |
 | Collision | `<id>-collision` |
+| Tile map (tilesets) | `<id>-tilemap`, layer `<id>` |
+| Tile image (tilesets) | `<id>-atlas_<tile>` |
+| Autotile lookup (Wang tilesets) | `<id>-autotile` |
 | Frame | `<id>-atlas_<anim>_<dir>-<n>` |
 | Single-frame region | `<id>-atlas_<anim>_<dir>` |
 
@@ -482,6 +496,9 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 | `POST /edit-image` | `edit_image` (background job; no mask). |
 | `POST /remove-background` | `remove_background` (synchronous). |
 | `POST /generate-8-rotations-v3` | `generate_rotation` (background job, from one frame). |
+| `POST /create-tileset` | `generate_tileset` (top-down): `{ lower_description, upper_description, transition_description, tile_size: { width, height } (16/32; 64 with mode pro), transition_size, mode: standard\|pro, shape_style? (standard), view? and target_palette? (pro), shading, detail, seed }` → `{ background_job_id, tileset_id, usage }`. 16 Wang corner tiles (25 for `transition_size` 1, cliffs). |
+| `POST /create-tileset-sidescroller` | `generate_tileset` (side view): `{ lower_description, transition_description, tile_size (16/32), transition_size, outline, shading, detail, color_image, seed }`. |
+| `GET /tilesets/{id}` | The finished set (top-down or sidescroller): `{ tileset: { tiles: [{ id, name, image (base64), corners: { NW, NE, SW, SE: lower\|upper\|transition }, pattern_4x4, original_position }] } }`. Read when the job's payload has no tiles. |
 | `GET /balance` | `{ credits: { usd }, subscription: { status, plan, generations, total } }`. |
 
 **Behaviour:**
@@ -500,8 +517,9 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 
 1. The shape of a finished job's `last_response`, for characters, animations and rotations. If it holds no images, the `GET /characters/{id}` fallback covers characters and animations. Rotations from `/generate-8-rotations-v3` without direction keys are assigned in the order south, south-east, east, …, south-west, with a warning.
 2. Whether `usage` is set on create responses, on jobs, or both. Atelier records it from the submit response if present, otherwise from the jobs.
+3. Tilesets: whether the job's `last_response` already holds the tiles (else `GET /tilesets/{id}` is read and saved as `tileset.json`), and what `corners` sidescroller tiles carry. Without corners, tiles are named from PixelLab's `name`.
 
-**Not used yet:** `/create-character-v3`, `/create-character-pro`, `/animate-with-skeleton(-v3)`, `/estimate-skeleton` (Phase 3), object and tileset endpoints (Phase 2), `/reduce-colors` (we quantise locally), `/image-to-pixelart`, `/interpolation-v2`.
+**Not used yet:** `/create-character-v3`, `/create-character-pro`, `/animate-with-skeleton(-v3)`, `/estimate-skeleton` (Phase 3), object endpoints, `/create-tiles-pro` (hex, isometric, roads and building kits: worth adding for those games), `/create-isometric-tile`, `/reduce-colors` (we quantise locally), `/image-to-pixelart`, `/interpolation-v2`.
 
 **Prompting notes** from a community CLI's experiments:
 
@@ -538,6 +556,7 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 - **Seen live (rotation):** the 45° views came out nearly front-facing (sw/se looked like a blurrier s), and the side view much slimmer than the front. Ludo's "directional sprites" endpoint (3D-rendered 8-direction sheets) is worth evaluating in Phase 2 for consistent painted rotations.
 - The animate model defaults to `forge-pixel` for pixel art and `forge` otherwise (1.5 credits/s). `hydra` is the most capable, at 3 credits/s with a 3 s minimum.
 - **Camera rotation mapping (unverified):** s 0, sw 45, w 90, nw 135, n 180, ne −135, e −90, se −45, relative to the source direction. The docs say "90 = right side", which Atelier reads as "camera at the character's right, so the character faces screen-left". If live results come out mirrored, flip the signs in `LUDO_CAMERA_ROTATION`.
+- **Tiles:** Ludo has no tileset endpoint. Single tiles come from `generate_image` on a tileset asset (`image_type: 'tile'`), with the prompt asking for a seamless, edge-to-edge tile and an opaque background; `qa_report` checks the seams.
 - Not wrapped yet: pose generation, motion transfer (presets and video), spritesheet edit/rotate/adjust, directional sprites (3D-rendered 8-direction sheets), upscale.
 
 ### 9.3 OpenAI — implemented from the API reference, unverified live
@@ -612,6 +631,8 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 | `outline` / `drop_shadow` | Local. Bake into every frame (default) or `as: 'variant'`. Stored on the asset, re-applied by every normalise; re-normalises at once when the asset has frames. `remove: true` takes it off. |
 | `hit_flash` / `silhouette` | Local. Variant animations by default (`<anim>-hit`, `<anim>-silhouette`), `animations` to limit them; or `as: 'bake'`. |
 | `palette_swap` | Local. `as: 'asset'` (default): a new asset `newId` (default `<id>-alt`) with the source's raw frames and the swap baked in, normalised; again to refresh. Or `bake` / `variant`. |
+| `generate_tileset` | PixelLab. A Wang corner set of two terrains (`lower`, `upper`, optional `transition`; 16 tiles, 25 for cliffs), or a sidescroller platform set (default when the projection is side), into a `tileset` asset created from `tileSize` if missing. `terrains` names them. |
+| `import_tileset` | Local. Slice a tile sheet (`tileSize`, `tileHeight`, `spacing`, `margin`) into a tileset asset, skipping empty cells; names `t-<row>-<col>` or `names`. Together with `import_frames { sheet }` this covers the planned standalone `slice_grid`. |
 | `collision_shape` | Local. `box`, `feet`, `circle` or `polygon` from the pre-effect frames, or `set`; returns the shape in canvas px and from the pivot, and a frame with it drawn on. |
 | `extract_objects` | Local. Objects in layers (default: every layer of the latest set) or any image with transparency: 8-connected components above `threshold` (16); objects at most `mergeDistance` empty px apart (default 1.5% of the longer side) merge, but a piece smaller than `minArea` only joins the first object near it, so trails of specks can't chain objects together; objects whose box covers more than `maxShare` (0.6) of the image are skipped as background. `into: assets` makes one prop asset per object (`names`, or `<prefix>-01…`; `scale`, `padding`); `into: candidates` fits them to `targetAssetId` for picking. `dryRun` lists and shows them without writing. |
 | `web_app` | The web app URL. |
@@ -627,7 +648,6 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 | Phase | Tools |
 | --- | --- |
 | 1 (left over) | `animate_transfer_motion` (Ludo presets/video), `pixelate`, `asset_revert`, `style_guide_derive` |
-| 2 (left) | `slice_grid` (standalone), `generate_tileset`, tile-map export |
 | 3 | `skeleton_create`, `skeleton_estimate`, `skeleton_animate`, `skeleton_render_guides`, `animate_from_skeleton`, `human_pose` |
 | 4 | runtime skeleton export (`animation` package), `normal_map`, 2D → 3D proxy rotation |
 
@@ -667,7 +687,7 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 | --- | --- | --- | --- |
 | 0 | Scaffold, project/style/asset model, PixelLab characters + animations, import, normalise, mirror, contact sheets, export + preview | A PixelLab walk cycle plays in a real game through `content-manager` + `sprite` | **Built.** Tested offline with a mocked API and real-package preview. Awaiting the live PixelLab run. |
 | 1 | Ludo + OpenAI adapters, routing by `render`, SQLite job queue, budgets + cost ledger, `usage_report`, `quantise_palette`, `qa_walk_cycle`, web app (Dashboard, Inbox, Gallery, Asset), `human_pick` / `human_review` | One pixel and one painted character exported without hand-editing | **Built** (24 Oct 2026). 98 offline tests (after the first QA round's fixes and improvements); web app checked in a browser. Gate not yet passed: needs the live runs below. |
-| 2 | Background removal, layer decomposition, object extraction, mask painter, deterministic variants, collision shapes, tilesets + tile-map export | Mockup → separated, exported props | **Started** (29 Oct 2026). Steps 1–3 built and tested offline (Replicate adapter, `decompose_layers`, `extract_objects`, `human_mask` + mask painter; effects, variants, palette swaps, collision shapes; 34 new tests, 132 total); the mask painter and an effects preview checked in a browser. Gate needs a live Replicate run. Step 4 not started. |
+| 2 | Background removal, layer decomposition, object extraction, mask painter, deterministic variants, collision shapes, tilesets + tile-map export | Mockup → separated, exported props | **Built** (29 Oct 2026), tested offline: Replicate adapter, `decompose_layers`, `extract_objects`, `human_mask` + mask painter; effects, variants, palette swaps, collision shapes; tilesets and tile-map export (42 new tests, 140 total). The mask painter, an effects preview and a tileset preview were checked in a browser with the real packages. Gate needs a live Replicate run (and the first live PixelLab tileset). |
 | 3 | Skeleton format + editor, templates (`walk-8`, `run-6`, `idle`), `animate_from_skeleton`, `animate_from_keyframes`, skeleton overlay in QA | Two different characters share one walk animation and both pass QA | Not started |
 | 4 | Runtime cut-out skeletal animation via `@basementuniverse/animation`, normal maps, 2D → 3D proxy rotation | — | Not started |
 
@@ -689,9 +709,11 @@ Runs 1 and 2 were done in the first QA round (28 Oct 2026) and exported cleanly;
 1. ~~Replicate adapter (`qwen/qwen-image-layered`, matting) behind the same `Provider` interface.~~ Built.
 2. ~~`decompose_layers` / `extract_objects`, then `human_mask` (mask painter page writing white = change masks for `edit_image`).~~ Built.
 3. ~~Deterministic variants (`palette_swap`, `outline`, `drop_shadow`, `hit_flash`, `silhouette`), `collision_shape`.~~ Built.
-4. Tilesets (PixelLab `/create-tileset`, Ludo tiles) and tile-map export (`TileDefinition[]`), checked against `tile-map`'s source.
+4. ~~Tilesets (PixelLab `/create-tileset`, Ludo tiles) and tile-map export (`TileDefinition[]`), checked against `tile-map`'s source.~~ Built.
 
 **To pass the Phase 2 gate** (mockup → separated, exported props): with `REPLICATE_API_TOKEN` set, run SETUP.md §7c on a real mockup. Check `sources/<genId>/` against §9.4's unknowns (layer order and size, `model` field), tune `extract_objects`' defaults on real layers (soft edges, shadows on their own layer), add a fixture test from the real response, and drop the props into a game.
+
+**Ideas noticed while building 4:** chaining tilesets so a shared terrain matches (PixelLab's `lower_reference_image` / base tile ids: water→sand then sand→grass); a tile picker page for setting fields such as `solid`; `/create-tiles-pro` for hex, isometric, roads and building kits; placing a scene's extracted props on a tile-map object layer at their mockup positions.
 
 **Ideas noticed while building 3:** per-direction or per-animation collision shapes (an attack's reach box); hit flashes for just the frames the game shows them on, to keep sheets small; showing effects and variants in the web app's asset page, with toggles.
 

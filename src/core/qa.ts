@@ -5,6 +5,7 @@ import type { AssetRecord } from './schema.js';
 import { alphaBBox, decode, type Rgba } from '../image/raw.js';
 import { offPaletteRatio, readPaletteFile, softAlphaRatio, type RGB } from '../image/palette.js';
 import { MIRROR_MISMATCH_WARN, mirrorChecks } from './mirror.js';
+import { tileSeams } from './tiles.js';
 import { visibleStrays } from '../image/strays.js';
 import { DEFAULT_STAND_ANIMATION } from './pipeline.js';
 
@@ -227,6 +228,7 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
   const asset: AssetRecord = project.asset(assetId);
   const style = project.styleGuide();
   const issues: QaIssue[] = [];
+  const tileset = asset.kind === 'tileset';
   let stage: FrameStage = 'frames';
   let onDisk = project.framesOnDisk(asset.id, 'frames');
   if (!Object.keys(onDisk).length) {
@@ -265,7 +267,8 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
       let strayPx = 0;
       for (const [i, f] of files.entries()) {
         const img = await decode(f);
-        const strays = visibleStrays(img);
+        // tiles touch their edges by design, and terrain textures are full of separate specks
+        const strays = tileset ? [] : visibleStrays(img);
         if (strays.length) {
           strayFrames.push(i + 1);
           strayPx += strays.reduce((t, c) => t + c.area, 0);
@@ -276,7 +279,7 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
           empty++;
           continue;
         }
-        if (box.left === 0 || box.top === 0 || box.right === img.width - 1 || box.bottom === img.height - 1) edge++;
+        if (!tileset && (box.left === 0 || box.top === 0 || box.right === img.width - 1 || box.bottom === img.height - 1)) edge++;
         if (style.render === 'pixel' && softAlphaRatio(img) > 0.02) soft++;
         if (palette && offPaletteRatio(img, palette) > 0.01) off++;
       }
@@ -291,6 +294,14 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
     }
   }
 
+  if (tileset && stage === 'frames') {
+    const seams = await tileSeams(project, asset);
+    for (const seam of seams.slice(0, 8)) {
+      issues.push({ level: 'warn', where: `tiles ${seam.where}`, message: `visible seam (edge difference ${seam.diff}, ${seam.ratio}× the tiles' own texture)` });
+    }
+    if (seams.length > 8) issues.push({ level: 'warn', where: 'tiles', message: `${seams.length - 8} more seams` });
+  }
+
   const walk: WalkCycleReport[] = [];
   for (const [anim, spec] of Object.entries(asset.animations)) {
     if (!onDisk[anim] || spec.frames < 2 || spec.derived) continue;
@@ -302,7 +313,7 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
     }
   }
 
-  if (Object.keys(asset.mirror).length) {
+  if (Object.keys(asset.mirror).length && !tileset) {
     const pose = project.framesOnDisk(asset.id, 'raw')[DEFAULT_STAND_ANIMATION] ? DEFAULT_STAND_ANIMATION : asset.defaultAnimation;
     for (const c of pose ? await mirrorChecks(project, asset, pose) : []) {
       if (c.mismatch <= MIRROR_MISMATCH_WARN) continue;

@@ -175,3 +175,109 @@ export function previewHtml(project: Project, asset: AssetRecord, items: Content
 </html>
 `;
 }
+
+/**
+ * A tileset's preview: the exported tile-map item loaded through
+ * content-manager → texture-atlas → tile-map and drawn with TileMap (its demo
+ * layer: an autotiled island for Wang sets), then every tile with its name.
+ */
+export function tilesetPreviewHtml(project: Project, asset: AssetRecord, items: ContentItem[], outDir: string): string {
+  const config = project.config();
+  const local = items.map(item => (item.type === 'image' ? { ...item, args: [`./${asset.id}.png`] } : item));
+  const scripts = [...PACKAGES.filter(p => p !== 'sprite'), 'tile-map'].map(p => `<script src="${resolveScript(project, p, outDir)}"></script>`).join('\n    ');
+  const p = config.export.processors;
+  const smooth = project.styleGuide().render !== 'pixel';
+  const rendering = smooth ? 'auto' : 'pixelated';
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>${asset.id} · Atelier preview</title>
+    <style>
+      :root { color-scheme: light dark; --bg: #f4f4f2; --fg: #1d1d1b; --muted: #6b6b66; --cell: #e6e6e1; }
+      @media (prefers-color-scheme: dark) { :root { --bg: #18181a; --fg: #ececea; --muted: #9a9a96; --cell: #26262a; } }
+      body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, sans-serif; }
+      h1 { font-size: 18px; margin: 0 0 4px; }
+      .meta { color: var(--muted); margin-bottom: 12px; }
+      .controls { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+      canvas { image-rendering: ${rendering}; background: var(--cell); border-radius: 6px; max-width: 100%; }
+      #error { color: #e5484d; white-space: pre-wrap; }
+      .tiles { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+      .tiles figure { margin: 0; text-align: center; font-size: 11px; color: var(--muted); }
+      .tiles canvas { display: block; margin-bottom: 2px; }
+    </style>
+    ${scripts}
+  </head>
+  <body>
+    <h1>${asset.id}</h1>
+    <div class="meta">${asset.canvas.width}×${asset.canvas.height} tiles · loaded through content-manager → texture-atlas → tile-map</div>
+    <div class="controls">
+      <label>Scale <input id="scale" type="range" min="1" max="8" value="3" /></label>
+      <label><input id="grid" type="checkbox" /> tile borders</label>
+    </div>
+    <div id="error"></div>
+    <canvas id="stage"></canvas>
+    <div class="tiles" id="tiles"></div>
+    <script>
+      const CONTENT = ${JSON.stringify(local)};
+      const result = (window.__atelierPreview = { ok: false, tiles: 0, error: null });
+      (async () => {
+        try {
+          const CM = window.BasementUniverseContentManager;
+          const TA = window.BasementUniverseTextureAtlas;
+          const TM = window.BasementUniverseTileMap;
+          if (!CM || !TA || !TM) throw new Error('Could not load the @basementuniverse packages (check the script paths in this file)');
+          CM.initialise({
+            processors: {
+              ${JSON.stringify(p.textureAtlas)}: TA.textureAtlasContentProcessor,
+              ${JSON.stringify(p.tileMap)}: TM.tileMapOptionsContentProcessor,
+            },
+          });
+          await CM.load(CONTENT);
+          const options = CM.get(${JSON.stringify(`${asset.id}-tilemap`)});
+          if (!options) throw new Error('Tile map options missing after load');
+          const layer = options.layers[0];
+          const size = options.tileSize;
+          const cols = Math.max(...layer.data.map(r => r.length));
+          const rows = layer.data.length;
+          const canvas = document.getElementById('stage');
+          const ctx = canvas.getContext('2d');
+          const scale = document.getElementById('scale');
+          const grid = document.getElementById('grid');
+          let map;
+          function draw() {
+            map = new TM.TileMap({ ...options, debug: grid.checked ? { showTileBorders: true } : false });
+            const s = Number(scale.value);
+            canvas.width = cols * size * s;
+            canvas.height = rows * size * s;
+            ctx.imageSmoothingEnabled = ${smooth};
+            map.draw(ctx, { x: canvas.width, y: canvas.height }, { x: (cols * size) / 2, y: (rows * size) / 2 }, s);
+          }
+          scale.oninput = grid.onchange = draw;
+          draw();
+          const list = document.getElementById('tiles');
+          for (const tile of layer.tiles) {
+            const fig = document.createElement('figure');
+            const c = document.createElement('canvas');
+            c.width = tile.image.width * 3;
+            c.height = tile.image.height * 3;
+            const cx = c.getContext('2d');
+            cx.imageSmoothingEnabled = ${smooth};
+            cx.drawImage(tile.image, 0, 0, c.width, c.height);
+            fig.append(c, tile.name);
+            list.append(fig);
+          }
+          result.tiles = layer.tiles.length;
+          result.ok = true;
+        } catch (e) {
+          result.error = String(e && e.stack || e);
+          document.getElementById('error').textContent = result.error;
+          console.error(e);
+        }
+      })();
+    </script>
+  </body>
+</html>
+`;
+}

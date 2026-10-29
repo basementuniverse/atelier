@@ -262,6 +262,15 @@ Once an asset is normalised, ask for finishing touches, e.g. "give `hero` a dark
 - They're stored on the asset, so re-normalising or regenerating keeps them. Leave a few pixels of canvas around the sprite for an outline, and below the baseline for a shadow.
 - `collision_shape` is exported as a fourth content item, `hero-collision`. Open the preview page to see it drawn over every animation.
 
+### 7e. Tilesets (PixelLab, or any sheet you have)
+
+> Using Atelier: make a 16 px tileset `beach` of ocean water and sandy beach (terrains water and sand), normalise it, check the seams and export it.
+
+- `generate_tileset` returns 16 tiles named by their corners (`water`, `sand`, `water-sand-0011`…). `qa_report` flags tiles that don't meet cleanly.
+- `export_asset` writes `beach-tilemap` (tile-map options: the tiles as one layer, with a demo island) and `beach-autotile` (corner terrains → tile). Register `tileMapOptionsContentProcessor` as `tileMap` in the game; the preview page draws the demo with the real package.
+- To use a tile sheet you already have: `import_tileset` with its tile size (and `spacing` / `margin` if the sheet has gaps). Mark tiles for the game with fields, e.g. "set `solid: true` on the wall tiles".
+- For single tiles from Ludo or OpenAI: "generate a `moss` tile for `floor`" (`generate_image` with the tile's name).
+
 **If something didn't work the first time,** keep `art/assets/<id>/sources/` and ask Claude in Code mode to fix the parsing from it. Every request, response and job payload is saved there.
 
 ## 8. Use the export in the game

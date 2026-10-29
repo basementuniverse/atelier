@@ -22,6 +22,8 @@ export type Capability =
   | 'animate-keyframes'
   /** split an image into RGBA layers (Replicate qwen-image-layered) */
   | 'layers'
+  /** a connected set of tiles (PixelLab Wang tilesets) */
+  | 'tileset'
   | 'balance';
 
 export type JobState = {

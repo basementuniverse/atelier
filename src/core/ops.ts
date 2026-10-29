@@ -567,7 +567,8 @@ export async function normaliseAsset(
           canvas: asset.canvas,
           pivot: asset.pivot,
           baselineY: asset.baselineY,
-          align: opts.align ?? 'set',
+          // tiles are only scaled: their edges have to stay where the provider drew them
+          align: asset.kind === 'tileset' ? 'none' : opts.align ?? 'set',
           tolerance: opts.tolerance,
           contacts: asset.animations[anim]?.contacts,
           workingScale: style.resolution.workingScale,
@@ -666,7 +667,17 @@ export async function assetContactSheet(
   const stage = opts.stage ?? 'frames';
   const onDisk = project.framesOnDisk(asset.id, stage);
   const rows: ContactRow[] = [];
-  for (const anim of Object.keys(onDisk)) {
+  if (asset.kind === 'tileset') {
+    // tiles eight to a row, each captioned with its name (and later frames of animated tiles after it)
+    const tiles = Object.keys(onDisk).filter(a => !opts.animation || a === opts.animation).flatMap(name =>
+      (Object.values(onDisk[name])[0] ?? []).map((f, i, all) => ({ caption: all.length > 1 ? `${name} ${i + 1}` : name, file: f }))
+    );
+    for (let i = 0; i < tiles.length; i += 8) {
+      const slice = tiles.slice(i, i + 8);
+      rows.push({ label: `tiles ${i + 1}–${i + slice.length}`, note: `${tiles.length} in all`, frames: slice.map(t => fs.readFileSync(t.file)), captions: slice.map(t => t.caption) });
+    }
+  }
+  for (const anim of asset.kind === 'tileset' ? [] : Object.keys(onDisk)) {
     if (opts.animation && anim !== opts.animation) continue;
     const dirs = asset.directions.filter(d => onDisk[anim][d]);
     if (dirs.every(d => onDisk[anim][d].length === 1)) {
@@ -691,8 +702,8 @@ export async function assetContactSheet(
   if (!rows.length) throw new Error(`No ${stage} frames for "${asset.id}"${opts.animation ? ` / ${opts.animation}` : ''}`);
   return contactSheet(rows, {
     title: `${asset.id} — ${stage}`,
-    pivot: stage === 'frames' ? asset.pivot : undefined,
-    baselineY: stage === 'frames' ? asset.baselineY : undefined,
+    pivot: stage === 'frames' && asset.kind !== 'tileset' ? asset.pivot : undefined,
+    baselineY: stage === 'frames' && asset.kind !== 'tileset' ? asset.baselineY : undefined,
     maxWidth: opts.maxWidth,
     smooth: project.styleGuide().render !== 'pixel',
   });

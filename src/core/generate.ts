@@ -46,6 +46,7 @@ const KIND_FOR_ASSET: Record<AssetRecord['kind'], ImageRequest['kind']> = {
   effect: 'sprite',
   ui: 'ui',
   scene: 'background',
+  tileset: 'tile',
 };
 
 /** The direction a single image is drawn facing: south if the asset has it, else the first generated one */
@@ -86,15 +87,19 @@ export async function generateImage(project: Project, providers: Providers, opts
   const provider = providers.choose(project, 'image', opts.provider);
   const direction = opts.direction ?? primaryDirection(asset);
   if (!asset.directions.includes(direction)) throw new Error(`"${direction}" is not one of this asset's directions`);
+  const tile = asset.kind === 'tileset';
+  if (tile && !opts.animation) throw new Error('For a tileset, animation is the tile\'s name (e.g. "grass", "stone-floor")');
   const animation = opts.animation ?? DEFAULT_STAND_ANIMATION;
   const n = Math.max(1, Math.min(8, opts.n ?? 1));
   const facing = asset.directions.length > 1 || asset.kind === 'character' ? FACING[direction] : undefined;
+  // a tile fills its whole cell and repeats without a visible edge
+  const tileHint = tile ? 'a single seamless tileable square tile that fills the whole image edge to edge, no border, no perspective frame' : undefined;
   const req: ImageRequest = {
-    prompt: buildPrompt(project, asset, [facing, opts.prompt].filter(Boolean).join(', ')),
+    prompt: buildPrompt(project, asset, [facing, tileHint, opts.prompt].filter(Boolean).join(', ')),
     size: workingSize(project, asset),
     n,
     seed: opts.seed,
-    transparent: opts.transparent ?? true,
+    transparent: opts.transparent ?? !tile,
     kind: KIND_FOR_ASSET[asset.kind],
     direction: toProviderDirection(direction),
     palette: stylePaletteHex(project),

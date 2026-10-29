@@ -82,6 +82,8 @@ describe('MCP server', () => {
         'silhouette',
         'palette_swap',
         'collision_shape',
+        'generate_tileset',
+        'import_tileset',
       ].sort()
     );
   });

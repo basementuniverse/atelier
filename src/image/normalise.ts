@@ -9,8 +9,10 @@ export type NormaliseOptions = {
    *           motion the provider drew is preserved (default; right for cycles)
    * 'frame' — every frame individually centred on the pivot and stood on the
    *           baseline (right for loose frames that weren't drawn as a set)
+   * 'none'  — only scaled: placed at the top-left, no pivot or baseline
+   *           (tiles, whose edges must stay where they are)
    */
-  align?: 'set' | 'frame';
+  align?: 'set' | 'frame' | 'none';
   workingScale?: number;
   kernel?: 'nearest' | 'lanczos3' | 'mitchell';
   /** Pixels of drift before a frame is flagged */
@@ -155,7 +157,7 @@ export async function normaliseFrames(
       );
     }
     // In a set, frames above the ground are the motion (a walk's bob, a jump), not a fault
-    if (driftY > tolerance || (align === 'frame' && -driftY > tolerance)) {
+    if (align !== 'none' && (driftY > tolerance || (align === 'frame' && -driftY > tolerance))) {
       flags.push(driftY < 0 ? `floats ${-driftY}px above baseline` : `sinks ${driftY}px below baseline`);
     }
 

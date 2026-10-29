@@ -334,8 +334,35 @@ export const CollisionShape = z.discriminatedUnion('type', [
 ]);
 export type CollisionShape = z.infer<typeof CollisionShape>;
 
-/** 'scene': a mockup or concept image to take apart (decompose_layers, extract_objects), not exported as a sprite */
-export const AssetKind = z.enum(['character', 'object', 'prop', 'tile', 'effect', 'ui', 'scene']);
+/**
+ * 'scene': a mockup or concept image to take apart (decompose_layers, extract_objects), not exported as a sprite.
+ * 'tileset': a set of tiles for tile-map; the canvas is one tile, each animation is a tile (see `tileset`).
+ */
+export const AssetKind = z.enum(['character', 'object', 'prop', 'tile', 'effect', 'ui', 'scene', 'tileset']);
+
+/** tile-map's TileAlignment: where a tile image sits in its cell (bottom for tiles taller than the grid) */
+export const TileAlignment = z.enum(['top-left', 'top', 'top-right', 'left', 'center', 'right', 'bottom-left', 'bottom', 'bottom-right']);
+
+export const WangCorners = z.object({ NW: z.string(), NE: z.string(), SW: z.string(), SE: z.string() });
+export type WangCorners = z.infer<typeof WangCorners>;
+
+export const TileInfo = z.object({
+  /** Wang corner autotiling: the terrain at each corner (names from tileset.terrains) */
+  corners: WangCorners.optional(),
+  /** custom fields copied onto the tile definition, e.g. { "solid": true } (tile-map's getLayerRectangles tests them) */
+  fields: z.record(z.string(), z.unknown()).default({}),
+});
+export type TileInfo = z.infer<typeof TileInfo>;
+
+export const TilesetInfo = z.object({
+  /** Wang corner sets: terrain names, lower first (e.g. ["water", "sand"], plus a third for cliff sets) */
+  terrains: z.array(z.string()).optional(),
+  alignment: TileAlignment.default('center'),
+  /** tile name (an animation of the asset) → its metadata */
+  tiles: z.record(z.string(), TileInfo).default({}),
+  provider: z.object({ pixellab: z.object({ tilesetId: z.string() }).optional() }).prefault({}),
+});
+export type TilesetInfo = z.infer<typeof TilesetInfo>;
 
 export const AssetRecord = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/, 'lowercase letters, digits, - and _'),
@@ -359,6 +386,8 @@ export const AssetRecord = z.object({
   /** suffix → variant: normalise_frames writes <animation>-<suffix> for each source animation */
   variants: z.record(z.string().regex(/^[a-z0-9][a-z0-9-_]*$/), Variant).default({}),
   collision: CollisionShape.optional(),
+  /** kind 'tileset': its tiles' metadata */
+  tileset: TilesetInfo.optional(),
   /** palette_swap copies: the asset this one's raw frames come from */
   derivedFrom: z.object({ assetId: z.string() }).optional(),
   status: z.enum(['draft', 'approved', 'rejected']).default('draft'),

@@ -17,10 +17,12 @@ import {
   parseCharacterZip,
 } from '../providers/pixellab.js';
 import { redactImages } from '../providers/images.js';
-import { alphaBBox, decode, encode, flipAroundColumn, flipHorizontal, resize } from '../image/raw.js';
+import { alphaBBox, decode, encode, flipAroundColumn, flipHorizontal, imageSize, resize } from '../image/raw.js';
+import sharp from 'sharp';
 import { fitToCanvas } from '../image/fit.js';
 import { sliceGrid } from '../image/sheet.js';
 import { mirrorWarning } from './mirror.js';
+import { importTilesetOp } from './tiles.js';
 
 /**
  * How provider work is tracked and how results land on disk. Every generation:
@@ -109,10 +111,20 @@ export function workingSize(project: Project, asset: AssetRecord) {
   return { width: Math.round(asset.canvas.width * scale), height: Math.round(asset.canvas.height * scale) };
 }
 
-/** Fit a provider image onto the working canvas, standing on the (scaled) pivot and baseline. */
+/**
+ * Fit a provider image onto the working canvas, standing on the (scaled) pivot
+ * and baseline. Tiles fill the whole cell instead: they're scaled to it
+ * (cropping the longer side), never trimmed or padded.
+ */
 export async function fitForAsset(project: Project, asset: AssetRecord, png: Buffer): Promise<Buffer> {
   const style = project.styleGuide();
   const scale = style.resolution.workingScale;
+  if (asset.kind === 'tileset') {
+    const size = workingSize(project, asset);
+    const { width, height } = await imageSize(png);
+    if (width === size.width && height === size.height) return png;
+    return sharp(png).resize(size.width, size.height, { fit: 'cover', kernel: style.render === 'pixel' ? 'nearest' : 'lanczos3' }).png().toBuffer();
+  }
   return fitToCanvas(png, workingSize(project, asset), {
     kernel: style.resolution.downscaleKernel,
     pivotX: (asset.pivot.x + 0.5) * scale,
@@ -364,6 +376,9 @@ async function importOp(
   }
   if (op.kind === 'animation') {
     return [...warnings, ...(await importSheetAnimation(project, provider, assetId, op, ok))];
+  }
+  if (op.kind === 'tileset') {
+    return [...warnings, ...(await importTilesetOp(project, provider, assetId, op, ok))];
   }
   if (op.kind === 'layers') {
     return [...warnings, ...(await importLayers(project, provider, assetId, op, ok))];

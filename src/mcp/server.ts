@@ -37,6 +37,7 @@ import { balances, formatBalances } from '../core/balance.js';
 import { formatIssues, qaReport, qaWalkCycle } from '../core/qa.js';
 import { cancelRequest, createMaskRequest, createPickRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
 import { decomposeLayers, extractObjects, layerSheet, listLayerSets } from '../core/layers.js';
+import { generateTileset, importTileSheet } from '../core/tiles.js';
 import { collisionForExport, collisionPreview, computeCollision, paletteSwapAsset, setEffect } from '../core/effects.js';
 import { exportAsset, exportProject } from '../export/export.js';
 import { IMAGE_PROVIDERS, Providers } from '../providers/registry.js';
@@ -648,6 +649,61 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
           lines.push('Next: asset_update each new asset\'s description, then normalise_frames and export_asset (or export_project).');
         }
         return [text(lines.join('\n')), ...(r.sheet ? [image(r.sheet)] : [])];
+      })
+  );
+
+  server.registerTool(
+    'generate_tileset',
+    {
+      title: 'Generate a tileset (PixelLab)',
+      description:
+        "A connected tileset as a 'tileset' asset (created if missing, from tileSize). Top-down: a Wang corner set of two terrains, lower (e.g. \"ocean water\") and upper (e.g. \"sandy beach\"): 16 tiles, one per combination of terrains at the 4 corners, named after the terrain (\"water\") or \"<lower>-<upper>-<NW NE SW SE as 0/1>\" (\"water-sand-0011\"), with the corners recorded for autotiling; transitionSize 1 makes a cliff set (25 tiles). Sidescroller (default when the projection is side): floating platform tiles of lower with an optional top layer, transition. Tiles are 16 or 32 px (64 with mode 'pro'). Then normalise_frames, qa_report (seams) and export_asset, which writes a tile-map item with the tiles and an autotile lookup. For single tiles from any provider use generate_image on the tileset with animation = the tile's name.",
+      inputSchema: {
+        assetId: z.string(),
+        lower: z.string().describe('the base terrain, e.g. "deep ocean water" (sidescroller: the platform material)'),
+        upper: z.string().optional().describe('top-down: the raised terrain, e.g. "sandy beach"'),
+        transition: z.string().optional().describe('the border between them (sidescroller: a top layer such as "moss")'),
+        terrains: z.array(z.string()).optional().describe('short names for the terrains in tile names, lower first (default: from the descriptions)'),
+        tileSize: z.union([z.literal(16), z.literal(32), z.literal(64)]).optional().describe('px, for a new asset'),
+        transitionSize: z.number().min(0).max(1).optional().describe('0 flat (default), 0.25–0.5 raised banks, 1 cliffs (25 tiles)'),
+        mode: z.enum(['standard', 'pro']).optional().describe('pro: richer tiles, 64 px, takes the style guide view and palette'),
+        shapeStyle: z.enum(['square', 'round']).optional().describe('standard mode: the terrain border shape'),
+        sidescroller: z.boolean().optional(),
+        description: z.string().optional(),
+        seed: z.number().int().optional(),
+        provider: providerArg,
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await generateTileset(project, providers, args);
+        return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw') : [])];
+      })
+  );
+
+  server.registerTool(
+    'import_tileset',
+    {
+      title: 'Import a tileset',
+      description:
+        "Slice an existing tile sheet (an artist's tileset, a sheet from another tool) into a 'tileset' asset, one tile per non-empty cell, named t-<row>-<col> or by names in reading order. Creates the asset from tileSize if it doesn't exist. Set per-tile fields for the game afterwards with asset_update, e.g. { tileset: { tiles: { \"t-1-3\": { fields: { solid: true } } } } } (tile-map's getLayerRectangles reads them).",
+      inputSchema: {
+        assetId: z.string(),
+        file: z.string().describe('PNG path relative to the project root'),
+        tileSize: z.number().int().positive().optional().describe('tile width px (for a new asset)'),
+        tileHeight: z.number().int().positive().optional().describe('if taller than wide'),
+        spacing: z.number().int().nonnegative().optional().describe('px between tiles'),
+        margin: z.number().int().nonnegative().optional().describe('px around the sheet'),
+        names: z.array(z.string()).optional(),
+        keepEmpty: z.boolean().optional(),
+        description: z.string().optional(),
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await importTileSheet(project, args);
+        return [text(`${r.tiles.length} tile(s) into ${r.assetId}${r.skipped ? ` (${r.skipped} empty cells skipped)` : ''}: ${r.tiles.join(', ')}`), ...(await sheetFor(r.assetId, 'raw'))];
       })
   );
 

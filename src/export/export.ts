@@ -3,7 +3,8 @@ import path from 'node:path';
 import type { Project } from '../core/project.js';
 import type { AssetRecord } from '../core/schema.js';
 import { assembleGrid } from '../image/sheet.js';
-import { previewHtml } from './preview.js';
+import { previewHtml, tilesetPreviewHtml } from './preview.js';
+import { autotileLookup, tileFrames, tileMapOptions, tilesetSheet } from '../core/tiles.js';
 import { collisionForExport } from '../core/effects.js';
 
 /** One row of the sheet: an animation in one direction. */
@@ -37,6 +38,8 @@ export function names(assetId: string) {
     atlas: `${assetId}-atlas`,
     sprite: `${assetId}-sprite`,
     collision: `${assetId}-collision`,
+    tilemap: `${assetId}-tilemap`,
+    autotile: `${assetId}-autotile`,
   };
 }
 
@@ -128,6 +131,7 @@ export function buildSpriteOptions(asset: AssetRecord, rows: SheetRow[]) {
 
 export async function exportAsset(project: Project, assetId: string): Promise<ExportResult> {
   const asset = project.asset(assetId);
+  if (asset.kind === 'tileset') return exportTileset(project, asset);
   const config = project.config();
   const { rows, warnings } = collectRows(project, asset);
   if (!rows.length) throw new Error(`"${assetId}" has no normalised frames to export. Run normalise_frames first.`);
@@ -185,6 +189,47 @@ export async function exportAsset(project: Project, assetId: string): Promise<Ex
       width: grid.columns * asset.canvas.width,
       height: grid.rows * asset.canvas.height,
     },
+    warnings,
+  };
+}
+
+/**
+ * A tileset: a compact sheet, a texture-atlas with one region per tile, and a
+ * tile-map options item (tileMap processor) whose layer carries the tile
+ * definitions and a demo map; plus, for Wang sets, an autotile lookup.
+ */
+async function exportTileset(project: Project, asset: AssetRecord): Promise<ExportResult> {
+  const config = project.config();
+  const { tiles, warnings } = tileFrames(project, asset);
+  if (!tiles.length) throw new Error(`"${asset.id}" has no normalised tiles to export. Run normalise_frames first.`);
+  const { grid, atlas } = await tilesetSheet(asset, tiles);
+  const outDir = path.join(project.exportDir(), asset.id);
+  fs.mkdirSync(outDir, { recursive: true });
+  const sheetFile = path.join(outDir, `${asset.id}.png`);
+  fs.writeFileSync(sheetFile, grid.png);
+
+  const n = names(asset.id);
+  const p = config.export.processors;
+  const imageUrl = `${config.export.imageUrlPrefix.replace(/\/?$/, '/')}${asset.id}/${asset.id}.png`;
+  const items: ContentItem[] = [
+    { name: n.sheet, type: 'image', args: [imageUrl] },
+    { name: n.atlas, type: 'json', args: [atlas], processors: [{ name: p.textureAtlas, args: [n.sheet] }] },
+    // after the atlas: tile-map's processor swaps each imageName for the atlas region's image
+    { name: n.tilemap, type: 'json', args: [tileMapOptions(asset, tiles, n.atlas)], processors: [{ name: p.tileMap }] },
+  ];
+  const autotile = autotileLookup(asset, tiles);
+  if (autotile) items.push({ name: n.autotile, type: 'json', args: [autotile] });
+  const contentFile = path.join(outDir, `${asset.id}.content.json`);
+  fs.writeFileSync(contentFile, JSON.stringify(items, null, 2) + '\n');
+  const previewFile = path.join(outDir, `${asset.id}.preview.html`);
+  fs.writeFileSync(previewFile, tilesetPreviewHtml(project, asset, items, outDir));
+  project.record({ assetId: asset.id, op: 'export_asset', outputs: [sheetFile, contentFile, previewFile].map(f => project.rel(f)) });
+  return {
+    sheet: sheetFile,
+    content: contentFile,
+    preview: previewFile,
+    items,
+    size: { columns: grid.columns, rows: grid.rows, width: grid.columns * asset.canvas.width, height: grid.rows * asset.canvas.height },
     warnings,
   };
 }

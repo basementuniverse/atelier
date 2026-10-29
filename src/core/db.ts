@@ -10,7 +10,7 @@ import type { ProviderName } from './env.js';
  * art/.atelier/atelier.db (gitignored). Uses node:sqlite, so no native build.
  */
 
-export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers';
+export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers' | 'tileset';
 export type JobStatus = 'pending' | 'done' | 'failed' | 'cancelled';
 
 /** Where a job's images go when it finishes */
@@ -42,6 +42,9 @@ export type PendingOp = {
   target?: JobTarget;
   /** the submit response already carried the cost */
   costRecorded?: boolean;
+  /** tileset: PixelLab's tileset id (GET /tilesets/{id} holds the tiles) and the terrain names to give them */
+  tilesetId?: string;
+  terrains?: string[];
   /** layers: the image that was decomposed (project-relative) and its size, which every layer is brought to */
   source?: { file: string; width: number; height: number };
 };
