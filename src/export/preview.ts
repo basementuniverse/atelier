@@ -67,6 +67,7 @@ export function previewHtml(project: Project, asset: AssetRecord, items: Content
       <label>Scale <input id="scale" type="range" min="1" max="8" value="3" /></label>
       <label><input id="guides" type="checkbox" checked /> pivot &amp; baseline</label>
       <label><input id="playing" type="checkbox" checked /> play</label>
+      ${asset.collision ? '<label><input id="collision" type="checkbox" checked /> collision</label>' : ''}
     </div>
     <div id="error"></div>
     <canvas id="stage"></canvas>
@@ -111,6 +112,9 @@ export function previewHtml(project: Project, asset: AssetRecord, items: Content
           const scaleInput = document.getElementById('scale');
           const guides = document.getElementById('guides');
           const playing = document.getElementById('playing');
+          const showCollision = document.getElementById('collision');
+          // loaded like the game would: <id>-collision, relative to the sprite's origin
+          const collision = CM.get(${JSON.stringify(`${asset.id}-collision`)});
           const labelW = 120, gap = 12, rowLabel = 18;
 
           let last = performance.now();
@@ -141,6 +145,18 @@ export function previewHtml(project: Project, asset: AssetRecord, items: Content
                 ctx.fillStyle = 'rgba(0,144,255,0.9)';
                 ctx.fillRect(x + (ASSET.pivot.x + 0.5) * s - 4, y + (ASSET.pivot.y + 0.5) * s, 9, 1);
                 ctx.fillRect(x + (ASSET.pivot.x + 0.5) * s, y + (ASSET.pivot.y + 0.5) * s - 4, 1, 9);
+              }
+              if (collision && showCollision?.checked) {
+                const ox = x + ASSET.pivot.x * s, oy = y + ASSET.pivot.y * s;
+                ctx.strokeStyle = 'rgba(0,200,120,0.95)';
+                ctx.fillStyle = 'rgba(0,200,120,0.2)';
+                ctx.beginPath();
+                if (collision.type === 'rect') ctx.rect(ox + collision.x * s, oy + collision.y * s, collision.width * s, collision.height * s);
+                else if (collision.type === 'circle') ctx.arc(ox + collision.x * s, oy + collision.y * s, collision.radius * s, 0, Math.PI * 2);
+                else collision.points.forEach((pt, i) => (i ? ctx.lineTo : ctx.moveTo).call(ctx, ox + pt.x * s, oy + pt.y * s));
+                ctx.closePath();
+                ctx.fill();
+                ctx.stroke();
               }
               ctx.fillStyle = getComputedStyle(document.body).color;
             }

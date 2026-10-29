@@ -1,6 +1,6 @@
 # Atelier — Specification
 
-Status as of 29 Oct 2026: **Phase 1 built, first live QA round done; Phase 2 started.** Everything is tested offline against fake provider APIs built from each provider's published API spec, and the web app was checked in a real browser. The first live runs (PixelLab pixel character, Ludo painted character, 28 Oct) worked end to end; their bugs and the improvements they suggested are in. OpenAI and Replicate have not been called live yet (see §9 and §12). Phase 2 steps 1–2 are built: the Replicate adapter, `decompose_layers`, `extract_objects` and `human_mask` with the mask painter (§12).
+Status as of 29 Oct 2026: **Phase 1 built, first live QA round done; Phase 2 started.** Everything is tested offline against fake provider APIs built from each provider's published API spec, and the web app was checked in a real browser. The first live runs (PixelLab pixel character, Ludo painted character, 28 Oct) worked end to end; their bugs and the improvements they suggested are in. OpenAI and Replicate have not been called live yet (see §9 and §12). Phase 2 steps 1–3 are built: the Replicate adapter, `decompose_layers`, `extract_objects`, `human_mask` with the mask painter, deterministic effects and variants (`outline`, `drop_shadow`, `hit_flash`, `silhouette`, `palette_swap`) and `collision_shape` (§12).
 
 This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–2 are built so far, and the plan for the rest. For installing and configuring Atelier, see [SETUP.md](./SETUP.md).
 
@@ -55,6 +55,8 @@ A companion web app is served from the same process. It handles the steps that n
 | Licensing | Output is used only as game content. PixelLab forbids using its output to train other models; this is noted in the README. |
 | Persistence | Plain files in the game repo are the source of truth. Provenance is JSONL (checked in). Jobs, the cost ledger, sessions and human requests are in SQLite (`art/.atelier/atelier.db`, gitignored), through `node:sqlite`, so there's no native build. |
 | Routing | `style.render` picks the provider: pixel → PixelLab, Ludo, OpenAI, Replicate; painted / prerendered-3d → Ludo, OpenAI, PixelLab, Replicate. The first provider in that order with a key and the capability wins. Every generation tool takes an optional `provider`. Replicate is last everywhere: it is the only one with `layers`, and a fallback for background removal. |
+| Effects | Deterministic effects are recipes on the asset (`effects`: baked into every frame; `variants`: extra animations such as `walk-hit`), applied at the end of `normalise_frames`. They survive re-normalising, regenerating and pivot changes, and never touch `raw/`. `base/` keeps the frames before effects for walk QA and collision shapes. A palette swap is usually a new asset (`derivedFrom`) with the source's raw frames and the swap baked in. |
+| Collision | One shape per asset (`rect`, `circle` or `polygon`, canvas px), computed from the pre-effect frames or given. `sprite` has no collision field, so export writes it as a plain `json` item, `<id>-collision`, relative to the pivot. |
 | Mockups | A mockup is a `scene` asset (one direction, `default`; canvas = the image). `decompose_layers` keeps its layers full-size in `layers/<genId>/`; `extract_objects` turns each object into its own single-direction `prop` asset (or into candidates for an existing asset), so props go through the normal normalise → export path. |
 | Web app | Runs inside the MCP process on `127.0.0.1`, one per project, each on a stable port derived from the project path (4870–4969) unless `web.port` is set. Running instances register themselves, so a second MCP server or `atelier web` for the same project reuses the running one, and the header can switch between projects. `atelier web` runs it on its own when no MCP server is up. The client is Preact + htm loaded through an import map, with no build step. This replaces the earlier Vite plan: one less toolchain, and `npm install` still builds everything. |
 | Budgets | A session is one `Project` instance, i.e. one MCP server process or one CLI run. Caps are `budgets.perSessionUsd` and `budgets.perSessionUnits` (`"ludo:credits"`, `"pixellab:generations"`). Non-USD units convert to USD through `budgets.usdPerUnit`. |
@@ -105,6 +107,8 @@ src/
     generate.ts          generateImage / variations, candidates, generateRotation, editImage, removeBackground,
                          generateCharacterFromImage (non-PixelLab characters)
     layers.ts            scene assets, decomposeLayers, layer sets + sheet, extractObjects (→ prop assets or candidates)
+    effects.ts           asset effects/variants applied after normalising, setEffect, palette-swapped copies,
+                         collision shapes (box, feet, circle, convex polygon), collision export + preview image
     qa.ts                qaWalkCycle, qaReport
     human.ts             pick / review / mask requests: create, submit (applies the result), wait, cancel
     directions.ts        presets, provider direction mapping, default mirror map
@@ -122,6 +126,7 @@ src/
     symmetry.ts          silhouette mismatch (1 − IoU, aligned on the feet)
     strays.ts            connected components, stray fragment detection and removal
     objects.ts           objects in an image: components merged by pixel distance, specks dropped, backgrounds marked
+    effects.ts           outline, drop shadow (ellipse / offset), hit flash, silhouette, palette swap; fixed order
     fit.ts               fit any-size provider output onto the working canvas (trim, scale, stand on the baseline)
     palette.ts           palette files, median-cut extraction, quantise (redmean), off-palette / soft-alpha ratios
     gif.ts               animated GIF (sharp join)
@@ -154,7 +159,9 @@ Stack: Node ≥ 22.13 (`node:sqlite`), ESM, TypeScript (strict, NodeNext), `@mod
     sources/<genId>/               request.json, response.json, job-*.json, downloaded PNGs/ZIPs — never modified
     candidates/<genId>/01.png …    variations waiting to be picked, + target.json (where a pick goes)
     raw/<anim>/<dir>/0001.png      frames as generated or imported (provider output fitted to canvas × workingScale)
-    frames/<anim>/<dir>/0001.png   normalised frames: fixed canvas, pivot, baseline
+    frames/<anim>/<dir>/0001.png   normalised frames: fixed canvas, pivot, baseline, with the asset's effects; variant
+                                   animations (<anim>-<variant>) are written here too
+    base/<anim>/<dir>/0001.png     the normalised frames before effects (only while the asset has effects or variants)
     unmirrored/<anim>/<dir>/       a provider's real views of directions the asset flips (PixelLab draws every
                                    rotation): used by the symmetry check, and restored by asset_set_mirror "generate"
     layers/<genId>/01.png …        decompose_layers output: full-size RGBA layers aligned with the source, + layers.json
@@ -258,6 +265,9 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
     "walk": { "frames": 8, "fps": 10, "mode": "repeat", "contacts": [0, 4], "action": "walking …" }
   },
   "attachmentPoints": { "hand-right": { "x": 44, "y": 40 } },
+  "effects": [{ "type": "outline", "colour": "#1a1020", "width": 1, "corners": false, "inner": false }],
+  "variants": { "hit": { "effect": { "type": "hit_flash", "colour": "#ffffff", "strength": 1 }, "animations": ["walk"] } },
+  "collision": { "type": "rect", "x": 26, "y": 54, "width": 13, "height": 7 },
   "status": "draft",
   "reviewNotes": "make the shield bigger",
   "provider": { "pixellab": { "characterId": "…", "animationGroups": { "walk": "…" } } },
@@ -272,6 +282,9 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 - **`reviewNotes`** holds the notes from the last `human_review`. `status` changes there or through `asset_update` / the web app.
 - **`animationGroups`** maps our animation names to PixelLab `animation_group_id`s, used to find frames in `GET /characters/{id}`.
 - **`attachmentPoints`** are in canvas pixels. Export converts them to offsets from the pivot. Per-frame keyframes are Phase 1.
+- **`effects`** (at most one of each type) and **`variants`** (name → `{ effect, animations?, shadow? }`) are explained in §7 "Effects". Variant animations are on the record with `derived: { from, variant }` and copy their source's frame count, fps and mode; they're rebuilt by every normalise, so don't edit them.
+- **`collision`** is in canvas pixels: `{ type: 'rect', x, y, width, height }`, `{ type: 'circle', x, y, radius }` or `{ type: 'polygon', points }`.
+- **`derivedFrom`** marks a palette-swapped copy; `palette_swap` with the same `newId` refreshes its raw frames from the source.
 
 ### 6.4 Jobs, ledger and human requests (`.atelier/atelier.db`)
 
@@ -369,6 +382,29 @@ The id is also appended to `asset.history`. Requests are stored with image paylo
 - **Mirror check** (`core/mirror.ts`): silhouettes only (lighting makes colours asymmetric anyway), compared as 1 − IoU after standing both on the same spot. With a provider's real view of a flipped direction (kept in `unmirrored/`), it compares that against the flipped source; otherwise the front view against its own mirror image. Above 8% it warns, at import (`generate_character`, `generate_image`, `generate_rotation`) and in `qa_report`.
 - **`qa_report`** runs every check for an asset: no normalised frames, empty or mis-sized frames, content touching the canvas edge, soft alpha in pixel art (over 2% of visible pixels), off-palette colours, missing directions, frame counts that differ between directions, and walk-cycle QA for `walk`/`run` or any animation with contacts. The status is `pass`, `warn` or `fail`.
 
+### Effects (`src/image/effects.ts`, `src/core/effects.ts`)
+
+After `normalise_frames` has written `frames/` (and mirrored it), an asset with effects or variants has, for each animation it normalised:
+
+1. the plain frames copied to `base/`;
+2. its `effects` applied to `frames/` in a fixed order, whatever order they were added in: palette swap → outline → hit flash / silhouette → drop shadow (so an outline never wraps the shadow);
+3. for each variant whose `animations` (default: every non-derived animation) include it, `<anim>-<variant>` written from the base frames: the baked effects before the shadow, then the variant's effect, then the shadow (unless the variant is a silhouette, or `shadow: false`);
+4. variant animations whose variant or source is gone removed; `base/` removed once the asset has no effects.
+
+- **Outline:** outer (default; the dilated alpha drawn under the sprite, `width` px, a diamond without `corners`, a square with) or `inner` (the sprite's own edge pixels recoloured). Pixels pushed past the canvas edge are counted and reported by normalise.
+- **Drop shadow:** `ellipse` (default) is centred on the pivot column with its middle on the baseline. Unless given, its width is the sprite's median width over the default animation and its height a third of that (at least 3). If there's no room under the baseline, it's raised until its bottom is the canvas's last row. `offset` is the sprite's silhouette shifted.
+- **Hit flash:** RGB tinted toward `colour` by `strength`, alpha kept. **Silhouette:** flat `colour`, alpha × `opacity`.
+- **Palette swap:** `map` from → to; with `tolerance` (redmean distance) nearby shades match too and keep their offset from the matched colour, so shading survives. Then `hue` (degrees), `saturation` (×) and `lightness` (+) apply to every visible pixel.
+- **Pixel art** stays hard-edged: outline alpha is thresholded, and partial opacity is solid at ≥ 0.75, a checkerboard from 0.25, and nothing below. A Bayer dither was tried first, but at 35% it leaves empty columns that split the shadow into islands, which QA reports as strays; a checkerboard stays 8-connected.
+- Walk QA and collision shapes read `base/` when it exists (a ground shadow below the feet would otherwise move the "lowest row"); `qa_report`'s frame checks (edges, soft alpha, strays) read the final frames. Variant animations are skipped by walk QA.
+
+### Collision shapes (`collision_shape`)
+
+The union of visible pixels (alpha > 64) over the chosen animations (default: the default animation) and directions (default: all) of the pre-effect frames, so it doesn't move with direction:
+
+- `box`: its bounds. `feet`: the bottom `feet` share (default 0.25) of the bounds, as wide as the pixels in that band (the default for characters in three-quarter and top-down projections, where movement collides at the feet). `circle`: centred on the bounds, radius the mean of half the width and half the height. `polygon`: convex hull of the pixel corners, reduced to `maxPoints` (default 8) by dropping the vertex that loses the least area.
+- `inset` shrinks rects and circles (forgiving hitboxes). `set` stores a shape given by hand.
+
 ### Contact sheet (`src/image/sheet.ts`)
 
 - The sheet has one row per animation × direction. Single-frame animations are packed into one row, captioned by direction.
@@ -386,6 +422,7 @@ The id is also appended to `asset.history`. Requests are stored with image paylo
 | `texture-atlas` | `TextureAtlasOptions`, `relative: true`. One cell is the asset canvas, there is one row per animation × direction (rows in the order of `asset.animations`, then `asset.directions`), and `repeat = frameCount` with `repeatNameFormat: '{name}-{n}'` | Grid only. The processor names regions `<atlasName>_<region>`. Repeats are 1-based. There is an undocumented `cellMargin` option, which is not used. |
 | `content-manager` | A content list fragment: `image` → `json` atlas (`textureAtlas` processor, arg = sheet name) → `json` sprite (`sprite` processor) | Processors run item by item **in list order**, so the atlas must come before the sprite. |
 | `sprite` | `SpriteOptionsData`: `size`, `origin` = pivot, `directions`, `defaultDirection`, `defaultAnimation`, `animations[anim][dir] = { name, frameCount, frameRate, mode, imageNames }`, `attachmentPoints` | There is no flip support, so mirrored directions are baked into the sheet. `isSpriteOptionsData` validates the shape. Missing directions fall back to `'*'` or the first available. |
+| (collision) | `<id>-collision`: a `json` item with no processor, `{ type, … }` relative to the sprite's origin (the pivot), after the sprite item. The preview draws it. | `sprite` has no collision field; `isSpriteOptionsData` would accept an extra key, but `Sprite` ignores it, so a separate item is clearer. The game reads it with `ContentManager.get('<id>-collision')`. |
 | `tile-map` | Phase 2: `TileDefinition[]` with `name`, `imageName` and custom fields | The processor swaps `imageName` for `image`. Custom fields feed `getLayerRectangles`. |
 | `animation` | Phase 3/4: skeleton tracks | — |
 
@@ -396,6 +433,7 @@ The id is also appended to `asset.history`. Requests are stored with image paylo
 | Sheet | `<id>-sheet` |
 | Atlas | `<id>-atlas` |
 | Sprite | `<id>-sprite` |
+| Collision | `<id>-collision` |
 | Frame | `<id>-atlas_<anim>_<dir>-<n>` |
 | Single-frame region | `<id>-atlas_<anim>_<dir>` |
 
@@ -571,6 +609,10 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 | `export_asset` / `export_project` | Sheet, content fragment and preview; the project export also writes the combined `exports/content.json`. |
 | `human_pick` / `human_review` / `human_mask` | Create a request and return its URL immediately (they never wait: the user can't see the URL while a tool call runs). `human_mask` asks for a mask over one raw frame; `job_wait` returns its path for `edit_image`. |
 | `decompose_layers` | An image (path or frame reference) → 2–8 RGBA layers in `layers/<genId>/`, plus a sheet with each layer's coverage. A new `assetId` with an image path becomes a `scene` asset first. Replicate only. |
+| `outline` / `drop_shadow` | Local. Bake into every frame (default) or `as: 'variant'`. Stored on the asset, re-applied by every normalise; re-normalises at once when the asset has frames. `remove: true` takes it off. |
+| `hit_flash` / `silhouette` | Local. Variant animations by default (`<anim>-hit`, `<anim>-silhouette`), `animations` to limit them; or `as: 'bake'`. |
+| `palette_swap` | Local. `as: 'asset'` (default): a new asset `newId` (default `<id>-alt`) with the source's raw frames and the swap baked in, normalised; again to refresh. Or `bake` / `variant`. |
+| `collision_shape` | Local. `box`, `feet`, `circle` or `polygon` from the pre-effect frames, or `set`; returns the shape in canvas px and from the pivot, and a frame with it drawn on. |
 | `extract_objects` | Local. Objects in layers (default: every layer of the latest set) or any image with transparency: 8-connected components above `threshold` (16); objects at most `mergeDistance` empty px apart (default 1.5% of the longer side) merge, but a piece smaller than `minArea` only joins the first object near it, so trails of specks can't chain objects together; objects whose box covers more than `maxShare` (0.6) of the image are skipped as background. `into: assets` makes one prop asset per object (`names`, or `<prefix>-01…`; `scale`, `padding`); `into: candidates` fits them to `targetAssetId` for picking. `dryRun` lists and shows them without writing. |
 | `web_app` | The web app URL. |
 
@@ -585,7 +627,7 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 | Phase | Tools |
 | --- | --- |
 | 1 (left over) | `animate_transfer_motion` (Ludo presets/video), `pixelate`, `asset_revert`, `style_guide_derive` |
-| 2 (left) | `slice_grid` (standalone), `outline`, `drop_shadow`, `palette_swap`, `hit_flash`, `silhouette`, `collision_shape`, `generate_tileset`, tile-map export |
+| 2 (left) | `slice_grid` (standalone), `generate_tileset`, tile-map export |
 | 3 | `skeleton_create`, `skeleton_estimate`, `skeleton_animate`, `skeleton_render_guides`, `animate_from_skeleton`, `human_pose` |
 | 4 | runtime skeleton export (`animation` package), `normal_map`, 2D → 3D proxy rotation |
 
@@ -625,7 +667,7 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 | --- | --- | --- | --- |
 | 0 | Scaffold, project/style/asset model, PixelLab characters + animations, import, normalise, mirror, contact sheets, export + preview | A PixelLab walk cycle plays in a real game through `content-manager` + `sprite` | **Built.** Tested offline with a mocked API and real-package preview. Awaiting the live PixelLab run. |
 | 1 | Ludo + OpenAI adapters, routing by `render`, SQLite job queue, budgets + cost ledger, `usage_report`, `quantise_palette`, `qa_walk_cycle`, web app (Dashboard, Inbox, Gallery, Asset), `human_pick` / `human_review` | One pixel and one painted character exported without hand-editing | **Built** (24 Oct 2026). 98 offline tests (after the first QA round's fixes and improvements); web app checked in a browser. Gate not yet passed: needs the live runs below. |
-| 2 | Background removal, layer decomposition, object extraction, mask painter, deterministic variants, collision shapes, tilesets + tile-map export | Mockup → separated, exported props | **Started** (29 Oct 2026). Steps 1–2 built and tested offline (Replicate adapter, `decompose_layers`, `extract_objects`, `human_mask` + mask painter; 22 new tests, 120 total). Gate needs a live Replicate run. Steps 3–4 not started. |
+| 2 | Background removal, layer decomposition, object extraction, mask painter, deterministic variants, collision shapes, tilesets + tile-map export | Mockup → separated, exported props | **Started** (29 Oct 2026). Steps 1–3 built and tested offline (Replicate adapter, `decompose_layers`, `extract_objects`, `human_mask` + mask painter; effects, variants, palette swaps, collision shapes; 34 new tests, 132 total); the mask painter and an effects preview checked in a browser. Gate needs a live Replicate run. Step 4 not started. |
 | 3 | Skeleton format + editor, templates (`walk-8`, `run-6`, `idle`), `animate_from_skeleton`, `animate_from_keyframes`, skeleton overlay in QA | Two different characters share one walk animation and both pass QA | Not started |
 | 4 | Runtime cut-out skeletal animation via `@basementuniverse/animation`, normal maps, 2D → 3D proxy rotation | — | Not started |
 
@@ -646,10 +688,12 @@ Runs 1 and 2 were done in the first QA round (28 Oct 2026) and exported cleanly;
 
 1. ~~Replicate adapter (`qwen/qwen-image-layered`, matting) behind the same `Provider` interface.~~ Built.
 2. ~~`decompose_layers` / `extract_objects`, then `human_mask` (mask painter page writing white = change masks for `edit_image`).~~ Built.
-3. Deterministic variants (`palette_swap`, `outline`, `drop_shadow`, `hit_flash`, `silhouette`), `collision_shape`.
+3. ~~Deterministic variants (`palette_swap`, `outline`, `drop_shadow`, `hit_flash`, `silhouette`), `collision_shape`.~~ Built.
 4. Tilesets (PixelLab `/create-tileset`, Ludo tiles) and tile-map export (`TileDefinition[]`), checked against `tile-map`'s source.
 
 **To pass the Phase 2 gate** (mockup → separated, exported props): with `REPLICATE_API_TOKEN` set, run SETUP.md §7c on a real mockup. Check `sources/<genId>/` against §9.4's unknowns (layer order and size, `model` field), tune `extract_objects`' defaults on real layers (soft edges, shadows on their own layer), add a fixture test from the real response, and drop the props into a game.
+
+**Ideas noticed while building 3:** per-direction or per-animation collision shapes (an attack's reach box); hit flashes for just the frames the game shows them on, to keep sheets small; showing effects and variants in the web app's asset page, with toggles.
 
 **Ideas noticed while building 1–2:** a layer picker page (choose which layers/objects to keep before extracting); keeping each prop's position in the scene (from the provenance note) for rebuilding the layout as a tile-map object layer; matting a fully opaque mockup with `remove_background` before `extract_objects` when layers aren't wanted.
 

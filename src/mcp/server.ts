@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { Project } from '../core/project.js';
 import { envFilePath, keyStatus, log } from '../core/env.js';
 import { PRESETS } from '../core/directions.js';
-import { AssetKind, PixelLabProportions, Projection, RenderStyle, SpriteMode } from '../core/schema.js';
+import { AssetKind, CollisionShape, Hex, PixelLabProportions, Projection, RenderStyle, SpriteMode, type Effect } from '../core/schema.js';
 import {
   animateFromKeyframes,
   animateFromPrompt,
@@ -37,6 +37,7 @@ import { balances, formatBalances } from '../core/balance.js';
 import { formatIssues, qaReport, qaWalkCycle } from '../core/qa.js';
 import { cancelRequest, createMaskRequest, createPickRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
 import { decomposeLayers, extractObjects, layerSheet, listLayerSets } from '../core/layers.js';
+import { collisionForExport, collisionPreview, computeCollision, paletteSwapAsset, setEffect } from '../core/effects.js';
 import { exportAsset, exportProject } from '../export/export.js';
 import { IMAGE_PROVIDERS, Providers } from '../providers/registry.js';
 import { redactImages } from '../providers/images.js';
@@ -899,7 +900,9 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       run(async () => {
         const results = await normaliseAsset(project, args);
         const summary = results.map(r =>
-          r.mirroredFrom
+          (r.derived
+            ? `${r.animation}/${r.direction}: ${r.frames} frame(s), variant "${r.derived.variant}" of ${r.derived.from}`
+            : r.mirroredFrom
             ? `${r.animation}/${r.direction}: ${r.frames} frame(s), mirrored from ${r.mirroredFrom}`
             : [
                 `${r.animation}/${r.direction}: ${r.frames} frame(s), wobble ${r.report!.wobbleX}px, bounce ${r.report!.bounceY}px${
@@ -907,9 +910,176 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
                 }`,
                 ...r.report!.flags.map(f => `  ! ${f}`),
                 ...r.report!.frames.filter(f => f.flags.length).map(f => `  frame ${f.index + 1}: ${f.flags.join('; ')}`),
-              ].join('\n')
+              ].join('\n')) + (r.effects?.length ? '\n' + r.effects.map(e => `  ! ${e}`).join('\n') : '')
         );
         return [text(summary.join('\n')), ...(await sheetFor(args.assetId, 'frames', args.animation))];
+      })
+  );
+
+  // ---------------------------------------------------------------------------
+  // Deterministic variants (local, free; applied by normalise_frames)
+  // ---------------------------------------------------------------------------
+
+  const effectArgs = {
+    assetId: z.string(),
+    as: z.enum(['bake', 'variant']).optional(),
+    name: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional().describe('variant name: its animations are <animation>-<name>'),
+    animations: z.array(z.string()).optional().describe('variant: source animations (default: all that are not themselves variants)'),
+    remove: z.boolean().optional().describe('remove this baked effect, or the variant with this name'),
+  };
+  const shadowArg = z.boolean().optional().describe('variant: also give its frames the baked drop shadow (default: yes, except silhouettes)');
+
+  const effectReply = async (
+    args: { assetId: string; as?: 'bake' | 'variant'; name?: string; animations?: string[]; remove?: boolean; shadow?: boolean },
+    effect: Effect,
+    defaultAs: 'bake' | 'variant'
+  ) => {
+    const r = await setEffect(project, { ...args, as: args.as ?? defaultAs, effect }, assetId => normaliseAsset(project, { assetId }));
+    const lines = [r.summary, r.changed.length ? '' : 'Nothing changed.'];
+    if (!r.renormalised && r.changed.length) lines.push('It is applied the next time normalise_frames runs.');
+    if (r.renormalised) lines.push('Re-normalised: frames/ now has the effect (base/ keeps the frames without it).');
+    const shadow = r.asset.effects.find(e => e.type === 'drop_shadow');
+    if (effect.type === 'drop_shadow' && shadow && 'width' in shadow) lines.push(`Shadow: ${shadow.width}×${shadow.height} px.`);
+    return [text(lines.filter(Boolean).join('\n')), ...(r.renormalised ? await sheetFor(args.assetId, 'frames') : [])];
+  };
+
+  server.registerTool(
+    'outline',
+    {
+      title: 'Outline',
+      description:
+        "An outline around the sprite, baked into every normalised frame (as 'bake', default) or as variant animations (as 'variant', e.g. a selection highlight: walk → walk-outline). Outer outlines grow the sprite by `width` px, so leave room on the canvas; inner recolours its edge instead. Kept on the asset and re-applied whenever normalise_frames runs.",
+      inputSchema: {
+        ...effectArgs,
+        colour: Hex.optional().describe('#rrggbb (default black)'),
+        width: z.number().int().min(1).max(8).optional(),
+        corners: z.boolean().optional().describe('include diagonals (rounder); default false, the usual pixel-art outline'),
+        inner: z.boolean().optional(),
+      },
+    },
+    ({ colour, width, corners, inner, ...args }) => run(() => effectReply(args, { type: 'outline', colour: colour ?? '#000000', width: width ?? 1, corners: corners ?? false, inner: inner ?? false }, 'bake'))
+  );
+
+  server.registerTool(
+    'drop_shadow',
+    {
+      title: 'Drop shadow',
+      description:
+        "A shadow baked under the sprite. 'ellipse' (default): a ground shadow centred on the pivot's column with its middle on the baseline, sized from the sprite's width unless width/height are given, and raised when the canvas has no room under the baseline (top-down, 3/4 and side games). 'offset': the sprite's silhouette shifted by offset (UI, icons). Pixel art gets a hard-edged checkerboard below 75% opacity rather than soft alpha. Re-applied whenever normalise_frames runs; variants get it too unless shadow: false.",
+      inputSchema: {
+        ...effectArgs,
+        shape: z.enum(['ellipse', 'offset']).optional(),
+        colour: Hex.optional(),
+        opacity: z.number().min(0).max(1).optional().describe('default 0.35'),
+        width: z.number().int().positive().optional().describe('ellipse px'),
+        height: z.number().int().positive().optional().describe('ellipse px'),
+        offset: vecSchema.optional().describe('ellipse: from (pivot.x, baselineY); offset: the shift (e.g. {x: 2, y: 2})'),
+      },
+    },
+    ({ shape, colour, opacity, width, height, offset, ...args }) =>
+      run(() =>
+        effectReply(
+          args,
+          { type: 'drop_shadow', shape: shape ?? 'ellipse', colour: colour ?? '#000000', opacity: opacity ?? 0.35, width, height, offset: offset ?? (shape === 'offset' ? { x: 1, y: 1 } : { x: 0, y: 0 }) },
+          'bake'
+        )
+      )
+  );
+
+  server.registerTool(
+    'hit_flash',
+    {
+      title: 'Hit flash',
+      description:
+        "Flash frames for when something is hit: every animation gets a copy tinted toward colour (default white, strength 1 = flat), as variant animations <animation>-hit (as 'variant', default). The game switches to e.g. walk-hit for a frame or two, keeping the frame index. Limit animations to keep the sheet small.",
+      inputSchema: { ...effectArgs, colour: Hex.optional(), strength: z.number().min(0).max(1).optional(), shadow: shadowArg },
+    },
+    ({ colour, strength, ...args }) => run(() => effectReply(args, { type: 'hit_flash', colour: colour ?? '#ffffff', strength: strength ?? 1 }, 'variant'))
+  );
+
+  server.registerTool(
+    'silhouette',
+    {
+      title: 'Silhouette',
+      description:
+        "Flat-colour copies of the sprite (default black), as variant animations <animation>-silhouette (as 'variant', default): for drawing a character hidden behind scenery, locked items, or 'who's that' reveals. Without the drop shadow unless shadow: true.",
+      inputSchema: { ...effectArgs, colour: Hex.optional(), opacity: z.number().min(0).max(1).optional(), shadow: shadowArg },
+    },
+    ({ colour, opacity, ...args }) => run(() => effectReply(args, { type: 'silhouette', colour: colour ?? '#000000', opacity: opacity ?? 1 }, 'variant'))
+  );
+
+  server.registerTool(
+    'palette_swap',
+    {
+      title: 'Palette swap',
+      description:
+        "Recolour an asset: map exact colours (from → to; tolerance lets nearby shades follow, keeping their shading), and/or shift hue/saturation/lightness. as 'asset' (default) makes a new asset newId with the source's raw frames and the swap baked in (an enemy's red variant; run it again to refresh it from the source); 'bake' recolours this asset; 'variant' adds <animation>-<name> animations. Pixel art: use exact palette colours (palette_extract lists them).",
+      inputSchema: {
+        ...effectArgs,
+        as: z.enum(['asset', 'bake', 'variant']).optional(),
+        newId: z.string().optional().describe("as 'asset': the copy's id (default <assetId>-alt)"),
+        description: z.string().optional().describe("as 'asset': the copy's description"),
+        map: z.record(Hex, Hex).optional(),
+        tolerance: z.number().min(0).max(255).optional(),
+        hue: z.number().min(-180).max(180).optional(),
+        saturation: z.number().min(0).max(4).optional(),
+        lightness: z.number().min(-1).max(1).optional(),
+      },
+    },
+    ({ map, tolerance, hue, saturation, lightness, newId, description, ...args }) =>
+      run(async () => {
+        const effect = { type: 'palette_swap' as const, map: map ?? {}, tolerance: tolerance ?? 0, hue, saturation, lightness };
+        if (!args.remove && !Object.keys(effect.map).length && hue === undefined && saturation === undefined && lightness === undefined) {
+          throw new Error('Give map and/or hue, saturation, lightness');
+        }
+        if ((args.as ?? 'asset') !== 'asset') return effectReply({ ...args, as: args.as as 'bake' | 'variant' }, effect, 'bake');
+        const id = newId ?? `${args.assetId}-alt`;
+        const r = await paletteSwapAsset(project, { assetId: args.assetId, newId: id, effect, description }, assetId => normaliseAsset(project, { assetId }));
+        return [
+          text(`${r.refreshed ? 'Refreshed' : 'Created'} ${id}: ${args.assetId}'s raw frames with the swap baked in${Object.keys(project.framesOnDisk(id, 'frames')).length ? ', normalised' : ''}. Export it like any asset.`),
+          ...(await sheetFor(id, 'frames')),
+        ];
+      })
+  );
+
+  server.registerTool(
+    'collision_shape',
+    {
+      title: 'Collision shape',
+      description:
+        "Work out a collision shape from the normalised frames (before effects) and store it on the asset; export_asset then adds a plain JSON item <id>-collision with it relative to the sprite's origin (the pivot), and the preview page draws it. box: the sprite's bounds; feet: the bottom band, for top-down and 3/4 movement (default for characters in those projections); circle; polygon: a convex hull of up to maxPoints. Covers the union of the chosen animations (default: the default animation) over all directions. Or give the shape yourself with set.",
+      inputSchema: {
+        assetId: z.string(),
+        shape: z.enum(['box', 'feet', 'circle', 'polygon']).optional(),
+        animations: z.array(z.string()).optional(),
+        directions: z.array(z.string()).optional(),
+        feet: z.number().min(0.05).max(1).optional().describe('feet: share of the sprite height (default 0.25)'),
+        inset: z.number().int().nonnegative().optional().describe('px to shrink by on each side (forgiving hitboxes)'),
+        maxPoints: z.number().int().min(3).max(32).optional(),
+        threshold: z.number().int().min(0).max(254).optional(),
+        set: CollisionShape.optional().describe('an explicit shape in canvas px, instead of computing one'),
+        remove: z.boolean().optional(),
+      },
+    },
+    ({ set, remove, ...args }) =>
+      run(async () => {
+        const asset = project.asset(args.assetId);
+        if (remove) {
+          project.replaceAsset(asset.id, a => void delete a.collision, 'collision_shape');
+          return [text(`Removed ${asset.id}'s collision shape.`)];
+        }
+        const projection = project.styleGuide().projection;
+        const shape =
+          set ??
+          (await computeCollision(project, {
+            ...args,
+            shape: args.shape ?? (asset.kind === 'character' && (projection === 'three-quarter' || projection === 'top-down') ? 'feet' : 'box'),
+          }));
+        const { asset: updated } = project.replaceAsset(asset.id, a => void (a.collision = shape), 'collision_shape');
+        return [
+          text(`Collision (canvas px): ${JSON.stringify(shape)}\nExported relative to the pivot: ${JSON.stringify(collisionForExport(updated, shape))}`),
+          image(await collisionPreview(project, updated, shape)),
+        ];
       })
   );
 

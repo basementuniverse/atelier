@@ -45,7 +45,8 @@ Without `npm link`: `"command": "node", "args": ["/home/gordon/Projects/atelier/
   assets/<id>/asset.json       canvas, pivot, baseline, directions, mirror map, animations
   assets/<id>/sources/         untouched provider downloads + requests/responses (gitignored)
   assets/<id>/raw/<anim>/<dir>/0001.png     frames as generated or imported
-  assets/<id>/frames/<anim>/<dir>/0001.png  normalised frames (fixed canvas, pivot, baseline)
+  assets/<id>/frames/<anim>/<dir>/0001.png  normalised frames (fixed canvas, pivot, baseline, effects)
+  assets/<id>/base/            normalised frames before effects (only while an asset has some)
   exports/<id>/                sheet PNG, content list fragment, preview page
   assets/<id>/candidates/      variations waiting to be picked
   assets/<id>/layers/<genId>/  layers from decompose_layers (full-size, aligned with the source)
@@ -63,6 +64,8 @@ Without `npm link`: `"command": "node", "args": ["/home/gordon/Projects/atelier/
 5. `normalise_frames` aligns each set to the pivot and baseline. It returns a drift report and a contact sheet with the pivot (blue) and baseline (red), and quantises to the palette if the style guide says so.
 6. `qa_report` / `qa_walk_cycle` check it (`clean_strays` removes detached specks); `human_review` asks you to approve it in the web app.
 7. `export_asset` writes `exports/<id>/<id>.png`, `<id>.content.json` and `<id>.preview.html`. `export_project` exports everything and writes a combined `exports/content.json`.
+
+**Effects and variants** (local, free): `outline` and `drop_shadow` bake into every frame; `hit_flash` and `silhouette` add variant animations (`walk-hit`, `walk-silhouette`); `palette_swap` makes a recoloured copy of an asset. They're kept on the asset and re-applied by every `normalise_frames`. `collision_shape` stores a box, feet box, circle or polygon, exported as `<id>-collision` relative to the pivot.
 
 **Taking a mockup apart:** `decompose_layers` splits a mockup or concept image into RGBA layers (Replicate's qwen-image-layered), creating a `scene` asset for it. `extract_objects` then cuts each object out of the layers into its own prop asset (or into candidates for an existing asset), ready to normalise and export. `human_mask` has you paint the area of a frame that `edit_image` may change.
 
@@ -93,6 +96,7 @@ const hero = new Sprite(ContentManager.get('hero-sprite'));
 - Frames are named `hero-atlas_walk_s-1 … -8` after the atlas processor runs. A single-frame pose is `hero-atlas_stand_s`.
 - The sprite's `origin` is the asset pivot, so `sprite.position` is where the feet are.
 - Mirrored directions are baked into the sheet, because `sprite` has no flip option.
+- With a collision shape, there's a fourth item, `hero-collision` (plain JSON, relative to the sprite's origin): `ContentManager.get('hero-collision')`.
 
 Open `<id>.preview.html` straight from disk to see every animation playing through the real packages. It loads them from the game's `node_modules`, then from `ATELIER_GAME_COMPONENTS`, then from unpkg. `node scripts/verify-preview.mjs <preview.html>` checks a preview headlessly; it needs Playwright.
 
@@ -105,7 +109,7 @@ atelier mcp | web | init | status | normalise <asset> | sheet <asset> | qa <asse
 ## Development
 
 ```bash
-npm test            # vitest: normalisation, PixelLab/Ludo/OpenAI/Replicate pipelines against fake APIs, budgets, QA, palette, objects, web app, export, MCP tools
+npm test            # vitest: normalisation, PixelLab/Ludo/OpenAI/Replicate pipelines against fake APIs, budgets, QA, palette, objects, effects, web app, export, MCP tools
 npm run typecheck
 npm run dev -- status --project ../some-game
 ```

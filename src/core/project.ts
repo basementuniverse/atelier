@@ -17,8 +17,10 @@ export type FrameStage = 'raw' | 'frames';
  * Where frames are stored. 'unmirrored' keeps a provider's real views of
  * directions the asset mirrors (PixelLab always draws every rotation), for the
  * symmetry check and for switching mirroring off without paying again.
+ * 'base' keeps the normalised frames before the asset's effects (only when it
+ * has some), for walk QA and collision shapes.
  */
-export type FrameStore = FrameStage | 'unmirrored';
+export type FrameStore = FrameStage | 'unmirrored' | 'base';
 
 export type ProvenanceEntry = {
   id: string;
@@ -344,6 +346,22 @@ export class Project {
     if (changed.length) {
       this.record({ assetId: id, op, note: changed.join(', '), affectsExport: affectsExport(changed) });
     }
+    return { asset: this.asset(id), changed };
+  }
+
+  /**
+   * Like editAsset, for values that must be replaced whole rather than
+   * deep-merged (an effect, a variant, a collision shape): `change` edits a
+   * copy of the record.
+   */
+  replaceAsset(id: string, change: (asset: AssetRecord) => void, op: string): { asset: AssetRecord; changed: string[] } {
+    const before = this.asset(id);
+    const next = structuredClone(before);
+    change(next);
+    if (next.id !== id) throw new Error('Asset id cannot be changed');
+    const asset = this.saveAsset(next);
+    const changed = changedPaths(before, asset);
+    if (changed.length) this.record({ assetId: id, op, note: changed.join(', '), affectsExport: affectsExport(changed) });
     return { asset: this.asset(id), changed };
   }
 

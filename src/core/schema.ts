@@ -252,8 +252,87 @@ export const AnimationSpec = z.object({
   contacts: z.array(z.number().int().nonnegative()).optional(),
   /** The prompt / template last used to generate it */
   action: z.string().optional(),
+  /** Made by normalise_frames from another animation through one of the asset's variants (don't edit its frames) */
+  derived: z.object({ from: z.string(), variant: z.string() }).optional(),
 });
 export type AnimationSpec = z.infer<typeof AnimationSpec>;
+
+// -----------------------------------------------------------------------------
+// Effects (deterministic, applied by normalise_frames)
+// -----------------------------------------------------------------------------
+
+export const Hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, '#rrggbb');
+
+export const OutlineEffect = z.object({
+  type: z.literal('outline'),
+  colour: Hex.default('#000000'),
+  /** px */
+  width: z.number().int().min(1).max(8).default(1),
+  /** include diagonal neighbours (a rounder outline); false gives the classic pixel-art outline without corners */
+  corners: z.boolean().default(false),
+  /** recolour the sprite's own edge pixels instead of adding pixels around it (never grows the sprite) */
+  inner: z.boolean().default(false),
+});
+
+export const DropShadowEffect = z.object({
+  type: z.literal('drop_shadow'),
+  /** ellipse: a ground shadow under the pivot (top-down/side games); offset: the sprite's silhouette, shifted (UI, icons) */
+  shape: z.enum(['ellipse', 'offset']).default('ellipse'),
+  colour: Hex.default('#000000'),
+  opacity: z.number().min(0).max(1).default(0.35),
+  /** ellipse size in canvas px (the tool fills these in from the sprite's footprint) */
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  /** ellipse: moves its centre from (pivot.x, baselineY); offset: the shift */
+  offset: Vec2.default({ x: 0, y: 0 }),
+});
+
+export const HitFlashEffect = z.object({
+  type: z.literal('hit_flash'),
+  colour: Hex.default('#ffffff'),
+  /** 1 = flat colour, 0.5 = halfway */
+  strength: z.number().min(0).max(1).default(1),
+});
+
+export const SilhouetteEffect = z.object({
+  type: z.literal('silhouette'),
+  colour: Hex.default('#000000'),
+  opacity: z.number().min(0).max(1).default(1),
+});
+
+export const PaletteSwapEffect = z.object({
+  type: z.literal('palette_swap'),
+  /** from → to, e.g. { "#3b5dc9": "#c93b3b" } */
+  map: z.record(Hex, Hex).default({}),
+  /** colour distance (0–255) within which a pixel counts as a `from` colour; it keeps its offset from it, so shading survives */
+  tolerance: z.number().min(0).max(255).default(0),
+  /** applied to every visible pixel after the map: hue shift in degrees, saturation × , lightness + (−1…1) */
+  hue: z.number().min(-180).max(180).optional(),
+  saturation: z.number().min(0).max(4).optional(),
+  lightness: z.number().min(-1).max(1).optional(),
+});
+
+export const Effect = z.discriminatedUnion('type', [OutlineEffect, DropShadowEffect, HitFlashEffect, SilhouetteEffect, PaletteSwapEffect]);
+export type Effect = z.infer<typeof Effect>;
+export type EffectType = Effect['type'];
+
+/** Extra animations made from others: animation "walk" + variant "hit" → "walk-hit" */
+export const Variant = z.object({
+  effect: Effect,
+  /** source animations (default: every animation that isn't itself derived) */
+  animations: z.array(z.string()).optional(),
+  /** give the variant frames the asset's baked drop shadow too (default: yes, except silhouettes) */
+  shadow: z.boolean().optional(),
+});
+export type Variant = z.infer<typeof Variant>;
+
+/** In canvas pixels (export converts to offsets from the pivot) */
+export const CollisionShape = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('rect'), x: z.number(), y: z.number(), width: z.number().nonnegative(), height: z.number().nonnegative() }),
+  z.object({ type: z.literal('circle'), x: z.number(), y: z.number(), radius: z.number().nonnegative() }),
+  z.object({ type: z.literal('polygon'), points: z.array(Vec2).min(3) }),
+]);
+export type CollisionShape = z.infer<typeof CollisionShape>;
 
 /** 'scene': a mockup or concept image to take apart (decompose_layers, extract_objects), not exported as a sprite */
 export const AssetKind = z.enum(['character', 'object', 'prop', 'tile', 'effect', 'ui', 'scene']);
@@ -275,6 +354,13 @@ export const AssetRecord = z.object({
   mirror: z.record(z.string(), z.string()).default({}),
   animations: z.record(z.string(), AnimationSpec).default({}),
   attachmentPoints: z.record(z.string(), Vec2).default({}),
+  /** Baked into every normalised frame, in a fixed order: palette swap, outline, flash/silhouette, drop shadow */
+  effects: z.array(Effect).default([]),
+  /** suffix → variant: normalise_frames writes <animation>-<suffix> for each source animation */
+  variants: z.record(z.string().regex(/^[a-z0-9][a-z0-9-_]*$/), Variant).default({}),
+  collision: CollisionShape.optional(),
+  /** palette_swap copies: the asset this one's raw frames come from */
+  derivedFrom: z.object({ assetId: z.string() }).optional(),
   status: z.enum(['draft', 'approved', 'rejected']).default('draft'),
   /** Notes from the last human review */
   reviewNotes: z.string().optional(),

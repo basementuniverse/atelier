@@ -4,6 +4,7 @@ import type { Project } from '../core/project.js';
 import type { AssetRecord } from '../core/schema.js';
 import { assembleGrid } from '../image/sheet.js';
 import { previewHtml } from './preview.js';
+import { collisionForExport } from '../core/effects.js';
 
 /** One row of the sheet: an animation in one direction. */
 export type SheetRow = { animation: string; direction: string; files: string[] };
@@ -35,6 +36,7 @@ export function names(assetId: string) {
     sheet: `${assetId}-sheet`,
     atlas: `${assetId}-atlas`,
     sprite: `${assetId}-sprite`,
+    collision: `${assetId}-collision`,
   };
 }
 
@@ -158,6 +160,8 @@ export async function exportAsset(project: Project, assetId: string): Promise<Ex
       processors: [{ name: p.sprite }],
     },
   ];
+  // plain JSON (no processor): the shape relative to the sprite's origin, for the game's own collision code
+  if (asset.collision) items.push({ name: n.collision, type: 'json', args: [collisionForExport(asset, asset.collision)] });
   const contentFile = path.join(outDir, `${asset.id}.content.json`);
   fs.writeFileSync(contentFile, JSON.stringify(items, null, 2) + '\n');
 

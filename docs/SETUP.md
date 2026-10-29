@@ -254,6 +254,14 @@ Put a mockup or concept image of a scene in the game, e.g. `art/style/refs/taver
 
 To fix part of a frame, ask Claude to have you paint a mask: `human_mask` opens the mask painter, and the saved mask goes to `edit_image`.
 
+### 7d. Effects, variants and collision (free, local)
+
+Once an asset is normalised, ask for finishing touches, e.g. "give `hero` a dark outline and a ground shadow, a white hit flash for the walk, a red palette swap called `hero-red`, and a feet collision box":
+
+- `outline` and `drop_shadow` are baked into every frame; `hit_flash` adds `walk-hit` (the game switches to it for a frame or two); `palette_swap` makes `hero-red`, a separate asset to export.
+- They're stored on the asset, so re-normalising or regenerating keeps them. Leave a few pixels of canvas around the sprite for an outline, and below the baseline for a shadow.
+- `collision_shape` is exported as a fourth content item, `hero-collision`. Open the preview page to see it drawn over every animation.
+
 **If something didn't work the first time,** keep `art/assets/<id>/sources/` and ask Claude in Code mode to fix the parsing from it. Every request, response and job payload is saved there.
 
 ## 8. Use the export in the game

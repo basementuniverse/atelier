@@ -76,6 +76,12 @@ describe('MCP server', () => {
         'decompose_layers',
         'extract_objects',
         'human_mask',
+        'outline',
+        'drop_shadow',
+        'hit_flash',
+        'silhouette',
+        'palette_swap',
+        'collision_shape',
       ].sort()
     );
   });
@@ -143,6 +149,38 @@ describe('MCP server', () => {
     });
     const waited = await client.callTool({ name: 'job_wait', arguments: { id, timeoutSec: 5 } });
     expect(textOf(waited)).toMatch(new RegExp(`Pass mask "art/assets/lamp/masks/${id}\\.png" to edit_image`));
+    await client.close();
+  });
+
+  it('adds effects, variants, a palette swap and a collision shape through the tools', async () => {
+    const root = tempDir();
+    const client = await connect(root);
+    await client.callTool({ name: 'project_init', arguments: { name: 'fx', render: 'pixel' } });
+    await client.callTool({ name: 'asset_create', arguments: { id: 'imp', kind: 'character', description: 'imp', canvas: { width: 16, height: 16 }, directions: '1' } });
+    const img = blank(16, 16);
+    fillRect(img, 5, 4, 6, 10, [60, 120, 200]);
+    fs.writeFileSync(path.join(root, 'imp.png'), await encode(img));
+    await client.callTool({ name: 'import_frames', arguments: { assetId: 'imp', animation: 'idle', direction: 'default', files: ['imp.png'] } });
+    await client.callTool({ name: 'normalise_frames', arguments: { assetId: 'imp' } });
+
+    const flash = await client.callTool({ name: 'hit_flash', arguments: { assetId: 'imp' } });
+    expect(textOf(flash)).toMatch(/Variant "hit": idle-hit/);
+    expect((flash.content as any[]).some(c => c.type === 'image')).toBe(true);
+    const shadow = await client.callTool({ name: 'drop_shadow', arguments: { assetId: 'imp' } });
+    expect(textOf(shadow)).toMatch(/Shadow: \d+×\d+ px/);
+    const norm = await client.callTool({ name: 'normalise_frames', arguments: { assetId: 'imp' } });
+    expect(textOf(norm)).toMatch(/idle-hit\/default: 1 frame\(s\), variant "hit" of idle/);
+
+    expect((await client.callTool({ name: 'palette_swap', arguments: { assetId: 'imp' } })).isError).toBe(true);
+    const swap = await client.callTool({ name: 'palette_swap', arguments: { assetId: 'imp', newId: 'imp-red', map: { '#3c78c8': '#c83c3c' } } });
+    expect(textOf(swap)).toMatch(/Created imp-red/);
+
+    const hit = await client.callTool({ name: 'collision_shape', arguments: { assetId: 'imp' } });
+    expect(textOf(hit)).toMatch(/"type":"rect"/);
+    const asset = JSON.parse(textOf(await client.callTool({ name: 'asset_get', arguments: { id: 'imp' } }))).asset;
+    // a character in a 3/4 game gets its feet: the bottom quarter of the 10 px body
+    // (normalising centred the 6 px body on pivot x = 8)
+    expect(asset.collision).toEqual({ type: 'rect', x: 6, y: asset.baselineY - 2, width: 6, height: 3 });
     await client.close();
   });
 

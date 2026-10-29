@@ -16,6 +16,7 @@ import {
   type OpResult,
 } from './pipeline.js';
 import { generateCharacterFromImage } from './generate.js';
+import { applyAssetEffects } from './effects.js';
 import { PixelLabError, extractCharacterId } from '../providers/pixellab.js';
 import { sleep } from '../providers/provider.js';
 import { normaliseFrames, type NormaliseReport } from '../image/normalise.js';
@@ -532,6 +533,10 @@ export type NormaliseResult = {
   report?: NormaliseReport;
   /** palette enforcement: pixels changed (quantise) or worst off-palette share (warn) */
   palette?: { changed?: number; worstOffPalette?: number };
+  /** made from another animation by one of the asset's variants */
+  derived?: { from: string; variant: string };
+  /** problems from the asset's effects (e.g. clipped at the canvas edge) */
+  effects?: string[];
 };
 
 export async function normaliseAsset(
@@ -548,6 +553,8 @@ export async function normaliseAsset(
 
   for (const anim of animations) {
     const dirs = raw[anim];
+    const derived = asset.animations[anim]?.derived;
+    if (!dirs && derived) throw new Error(`"${anim}" is variant "${derived.variant}" of "${derived.from}": normalise "${derived.from}" instead`);
     if (!dirs) throw new Error(`No raw frames for animation "${anim}"`);
     for (const dir of asset.directions) {
       const files = dirs[dir];
@@ -590,6 +597,11 @@ export async function normaliseAsset(
         mirroredFrom: asset.mirror[target],
       });
     }
+  }
+  const fx = await applyAssetEffects(project, asset.id, animations);
+  for (const r of results) r.effects = fx.warnings[`${r.animation}/${r.direction}`];
+  for (const d of fx.derived) {
+    results.push({ animation: d.animation, direction: d.direction, frames: d.frames, derived: { from: d.from, variant: d.variant }, effects: fx.warnings[`${d.animation}/${d.direction}`] });
   }
   project.record({ assetId: asset.id, op: 'normalise_frames', note: animations.join(', ') });
   return results;

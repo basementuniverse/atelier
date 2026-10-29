@@ -101,7 +101,8 @@ export async function qaWalkCycle(
   const stage = opts.stage ?? 'frames';
   const tol = opts.tolerance ?? 1;
   const spec = asset.animations[opts.animation];
-  const onDisk = project.framesOnDisk(asset.id, stage)[opts.animation];
+  // frames before the asset's effects, when it has any (a baked ground shadow would hide where the feet are)
+  const onDisk = (stage === 'frames' ? project.framesOnDisk(asset.id, 'base')[opts.animation] : undefined) ?? project.framesOnDisk(asset.id, stage)[opts.animation];
   if (!onDisk) throw new Error(`No ${stage} frames for "${opts.animation}"${stage === 'frames' ? ' — run normalise_frames first' : ''}`);
   // mirrored directions are flips of their source, so checking the source covers them
   const dirs = (opts.direction ? [opts.direction] : asset.directions.filter(d => !(d in asset.mirror))).filter(d => onDisk[d]);
@@ -292,7 +293,7 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
 
   const walk: WalkCycleReport[] = [];
   for (const [anim, spec] of Object.entries(asset.animations)) {
-    if (!onDisk[anim] || spec.frames < 2) continue;
+    if (!onDisk[anim] || spec.frames < 2 || spec.derived) continue;
     if (spec.contacts?.length || /walk|run/i.test(anim)) {
       for (const r of await qaWalkCycle(project, { assetId, animation: anim, stage })) {
         walk.push(r);
