@@ -15,6 +15,8 @@ import {
   type ResultImage,
   type RotateRequest,
   type Submitted,
+  type Balance,
+  type BalanceMeter,
 } from './provider.js';
 import type { Usage } from '../core/costs.js';
 import { imageSize } from '../image/raw.js';
@@ -80,7 +82,23 @@ export type CharacterRequest = {
   colorImage?: string;
   forceColors?: boolean;
   templateId?: string;
+  /** a preset name, or multipliers in our camelCase (see schema.ts PixelLabProportions) */
+  proportions?: string | { headSize?: number; armsLength?: number; legsLength?: number; shoulderWidth?: number; hipWidth?: number };
 };
+
+/** Our proportions → PixelLab's discriminated { type: 'preset' | 'custom' } object */
+export function proportionsBody(p: CharacterRequest['proportions']): Record<string, unknown> | undefined {
+  if (!p) return undefined;
+  if (typeof p === 'string') return { type: 'preset', name: p };
+  return stripUndefined({
+    type: 'custom',
+    head_size: p.headSize,
+    arms_length: p.armsLength,
+    legs_length: p.legsLength,
+    shoulder_width: p.shoulderWidth,
+    hip_width: p.hipWidth,
+  });
+}
 
 export type AnimateRequest = {
   characterId: string;
@@ -128,6 +146,23 @@ export function pixellabUsage(response: unknown): Usage | undefined {
   if (typeof u.usd === 'number') return { amount: u.usd, unit: 'usd', usd: u.usd };
   if (typeof u.generations === 'number') return { amount: u.generations, unit: 'generations' };
   return undefined;
+}
+
+/**
+ * GET /balance: { credits: { usd }, subscription: { status, plan, generations, total } }.
+ * `generations` is what's left of `total` (seen live: 22 of 40 with 18 used).
+ */
+export function pixellabBalance(raw: unknown): Balance {
+  const r = (raw ?? {}) as Record<string, Record<string, unknown> | undefined>;
+  const meters: BalanceMeter[] = [];
+  const sub = r.subscription;
+  if (sub && typeof sub.generations === 'number') {
+    meters.push({ unit: 'generations', remaining: sub.generations, total: typeof sub.total === 'number' ? sub.total : undefined });
+  }
+  const usd = r.credits?.usd;
+  if (typeof usd === 'number' && (usd > 0 || !meters.length)) meters.push({ unit: 'usd', remaining: usd });
+  const plan = [sub?.plan, sub?.status].filter(v => typeof v === 'string' && v).join(', ') || undefined;
+  return { provider: 'pixellab', plan, meters, url: 'https://www.pixellab.ai/account', raw };
 }
 
 /** The image endpoints spell the top detail level differently from the character endpoints */
@@ -193,8 +228,8 @@ export class PixelLabClient implements Provider {
     return { endpoint, body, response: json, jobs: extractJobs(json), usage: pixellabUsage(json) };
   }
 
-  async balance(): Promise<unknown> {
-    return (await this.request('GET', '/balance')).json;
+  async balance(): Promise<Balance> {
+    return pixellabBalance((await this.request('GET', '/balance')).json);
   }
 
   /** Body for /create-character-with-{4,8}-directions (exported for tests). */
@@ -210,6 +245,7 @@ export class PixelLabClient implements Provider {
       view: req.view,
       seed: req.seed,
       template_id: req.templateId,
+      proportions: proportionsBody(req.proportions),
       color_image: req.colorImage ? b64(req.colorImage) : undefined,
       force_colors: req.forceColors,
     });

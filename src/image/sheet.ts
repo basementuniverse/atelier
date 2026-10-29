@@ -71,7 +71,8 @@ export type ContactRow = {
 
 /**
  * A review image: one labelled row per animation/direction, frames scaled up
- * with nearest-neighbour over a checkerboard, pivot and baseline drawn in.
+ * over a checkerboard (nearest-neighbour, or smoothly for painted styles),
+ * pivot and baseline drawn in.
  */
 export async function contactSheet(
   rows: ContactRow[],
@@ -81,6 +82,8 @@ export async function contactSheet(
     /** Max output width in px; scale is chosen to fit */
     maxWidth?: number;
     title?: string;
+    /** scale up smoothly instead of with hard pixel edges (painted / 3D styles) */
+    smooth?: boolean;
   } = {}
 ): Promise<Buffer> {
   const decoded = await Promise.all(rows.map(r => Promise.all(r.frames.map(f => decode(f)))));
@@ -129,7 +132,7 @@ export async function contactSheet(
       const scaled = await sharp(frame.data, {
         raw: { width: frame.width, height: frame.height, channels: 4 },
       })
-        .resize(frame.width * scale, frame.height * scale, { kernel: 'nearest' })
+        .resize(frame.width * scale, frame.height * scale, { kernel: opts.smooth ? 'lanczos3' : 'nearest' })
         .png()
         .toBuffer();
       composites.push({ input: checkerPng, left: x0, top: y0 });

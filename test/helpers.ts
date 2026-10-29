@@ -7,7 +7,7 @@ export function tempDir(prefix = 'atelier-test-'): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function fillRect(img: Rgba, x: number, y: number, w: number, h: number, rgb: [number, number, number]) {
+export function fillRect(img: Rgba, x: number, y: number, w: number, h: number, rgb: [number, number, number]) {
   for (let yy = y; yy < y + h; yy++) {
     for (let xx = x; xx < x + w; xx++) {
       if (xx < 0 || yy < 0 || xx >= img.width || yy >= img.height) continue;

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Project, type FrameStage } from './project.js';
-import type { AnimationSpec, AssetRecord } from './schema.js';
+import type { AnimationSpec, AssetRecord, PixelLabProportions } from './schema.js';
 import { log, type ProviderName } from './env.js';
 import { ROUTES, type Providers } from '../providers/registry.js';
 import { fromProviderDirection, generatedDirections, toProviderDirection } from './directions.js';
@@ -20,6 +20,7 @@ import { PixelLabError, extractCharacterId } from '../providers/pixellab.js';
 import { sleep } from '../providers/provider.js';
 import { normaliseFrames, type NormaliseReport } from '../image/normalise.js';
 import { decode, encode } from '../image/raw.js';
+import { findStrays, removeComponents } from '../image/strays.js';
 import { contactSheet, sliceGrid, type ContactRow } from '../image/sheet.js';
 import { extractPalette, offPaletteRatio, paletteStrip, quantise, readPaletteFile, writePaletteFile, hex, type RGB } from '../image/palette.js';
 import { animatedGif } from '../image/gif.js';
@@ -77,6 +78,8 @@ export async function generateCharacter(
     animation?: string;
     timeoutSec?: number;
     templateId?: string;
+    /** PixelLab body proportions (default: the style guide's) */
+    proportions?: PixelLabProportions;
     provider?: ProviderName;
   }
 ): Promise<OpResult> {
@@ -112,6 +115,7 @@ export async function generateCharacter(
         mode: pl.characterMode,
         seed: opts.seed,
         templateId: opts.templateId,
+        proportions: opts.proportions ?? pl.proportions,
         outline: pl.outline,
         shading: pl.shading,
         detail: pl.detail,
@@ -197,7 +201,6 @@ async function animatePixelLab(project: Project, providers: Providers, asset: As
   }
   const providerDirs = directionsToGenerate(asset, opts.directions).map(d => toProviderDirection(d)!).filter(Boolean);
   const existingGroup = asset.provider.pixellab?.animationGroups?.[opts.animation];
-  const prefix = project.styleGuide().promptPrefix.trim();
 
   project.updateAsset(asset.id, {
     animations: {
@@ -228,7 +231,8 @@ async function animatePixelLab(project: Project, providers: Providers, asset: As
         return await client.animateCharacter({
           characterId,
           mode: opts.template ? 'template' : 'v3',
-          actionDescription: opts.action ? (prefix ? `${opts.action}. Style: ${prefix}` : opts.action) : undefined,
+          // the character already carries the style, so the prompt describes only the motion
+          actionDescription: opts.action,
           templateAnimationId: opts.template,
           frameCount: frames,
           directions: dirs,
@@ -245,7 +249,9 @@ async function animatePixelLab(project: Project, providers: Providers, asset: As
     }
   };
 
-  let group: string | undefined;
+  // Redoing directions joins the animation's existing group (PixelLab then lists
+  // them as one animation); if PixelLab refuses, the direction starts a new one.
+  let group: string | undefined = existingGroup;
   // Each request is its own op, recorded before it is waited on, so nothing paid for is lost
   const animateOnce = (dirs: string[], animationGroupId?: string) =>
     runOp(project, providers, {
@@ -263,13 +269,12 @@ async function animatePixelLab(project: Project, providers: Providers, asset: As
       },
       onSubmitted: sub => {
         group ??= groupOf(sub.response);
-        const g = group ?? existingGroup;
-        if (g) project.updateAsset(asset.id, { provider: { pixellab: { animationGroups: { [opts.animation]: g } } } });
+        if (group) project.updateAsset(asset.id, { provider: { pixellab: { animationGroups: { [opts.animation]: group } } } });
       },
       extra: sub => ({
         animation: opts.animation,
         characterId,
-        animationGroupId: groupOf(sub.response) ?? existingGroup,
+        animationGroupId: groupOf(sub.response) ?? animationGroupId,
         frameCount: opts.template ? undefined : frames,
         keepFirstFrame: opts.keepFirstFrame,
       }),
@@ -304,11 +309,14 @@ async function animatePixelLab(project: Project, providers: Providers, asset: As
       // may have started the job already, and resending would pay for it twice.
       const refused = e instanceof PixelLabError && e.status >= 400 && e.status < 500;
       if (group && refused) {
-        // joining the group was refused: animate this direction on its own instead
+        // joining the group was refused: animate this direction on its own instead (its group becomes the new one)
         warnings.push(`${labelOf(dirs)}: adding to animation group ${group} failed (${message(e)}); sent on its own.`);
+        const refusedGroup = group;
+        group = undefined;
         try {
           result = await animateOnce(dirs);
         } catch (e2) {
+          group = refusedGroup;
           warnings.push(`${labelOf(dirs)}: animate request failed: ${message(e2)}`);
         }
       } else {
@@ -554,6 +562,7 @@ export async function normaliseAsset(
           baselineY: asset.baselineY,
           align: opts.align ?? 'set',
           tolerance: opts.tolerance,
+          contacts: asset.animations[anim]?.contacts,
           workingScale: style.resolution.workingScale,
           kernel: style.resolution.downscaleKernel,
         }
@@ -584,6 +593,57 @@ export async function normaliseAsset(
   }
   project.record({ assetId: asset.id, op: 'normalise_frames', note: animations.join(', ') });
   return results;
+}
+
+/**
+ * Remove stray fragments (small islands detached from the figure) from raw
+ * frames, then re-normalise the animations that already had normalised frames.
+ * Mirror targets are rebuilt from their cleaned source.
+ */
+export async function cleanStrays(
+  project: Project,
+  opts: { assetId: string; animation?: string; direction?: string; maxShare?: number; dryRun?: boolean }
+): Promise<{ sets: { animation: string; direction: string; frames: number[]; pixels: number }[]; renormalised: string[] }> {
+  const asset = project.asset(opts.assetId);
+  const sets: { animation: string; direction: string; frames: number[]; pixels: number }[] = [];
+  for (const set of stageSets(project, asset.id, 'raw', opts.animation)) {
+    if (opts.direction && set.direction !== opts.direction) continue;
+    if (set.direction in asset.mirror) continue;
+    const out: Buffer[] = [];
+    const touched: number[] = [];
+    let pixels = 0;
+    for (const [i, f] of set.files.entries()) {
+      const img = await decode(f);
+      const strays = findStrays(img, { maxShare: opts.maxShare });
+      if (!strays.length) {
+        out.push(fs.readFileSync(f));
+        continue;
+      }
+      touched.push(i);
+      pixels += strays.reduce((t, c) => t + c.area, 0);
+      out.push(await encode(removeComponents(img, strays)));
+    }
+    if (!touched.length) continue;
+    sets.push({ animation: set.animation, direction: set.direction, frames: touched, pixels });
+    if (!opts.dryRun) project.writeFrames(asset.id, 'raw', set.animation, set.direction, out);
+  }
+  const renormalised: string[] = [];
+  if (!opts.dryRun && sets.length) {
+    const animations = [...new Set(sets.map(s => s.animation))];
+    for (const anim of animations) await applyMirror(project, asset, 'raw', anim);
+    project.record({
+      assetId: asset.id,
+      op: 'clean_strays',
+      note: sets.map(s => `${s.animation}/${s.direction}: ${s.pixels} px in frame(s) ${s.frames.map(i => i + 1).join(', ')}`).join('; '),
+    });
+    const normalised = project.framesOnDisk(asset.id, 'frames');
+    for (const anim of animations) {
+      if (!normalised[anim]) continue;
+      await normaliseAsset(project, { assetId: asset.id, animation: anim });
+      renormalised.push(anim);
+    }
+  }
+  return { sets, renormalised };
 }
 
 export async function assetContactSheet(
@@ -622,6 +682,7 @@ export async function assetContactSheet(
     pivot: stage === 'frames' ? asset.pivot : undefined,
     baselineY: stage === 'frames' ? asset.baselineY : undefined,
     maxWidth: opts.maxWidth,
+    smooth: project.styleGuide().render !== 'pixel',
   });
 }
 
@@ -723,7 +784,7 @@ export async function extractPaletteTo(
   if (opts.apply) {
     project.updateStyleGuide({ palette: { file: `${name}.hex` }, providerStyle: { pixellab: { colorImage: `${name}.png` } } });
   }
-  project.record({ assetId: opts.assetId, op: 'palette_extract', note: `${colours.length} colours → ${project.rel(hexFile)}${opts.apply ? ' (applied)' : ''}` });
+  project.record({ assetId: opts.assetId, op: 'palette_extract', note: `${colours.length} colours → ${project.rel(hexFile)}${opts.apply ? ' (applied)' : ''}`, affectsExport: false });
   return { colours: colours.map(hex), hexFile, pngFile };
 }
 
@@ -745,7 +806,12 @@ export async function previewGif(
   const spec = asset.animations[opts.animation];
   const gif = await animatedGif(
     files.map(f => fs.readFileSync(f)),
-    { fps: spec?.fps ?? 10, scale: opts.scale ?? Math.max(1, Math.floor(256 / asset.canvas.width)), loop: (spec?.mode ?? 'repeat') === 'repeat' }
+    {
+      fps: spec?.fps ?? 10,
+      scale: opts.scale ?? Math.max(1, Math.floor(256 / asset.canvas.width)),
+      loop: (spec?.mode ?? 'repeat') === 'repeat',
+      smooth: project.styleGuide().render !== 'pixel',
+    }
   );
   const dir = path.join(project.exportDir(), asset.id);
   fs.mkdirSync(dir, { recursive: true });

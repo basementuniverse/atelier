@@ -279,6 +279,16 @@ export class AtelierDb {
     }));
   }
 
+  /** USD spent with one provider (estimated where needed), optionally since an ISO time */
+  usdSince(provider: string, since?: string): number {
+    const row = (
+      since
+        ? this.db.prepare('SELECT SUM(COALESCE(usd, 0)) u FROM ledger WHERE provider = ? AND time >= ?').get(provider, since)
+        : this.db.prepare('SELECT SUM(COALESCE(usd, 0)) u FROM ledger WHERE provider = ?').get(provider)
+    ) as Row | undefined;
+    return Number(row?.u ?? 0);
+  }
+
   /** Spend totals: USD (estimated where needed) and raw amounts per "<provider>:<unit>" */
   spend(sessionId?: string): { usd: number; units: Record<string, number>; calls: number } {
     const rows = (

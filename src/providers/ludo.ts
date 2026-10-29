@@ -15,6 +15,7 @@ import {
   type ResultImage,
   type RotateRequest,
   type Submitted,
+  type Balance,
 } from './provider.js';
 import type { Usage } from '../core/costs.js';
 
@@ -91,6 +92,29 @@ const KIND_TO_IMAGE_TYPE: Record<NonNullable<ImageRequest['kind']>, string> = {
 
 /** Frame counts Ludo's animate endpoints accept (square grids) */
 const LUDO_FRAMES = [4, 9, 16, 25, 36, 49, 64];
+
+/**
+ * GET /assets/account: credits { available, plan_credits, used, extra, resets_at (unix s) }.
+ * available = plan_credits − used + extra, so the total is available + used.
+ */
+export function ludoBalance(raw: unknown): Balance {
+  const r = (raw ?? {}) as Record<string, Record<string, unknown> | undefined>;
+  const c = r.credits ?? {};
+  const num = (v: unknown) => (typeof v === 'number' ? v : undefined);
+  const available = num(c.available);
+  const used = num(c.used);
+  const planCredits = num(c.plan_credits);
+  const total = available != null && used != null ? available + used : planCredits != null ? planCredits + (num(c.extra) ?? 0) : undefined;
+  const resets = num(c.resets_at);
+  return {
+    provider: 'ludo',
+    plan: typeof r.plan?.name === 'string' ? r.plan.name : undefined,
+    meters: available != null ? [{ unit: 'credits', remaining: available, total, resetsAt: resets ? new Date(resets * 1000).toISOString() : undefined }] : [],
+    note: c.paused ? 'credits are paused' : undefined,
+    url: typeof (raw as Record<string, unknown>)?.billing_url === 'string' ? String((raw as Record<string, unknown>).billing_url) : 'https://app.ludo.ai/account/billing',
+    raw,
+  };
+}
 
 export function ludoUsage(response: unknown): Usage | undefined {
   const c = (response as Record<string, unknown> | undefined)?.credits_charged;
@@ -170,8 +194,8 @@ export class LudoClient implements Provider {
     return { endpoint, body, response, jobs, usage: ludoUsage(response) };
   }
 
-  async balance(): Promise<unknown> {
-    return this.request('GET', '/assets/account');
+  async balance(): Promise<Balance> {
+    return ludoBalance(await this.request('GET', '/assets/account'));
   }
 
   /** waitSec > 0 long-polls: Ludo holds the request until the job finishes or the wait runs out */

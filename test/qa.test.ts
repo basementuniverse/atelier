@@ -3,11 +3,11 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { Project } from '../src/core/project.js';
-import { extractPaletteTo, importFrames, normaliseAsset, previewGif, quantiseAsset, retimeAnimation } from '../src/core/ops.js';
+import { cleanStrays, extractPaletteTo, importFrames, normaliseAsset, previewGif, quantiseAsset, retimeAnimation } from '../src/core/ops.js';
 import { qaReport, qaWalkCycle } from '../src/core/qa.js';
 import { extractPalette, offPaletteRatio, quantise, readPaletteFile, type RGB } from '../src/image/palette.js';
 import { blank, decode, encode } from '../src/image/raw.js';
-import { figurePng, tempDir, walkFrames } from './helpers.js';
+import { figure, figurePng, fillRect, tempDir, walkFrames } from './helpers.js';
 
 async function walkingAsset(frames: Buffer[]) {
   const project = new Project(tempDir());
@@ -81,6 +81,23 @@ describe('walk-cycle QA', () => {
     expect(r.issues.filter(i => i.level !== 'info')).toEqual([]);
   });
 
+  it('records the contacts it suggests when none are set', async () => {
+    // feet planted on frames 0 and 4; the rest bob 2px up
+    const frames: Buffer[] = [];
+    for (let i = 0; i < 8; i++) frames.push(await figurePng({ size: 32, phase: (i / 8) * Math.PI * 2, oy: i % 4 === 0 ? 0 : -2 }));
+    const project = await walkingAsset(frames);
+    const [r] = await qaWalkCycle(project, { assetId: 'hero', animation: 'walk' });
+    expect(r.suggestedContacts).toEqual([0, 4]);
+    expect(project.asset('hero').animations.walk.contacts).toEqual([0, 4]);
+    expect(r.issues.map(i => i.message).join('\n')).toMatch(/recorded frames 0, 4 as the foot plants/);
+    expect(project.provenance('hero').at(-1)).toMatchObject({ op: 'qa_contacts', affectsExport: false });
+    // the planted frames stand on the baseline, so there's nothing to flag
+    expect(r.contactDrift).toEqual([]);
+    const [again] = await qaWalkCycle(project, { assetId: 'hero', animation: 'walk' });
+    expect(again.contactDrift.map(c => c.driftY)).toEqual([0, 0]);
+    expect(again.issues.filter(i => i.level !== 'info')).toEqual([]);
+  });
+
   it('flags floating contact frames, a loop seam jump and silhouette popping', async () => {
     const frames = await walkFrames(6, 32);
     frames[5] = await figurePng({ size: 48, canvas: 32, oy: 0 }); // much bigger last frame
@@ -127,5 +144,26 @@ describe('GIF and retime', () => {
     expect(spec).toMatchObject({ frames: 4, fps: 6 });
     expect(project.listFrameFiles('hero', 'frames', 'walk', 'default')).toHaveLength(4);
     expect(project.listFrameFiles('hero', 'raw', 'walk', 'default')).toHaveLength(4);
+  });
+});
+
+describe('stray fragments', () => {
+  it('reports detached specks and removes them', async () => {
+    const frames = await walkFrames(4, 32);
+    const speck = figure({ size: 32, phase: Math.PI });
+    fillRect(speck, 3, 30, 2, 1, [128, 128, 128]); // a grey sliver beside the feet
+    frames[2] = await encode(speck);
+    const project = await walkingAsset(frames);
+    const qa = await qaReport(project, 'hero');
+    expect(qa.issues.map(i => i.message).join('\n')).toMatch(/detached specks \(2 px\) in frame\(s\) 3; clean_strays/);
+
+    const dry = await cleanStrays(project, { assetId: 'hero', dryRun: true });
+    expect(dry.sets).toEqual([{ animation: 'walk', direction: 'default', frames: [2], pixels: 2 }]);
+    expect(dry.renormalised).toEqual([]);
+
+    const r = await cleanStrays(project, { assetId: 'hero' });
+    expect(r.renormalised).toEqual(['walk']);
+    expect((await qaReport(project, 'hero')).issues.filter(i => /specks/.test(i.message))).toEqual([]);
+    expect(project.provenance('hero').map(e => e.op)).toContain('clean_strays');
   });
 });

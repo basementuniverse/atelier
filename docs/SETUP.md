@@ -41,7 +41,7 @@ Check that `.env` is **not** in the commit (`git ls-files | grep env` should lis
 cd ~/Projects/atelier
 npm install      # installs dependencies and builds dist/ (the "prepare" script)
 npm run prepare  # only if ignore-scripts=true or for some other reason the "prepare" script wasn't run automatically
-npm test         # 81 tests, no network needed
+npm test         # 98 tests, no network needed
 npm link         # puts the `atelier` command on your PATH
 atelier          # prints help
 ```
@@ -101,14 +101,30 @@ ChatGPT Plus doesn't include API access. The API is billed separately, pay as yo
 5. **Create a key.** Go to *API keys* → **Create new secret key** → name it `atelier`. Keep it in the default project, or make an `atelier` project for separate usage tracking → copy it.
 6. In `.env`: `OPENAI_API_KEY=sk-...`
 
-OpenAI has no balance endpoint for API keys, so check spend on the platform's *Usage* page. Atelier also records each call's cost from its token usage (`usage_report`).
+OpenAI can't report a prepaid balance to API keys. To get a balance bar anyway, add what you topped up and when to `.env`:
+
+```bash
+OPENAI_PREPAID_USD=10
+OPENAI_PREPAID_SINCE=2026-10-20
+```
+
+Atelier then shows the prepaid amount minus the OpenAI spend it recorded for that game since that date (its cost ledger, from token usage), marked as an estimate. It doesn't see spend from other games or other apps. For the real figure, also create an **admin key** (*Settings → Organization → Admin keys*, read-only is enough) and add `OPENAI_ADMIN_KEY=sk-admin-...`: Atelier then subtracts the organisation's spend from OpenAI's Costs API instead. Top up again → update both values.
 
 ### 4d. Optional settings
 
 - `REPLICATE_API_TOKEN`: Phase 2 (layer decomposition). Get it from <https://replicate.com/account/api-tokens>.
 - `ATELIER_GAME_COMPONENTS=/home/gordon/Projects/game-components`: preview pages fall back to these `build/` files when a game has no `node_modules` copy of the packages.
 
-### 4e. Budgets (recommended before the first paid run)
+### 4e. Checking balances
+
+```bash
+atelier balance            # a bar per provider: what's left of the allowance, and when it renews
+atelier balance --json     # the same, plus each provider's raw response
+```
+
+The web app's dashboard shows the same bars. Balance checks are free at every provider.
+
+### 4f. Budgets (recommended before the first paid run)
 
 Budgets live in each game's `art/atelier.json` and apply per session (one MCP server process). Ask Claude to set them, e.g. "set Atelier's budget to $3 per session and 100 Ludo credits", or edit the file:
 
@@ -135,7 +151,12 @@ Then create the `art/` folder. Claude can do this through the `project_init` too
 
 ```bash
 atelier init --render pixel        # or painted / prerendered-3d
+atelier init --render pixel --mirror generate   # draw every direction instead of flipping
 ```
+
+**Mirroring.** By default the east-facing directions (e, ne, se) are flipped copies of the west-facing ones. They are never generated, which saves credits, but the flip swaps left and right: a staff in the right hand ends up in the left. If your characters are mostly one-sided (weapons in one hand, a cape over one shoulder), set `defaults.mirror` to `"generate"` in `art/atelier.json` (or use `--mirror generate`) so every direction is drawn. Either way you can choose per asset ("make the hero draw every direction"), and Claude warns when a character it just generated doesn't look symmetric. With PixelLab, switching an asset to `generate` afterwards reuses the east views PixelLab already drew; only animations cost more.
+
+**Canvas sizes.** Pixel art can use small canvases (32–64 px). Painted and 3D styles are drawn at about 1024 px and shrunk to the canvas, so at 64×64 most of the detail is lost: use 128 or more.
 
 Check `art/` into the game's git. `art/.gitignore` already excludes the bulky `assets/*/sources/` downloads.
 
@@ -177,7 +198,7 @@ Desktop apps often don't inherit your shell's PATH (common with nvm). If the ser
 
 ### The companion web app
 
-The MCP server also serves a small web app on `127.0.0.1`. Each game gets its own port, worked out from the project's path (somewhere in 4870–4969), so its URL stays the same between sessions. It has a dashboard (spend, caps, balances, jobs), an inbox of things waiting for you, a gallery for picking variations, and an asset page with playback, onion skin, and click-to-place pivot, baseline and attachment points.
+The MCP server also serves a small web app on `127.0.0.1`. Each game gets its own port, worked out from the project's path (somewhere in 4870–4969), so its URL stays the same between sessions. It has a dashboard (spend, caps, balance bars, jobs), an inbox of things waiting for you, a gallery for picking variations, and an asset page with playback, onion skin, and click-to-place pivot, baseline and attachment points.
 
 - Claude gives you the link and opens it in the desktop app's built-in browser when it needs you (`human_pick`, `human_review`). You can also open it yourself in any browser.
 - With several games open, the project name at the top of the page is a switcher: it lists the other running games and how many requests are waiting in each. The Inbox also says when something is waiting in another game.
@@ -196,10 +217,10 @@ In a game with `render: pixel`, ask Claude something like:
 
 What happens:
 
-1. `generate_character` returns a contact sheet of the standing poses. Mirrored directions show "⇋w" etc.
+1. `generate_character` returns a contact sheet of the standing poses. Mirrored directions show "⇋w" etc. If the character doesn't look symmetric, Claude says so and asks before animating. For a stocky or stylised body, ask for PixelLab `proportions` (e.g. "short legs, broad shoulders", or the `chibi` preset).
 2. `animate_from_prompt` generates only the directions that aren't mirrored. If it takes longer than the timeout, Claude calls `job_wait` later.
 3. `normalise_frames` reports drift. The blue cross is the pivot (where `sprite.position` lands) and the red line is the baseline.
-4. `qa_report` / `qa_walk_cycle` check foot contacts, the loop seam and silhouette wobble.
+4. `qa_report` / `qa_walk_cycle` check foot contacts, the loop seam, silhouette wobble, detached specks (`clean_strays` removes them) and mirroring. The first walk QA records the foot-contact frames it finds on the asset.
 5. `human_review` opens the asset page in the built-in browser. Scrub through the frames, tick the contact frames, and drag the pivot if needed. Then approve, or request changes with a note.
 6. `export_asset` writes `art/exports/hero/`. Open `hero.preview.html` to see every animation playing.
 
@@ -208,7 +229,7 @@ What happens:
 In a game with `render: painted`, the same request routes to Ludo:
 
 1. `generate_character` draws the front view, then rotates it into the other directions. Ask for `generate_variations` + `human_pick` first if you want to choose the look from several candidates.
-2. `animate_from_prompt` animates each direction's standing pose into a sprite sheet, which is sliced into frames.
+2. `animate_from_prompt` animates each direction's standing pose into a sprite sheet, which is sliced into frames. Ludo picks the frame count (4, 9, 16…); keep it and change the fps rather than resampling, which can make the loop hitch.
 3. Normalise, QA, review and export as above.
 
 **If something didn't work the first time,** keep `art/assets/<id>/sources/` and ask Claude in Code mode to fix the parsing from it. Every request, response and job payload is saved there.
@@ -271,4 +292,7 @@ Then restart the MCP server: restart Claude Code, or toggle the server in Deskto
 | "returned no images" / missing directions | A response shape mismatch. The raw responses are in `art/assets/<id>/sources/<genId>/`. Hand that folder to Claude to fix. |
 | Preview page is blank | Open the browser console. If the scripts didn't load, install the packages in the game or set `ATELIER_GAME_COMPONENTS`. |
 | Server won't start from Desktop | Use the absolute-path config in step 6. |
+| "may not be symmetric" | The character looks one-sided, but its east-facing directions are flips. Ask Claude to `asset_set_mirror` it to `generate` if that matters. |
+| "detached specks" in QA | Small loose pixels (e.g. a sliver under the feet). Ask Claude to run `clean_strays`; check nothing intended (a sparkle) went too. |
+| "changed since export" on an asset | It was edited after its last export. Export it again. |
 | Garbled MCP output | Something wrote to stdout. Atelier logs only to stderr; check any local changes. |

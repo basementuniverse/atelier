@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import type { Project } from '../core/project.js';
 import { ATELIER_ROOT, keyStatus, log } from '../core/env.js';
+import { balances } from '../core/balance.js';
 import { budgetStatus } from '../core/costs.js';
 import { cancelRequest, submitRequest } from '../core/human.js';
 import { listCandidates } from '../core/generate.js';
@@ -142,16 +143,8 @@ export async function startWebServer(
     }
     if (resource === 'balance' && method === 'GET') {
       if (!balanceCache || Date.now() - balanceCache.time > 60_000 || query.get('refresh')) {
-        const value: Record<string, unknown> = {};
-        for (const name of IMAGE_PROVIDERS) {
-          if (!providers.has(name)) continue;
-          try {
-            value[name] = redactImages(await providers.get(name).balance());
-          } catch (e) {
-            value[name] = { error: e instanceof Error ? e.message : String(e) };
-          }
-        }
-        balanceCache = { time: Date.now(), value };
+        const list = await balances(providers, IMAGE_PROVIDERS.filter(n => providers.has(n)), { project });
+        balanceCache = { time: Date.now(), value: redactImages(list) };
       }
       return balanceCache.value;
     }
@@ -190,12 +183,15 @@ export async function startWebServer(
           animations: Object.keys(a.animations),
           directions: a.directions,
           thumbnail: thumbnail(a.id),
+          export: project.exportState(a.id),
         }));
       }
       if (!id || !project.hasAsset(id)) throw new HttpError(404, `No asset ${id}`);
       if (!sub && method === 'GET') {
         return {
           asset: project.asset(id),
+          render: project.styleGuide().render,
+          export: project.exportState(id),
           frames: framesOf(id, 'frames'),
           raw: framesOf(id, 'raw'),
           candidates: listCandidates(project, id).map(c => ({ ...c, files: c.files.map(fileUrl) })),
@@ -203,10 +199,7 @@ export async function startWebServer(
         };
       }
       if (!sub && method === 'PATCH') {
-        const patch = AssetPatch.parse(body);
-        const next = project.updateAsset(id, patch);
-        project.record({ assetId: id, op: 'web_edit', note: Object.keys(patch).join(', ') });
-        return next;
+        return project.editAsset(id, AssetPatch.parse(body), 'web_edit').asset;
       }
       if (sub === 'normalise' && method === 'POST') {
         const results = await normaliseAsset(project, { assetId: id });

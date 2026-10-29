@@ -46,6 +46,13 @@ export function getKey(provider: ProviderName): string | undefined {
   return value ? value : undefined;
 }
 
+/** A non-key setting from .env (or the environment), e.g. OPENAI_PREPAID_USD */
+export function getSetting(name: string): string | undefined {
+  loadEnv();
+  const value = process.env[name]?.trim();
+  return value ? value : undefined;
+}
+
 export function requireKey(provider: ProviderName): string {
   const value = getKey(provider);
   if (!value) {

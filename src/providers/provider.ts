@@ -104,10 +104,33 @@ export type AnimateImageRequest = {
   pixel?: boolean;
 };
 
+/** One quantity left on an account, e.g. generations or credits */
+export type BalanceMeter = {
+  unit: 'usd' | 'credits' | 'generations';
+  remaining: number;
+  /** what remaining is out of (plan allowance plus extras), when known */
+  total?: number;
+  /** ISO time the allowance renews */
+  resetsAt?: string;
+  /** set when the figure is Atelier's estimate rather than the provider's: how it was worked out */
+  estimate?: string;
+};
+
+/** A provider's balance in one shape, with the provider's own response kept as raw */
+export type Balance = {
+  provider: ProviderName;
+  plan?: string;
+  meters: BalanceMeter[];
+  note?: string;
+  /** where to top up or see usage */
+  url?: string;
+  raw: unknown;
+};
+
 export interface Provider {
   readonly name: ProviderName;
   readonly capabilities: readonly Capability[];
-  balance(): Promise<unknown>;
+  balance(): Promise<Balance>;
   getJob(id: string): Promise<JobState>;
   waitForJobs(jobIds: string[], timeoutMs: number, onProgress?: (done: number, total: number) => void): Promise<PollResult>;
   cancelJob(id: string): Promise<void>;

@@ -34,7 +34,9 @@ describe('normaliseFrames', () => {
     ];
     const set = await normaliseFrames(inputs, { canvas, pivot, baselineY, tolerance: 0.5 });
     expect(set.report.bounceY).toBe(2);
-    expect(set.report.frames.some(f => f.flags.some(x => x.includes('floats')))).toBe(true);
+    // the planted frames stand on the baseline and the raised ones bob above it, unflagged
+    expect(set.report.frames.map(f => f.driftY)).toEqual([0, -2, 0, -2]);
+    expect(set.report.frames.every(f => !f.flags.length)).toBe(true);
 
     const each = await normaliseFrames(inputs, { canvas, pivot, baselineY, align: 'frame' });
     expect(each.report.bounceY).toBe(0);

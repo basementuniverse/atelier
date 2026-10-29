@@ -55,11 +55,11 @@ Without `npm link`: `"command": "node", "args": ["/home/gordon/Projects/atelier/
 ## The workflow
 
 1. `project_init`, then `style_guide_update` (render, prompt prefix, `providerStyle.pixellab/ludo/openai`, `resolution`, palette), and `project_config_update` for budgets.
-2. `asset_create` with a canvas, directions (`"8"`, `"4"`, `"side"`, `"1"` or a list) and mirroring. By default east-facing directions are flips of west-facing ones, which saves generations. Turn it off (`mirror: false`) for asymmetric designs, e.g. a sword in one hand.
+2. `asset_create` with a canvas, directions (`"8"`, `"4"`, `"side"`, `"1"` or a list) and mirroring. By default east-facing directions are flips of west-facing ones, which saves generations; `mirror: "generate"` draws every direction for asymmetric designs, e.g. a sword in one hand. The project default is `defaults.mirror` in `atelier.json`, `asset_set_mirror` changes an existing asset, and Atelier warns when a character it generated doesn't look symmetric.
 3. `generate_character` gives single-frame poses in every direction (animation `stand`). PixelLab makes a persistent character; other providers draw the front view and rotate it. Or use `generate_variations` → `candidate_select` / `human_pick` → `generate_rotation` to choose the look first.
 4. `animate_from_prompt` with `{ animation: "walk", action: "...", frames: 8 }`, or a PixelLab template such as `walking-8-frames`. Ludo animates each direction's standing pose instead. `animate_from_keyframes` interpolates between frames.
 5. `normalise_frames` aligns each set to the pivot and baseline. It returns a drift report and a contact sheet with the pivot (blue) and baseline (red), and quantises to the palette if the style guide says so.
-6. `qa_report` / `qa_walk_cycle` check it; `human_review` asks you to approve it in the web app.
+6. `qa_report` / `qa_walk_cycle` check it (`clean_strays` removes detached specks); `human_review` asks you to approve it in the web app.
 7. `export_asset` writes `exports/<id>/<id>.png`, `<id>.content.json` and `<id>.preview.html`. `export_project` exports everything and writes a combined `exports/content.json`.
 
 `import_frames` brings in existing PNGs or slices a sprite sheet, so steps 5–7 work on art from anywhere. `edit_image`, `remove_background`, `quantise_palette`, `palette_extract`, `animate_retime` and `preview_gif` work on any asset.
@@ -68,7 +68,7 @@ Long generations don't block. If a provider is still working when `timeoutSec` r
 
 ### The web app
 
-The MCP server serves a companion app on `http://127.0.0.1`, on a stable port per game (4870–4969; the page header switches between running games). It has a dashboard (spend, caps, jobs, ledger), an inbox, a gallery for `human_pick`, and an asset page for `human_review` (playback, onion skin, click to place pivot/baseline/attachment points, approve). Claude opens it in the built-in browser when it needs you. `atelier web` runs it without the MCP server.
+The MCP server serves a companion app on `http://127.0.0.1`, on a stable port per game (4870–4969; the page header switches between running games). It has a dashboard (spend, caps, balance bars, jobs, ledger), an inbox, a gallery for `human_pick`, and an asset page for `human_review` (playback, onion skin, click to place pivot/baseline/attachment points, approve). Claude opens it in the built-in browser when it needs you. `atelier web` runs it without the MCP server.
 
 ### Using an export in a game
 
@@ -95,7 +95,7 @@ Open `<id>.preview.html` straight from disk to see every animation playing throu
 ## CLI
 
 ```
-atelier mcp | web | init | status | normalise <asset> | sheet <asset> | qa <asset> | export <asset> | export-project | usage | balance [provider]   [--project <dir>]
+atelier mcp | web | init | status | normalise <asset> | sheet <asset> | qa <asset> | export <asset> | export-project | usage | balance [provider] [--json]   [--project <dir>]
 ```
 
 ## Development

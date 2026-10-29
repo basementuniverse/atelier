@@ -15,6 +15,8 @@ export type NormaliseOptions = {
   kernel?: 'nearest' | 'lanczos3' | 'mitchell';
   /** Pixels of drift before a frame is flagged */
   tolerance?: number;
+  /** 'set': frames where a foot is planted (0-based); they stand on the baseline */
+  contacts?: number[];
   alphaThreshold?: number;
 };
 
@@ -47,6 +49,25 @@ function median(values: number[]): number {
 }
 
 const centreX = (b: BBox) => (b.left + b.right) / 2;
+
+/**
+ * The row a set stands on: the contact frames' lowest rows when known, else the
+ * lowest row that at least a quarter of the frames reach (within tolerance).
+ * A walk's planted frames are its lowest, and the rest bob above them; the
+ * median would put the bob on the baseline and sink the planted feet. Needing
+ * several frames keeps one outlier (a staff swung low, a stray speck) from
+ * lifting the whole set.
+ */
+export function groundRow(boxes: (BBox | null)[], tolerance: number, contacts?: number[]): number {
+  const bottoms = boxes.filter((b): b is BBox => !!b).map(b => b.bottom);
+  const planted = (contacts ?? []).map(i => boxes[i]?.bottom).filter((b): b is number => b !== undefined);
+  if (planted.length) return median(planted);
+  const need = Math.max(1, Math.ceil(bottoms.length / 4));
+  for (const b of [...new Set(bottoms)].sort((x, y) => y - x)) {
+    if (bottoms.filter(v => v <= b && v >= b - tolerance).length >= need) return b;
+  }
+  return median(bottoms);
+}
 
 export async function normaliseFrames(
   inputs: Buffer[],
@@ -82,7 +103,7 @@ export async function normaliseFrames(
   if (align === 'set' && nonEmpty.length) {
     setOffset = {
       x: Math.round(opts.pivot.x - median(nonEmpty.map(centreX))),
-      y: Math.round(opts.baselineY - median(nonEmpty.map(b => b.bottom))),
+      y: Math.round(opts.baselineY - groundRow(boxes, tolerance, opts.contacts)),
     };
   }
 
@@ -133,7 +154,8 @@ export async function normaliseFrames(
         `content ${contentSize.width}×${contentSize.height} is larger than the canvas ${opts.canvas.width}×${opts.canvas.height}`
       );
     }
-    if (Math.abs(driftY) > tolerance) {
+    // In a set, frames above the ground are the motion (a walk's bob, a jump), not a fault
+    if (driftY > tolerance || (align === 'frame' && -driftY > tolerance)) {
       flags.push(driftY < 0 ? `floats ${-driftY}px above baseline` : `sinks ${driftY}px below baseline`);
     }
 

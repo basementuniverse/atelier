@@ -81,9 +81,14 @@ function App() {
   const instances = useApi('instances', { interval: 10000 });
   const page = route[0] ?? '';
   const name = status.data?.project.name ?? '';
+  const render = status.data?.style.render;
   useEffect(() => {
     if (name) document.title = `${name} · Atelier`;
   }, [name]);
+  // pixel art is enlarged with hard edges; painted styles are smoothed (style.css)
+  useEffect(() => {
+    if (render) document.documentElement.dataset.render = render;
+  }, [render]);
   let body;
   if (page === '') body = html`<${Dashboard} status=${status} />`;
   else if (page === 'inbox') body = html`<${Inbox} others=${(instances.data ?? []).filter(i => !i.self && i.openRequests)} />`;
@@ -116,16 +121,6 @@ function Dashboard({ status }) {
   const s = status.data;
   const jobs = useApi('jobs?limit=15', { interval: 5000 });
   const ledger = useApi('ledger?limit=15', { interval: 10000 });
-  const [balance, setBalance] = useState();
-  const [balanceError, setBalanceError] = useState();
-  const checkBalance = async () => {
-    setBalanceError(undefined);
-    try {
-      setBalance(await api('balance?refresh=1'));
-    } catch (e) {
-      setBalanceError(e.message);
-    }
-  };
   if (!s) return html`<p class="muted">Loading…</p>`;
   const b = s.budget;
   return html`
@@ -152,11 +147,6 @@ function Dashboard({ status }) {
         <dl class="kv">
           ${Object.entries(s.keys).map(([k, v]) => html`<dt>${k}</dt><dd>${v ? 'key set' : html`<span class="muted">no key</span>`}</dd>`)}
         </dl>
-        <div class="row" style="margin-top:10px">
-          <button onClick=${checkBalance}>Check balances</button>
-        </div>
-        ${balanceError && html`<p class="error-box">${balanceError}</p>`}
-        ${balance && html`<pre style="font-size:12px;white-space:pre-wrap">${JSON.stringify(balance, null, 2)}</pre>`}
       </div>
       <div class="card">
         <h2>Work</h2>
@@ -168,6 +158,7 @@ function Dashboard({ status }) {
         </dl>
       </div>
     </div>
+    <${Balances} />
     <div class="grid" style="margin-top:16px;grid-template-columns:repeat(auto-fill,minmax(480px,1fr))">
       <div class="card">
         <h2>Recent jobs</h2>
@@ -199,6 +190,50 @@ function Dashboard({ status }) {
           )}
         </table>
       </div>
+    </div>
+  `;
+}
+
+const fmtAmount = (unit, n) => (unit === 'usd' ? fmtUsd(n) : `${Math.round(n * 100) / 100} ${unit}`);
+
+/** One bar per provider meter: what's left of the allowance (checking is free at every provider) */
+function Balances() {
+  const [path, setPath] = useState('balance');
+  const balance = useApi(path);
+  const refresh = () => (path === 'balance' ? setPath('balance?refresh=1') : balance.reload());
+  return html`
+    <div class="card" style="margin-top:16px">
+      <div class="row" style="justify-content:space-between">
+        <h2 style="margin:0">Balances</h2>
+        <button onClick=${refresh}>Refresh</button>
+      </div>
+      ${balance.error && html`<p class="error-box">${balance.error}</p>`}
+      ${!balance.data && !balance.error && html`<p class="muted">Checking…</p>`}
+      ${balance.data && !balance.data.length && html`<p class="muted">No provider keys are set.</p>`}
+      ${(balance.data ?? []).map(
+        b => html`<div class="balance">
+          <div class="balance-head">
+            <strong>${b.provider}</strong>
+            ${b.plan && html`<span class="muted">${b.plan}</span>`}
+            ${b.url && html`<a class="muted" href=${b.url} target="_blank" rel="noreferrer">account</a>`}
+          </div>
+          ${b.error && html`<p class="error-box">${b.error}</p>`}
+          ${(b.meters ?? []).map(m => {
+            const pct = m.total ? Math.max(0, Math.min(100, (m.remaining / m.total) * 100)) : undefined;
+            return html`<div class="meter">
+              <div class="bar" title=${pct != null ? `${Math.round(pct)}% left` : ''}>
+                <div class=${`fill${pct != null && pct < 15 ? ' low' : ''}${m.estimate ? ' estimate' : ''}`} style=${`width:${pct ?? 100}%`}></div>
+              </div>
+              <div class="muted">
+                ${fmtAmount(m.unit, m.remaining)} ${m.total != null ? `of ${fmtAmount(m.unit, m.total)} ` : ''}left
+                ${m.resetsAt && ` · renews ${new Date(m.resetsAt).toLocaleDateString()}`}
+                ${m.estimate && html` · <span title=${m.estimate}>estimate</span>`}
+              </div>
+            </div>`;
+          })}
+          ${b.note && html`<div class="muted" style="font-size:12px">${b.note}</div>`}
+        </div>`
+      )}
     </div>
   `;
 }
@@ -263,6 +298,7 @@ function Assets() {
             <strong>${a.id}</strong><span class=${`pill ${a.status}`}>${a.status}</span>
           </div>
           <div class="muted">${a.canvas.width}×${a.canvas.height} · ${a.animations.length} anim · ${a.directions.length} dir</div>
+          ${a.export?.stale && html`<div class="stale" title=${a.export.changesSince.join('\n')}>changed since export</div>`}
         </a>`
       )}
     </div>
@@ -444,7 +480,7 @@ function AssetEditor({ assetId, review, onReviewed }) {
     c.width = Math.round(sw * k);
     c.height = Math.round(sh * k);
     const ctx = c.getContext('2d');
-    ctx.imageSmoothingEnabled = false;
+    ctx.imageSmoothingEnabled = d.render !== 'pixel';
     const cs = getComputedStyle(document.documentElement);
     const tile = Math.max(4, scale * 2);
     for (let y = 0; y < c.height; y += tile)
@@ -585,6 +621,8 @@ function AssetEditor({ assetId, review, onReviewed }) {
       <span class=${`pill ${asset.status}`}>${asset.status}</span>
     </div>`}
     <p class="muted" style="margin-top:0">${asset.description} · ${asset.canvas.width}×${asset.canvas.height} · ${asset.kind}</p>
+    ${d.export?.stale &&
+    html`<p class="notice">Changed since it was exported on ${fmtTime(d.export.exportedAt)} (${d.export.changesSince.join('; ')}). Export it again to update the game.</p>`}
     ${asset.reviewNotes && html`<p>Last review: ${asset.reviewNotes}</p>`}
     <div class="editor">
       <div class="stack">

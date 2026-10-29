@@ -8,6 +8,7 @@ import {
   type Provider,
   type ResultImage,
   type Submitted,
+  type Balance,
 } from './provider.js';
 import { collectImages, decodeBase64Image } from './images.js';
 import type { Usage } from '../core/costs.js';
@@ -119,8 +120,42 @@ export class OpenAIClient implements Provider {
     return JSON.parse(text);
   }
 
-  async balance(): Promise<unknown> {
-    return { note: 'OpenAI has no balance endpoint for API keys; see https://platform.openai.com/usage' };
+  /** API keys can't read the prepaid balance; core/balance.ts estimates it from OPENAI_PREPAID_USD */
+  async balance(): Promise<Balance> {
+    return {
+      provider: 'openai',
+      meters: [],
+      note: 'OpenAI has no balance endpoint for API keys',
+      url: 'https://platform.openai.com/settings/organization/billing',
+      raw: null,
+    };
+  }
+
+  /**
+   * Organisation spend in USD since a unix time, from the Costs API
+   * (GET /v1/organization/costs). Needs an admin key, not a project API key.
+   */
+  async organizationCostsUsd(adminKey: string, startTime: number): Promise<number> {
+    let total = 0;
+    let page: string | undefined;
+    for (let i = 0; i < 20; i++) {
+      const query = new URLSearchParams({ start_time: String(Math.floor(startTime)), bucket_width: '1d', limit: '180' });
+      if (page) query.set('page', page);
+      const endpoint = `/organization/costs?${query}`;
+      const res = await fetchWithRetry(
+        this.fetchImpl,
+        `${this.baseUrl}${endpoint}`,
+        { method: 'GET', headers: { Authorization: `Bearer ${adminKey}` } },
+        { provider: 'OpenAI', endpoint: 'GET /organization/costs', delays: this.retryDelays }
+      );
+      const text = await res.text();
+      if (!res.ok) throw new OpenAIError(res.status, text, 'GET /organization/costs (check OPENAI_ADMIN_KEY)', res.headers.get('retry-after'));
+      const body = JSON.parse(text) as { data?: { results?: { amount?: { value?: number } }[] }[]; has_more?: boolean; next_page?: string | null };
+      for (const bucket of body.data ?? []) for (const r of bucket.results ?? []) total += Number(r.amount?.value ?? 0);
+      if (!body.has_more || !body.next_page) break;
+      page = body.next_page;
+    }
+    return total;
   }
 
   async getJob(id: string): Promise<JobState> {

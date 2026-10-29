@@ -20,6 +20,7 @@ import { redactImages } from '../providers/images.js';
 import { decode, encode, flipAroundColumn, flipHorizontal } from '../image/raw.js';
 import { fitToCanvas } from '../image/fit.js';
 import { sliceGrid } from '../image/sheet.js';
+import { mirrorWarning } from './mirror.js';
 
 /**
  * How provider work is tracked and how results land on disk. Every generation:
@@ -45,7 +46,7 @@ export function mergeResults(assetId: string, results: OpResult[]): OpResult {
     assetId,
     done: results.flatMap(r => r.done),
     pending: results.flatMap(r => r.pending),
-    warnings: results.flatMap(r => r.warnings),
+    warnings: [...new Set(results.flatMap(r => r.warnings))],
   };
 }
 
@@ -53,10 +54,17 @@ export function mergeResults(assetId: string, results: OpResult[]): OpResult {
 // Prompts, sources, mirroring
 // -----------------------------------------------------------------------------
 
+/**
+ * Subject first, then the style: models weight the start of a prompt most, and
+ * a long style prefix in front of the subject can drown it out (QA: "cozy
+ * pixel art, stardew valley…, a steampunk dwarven battle mage" came back as a
+ * gunslinger in a cowboy hat, twice).
+ */
 export function buildPrompt(project: Project, asset: AssetRecord, extra?: string): string {
   const style = project.styleGuide();
-  const parts = [style.promptPrefix, asset.description, extra].map(s => s?.trim()).filter(Boolean);
-  let prompt = parts.join(', ');
+  const subject = [asset.description, extra].map(s => s?.trim()).filter(Boolean).join(', ');
+  const prefix = style.promptPrefix.trim();
+  let prompt = prefix ? `${subject}. Style: ${prefix}` : subject;
   if (style.negative.length) prompt += `. Avoid: ${style.negative.join(', ')}`;
   return prompt;
 }
@@ -402,7 +410,13 @@ async function importImages(project: Project, provider: Provider, assetId: strin
     results.forEach((r, i) => {
       const pDir = r.direction ?? (unkeyed && results.length === 8 ? ROTATION_FALLBACK_ORDER[i] : undefined);
       const ours = pDir ? fromProviderDirection(pDir, asset.directions) : undefined;
-      if (!ours || !wanted.has(ours) || ours === target.direction || written.includes(ours)) return;
+      if (!ours || ours === target.direction || written.includes(ours)) return;
+      // a free real view of a flipped direction: kept for the mirror check
+      if (ours in asset.mirror) {
+        project.writeFrames(assetId, 'unmirrored', anim, ours, [fitted[i]]);
+        return;
+      }
+      if (!wanted.has(ours)) return;
       project.writeFrames(assetId, 'raw', anim, ours, [fitted[i]]);
       written.push(ours);
     });
@@ -411,7 +425,8 @@ async function importImages(project: Project, provider: Provider, assetId: strin
     if (missing.length) warnings.push(`No rotation returned for: ${missing.join(', ')}`);
     ensureAnimation(project, assetId, anim, 1);
     await applyMirror(project, project.asset(assetId), 'raw', anim);
-    return warnings;
+    const mirror = await mirrorWarning(project, assetId, anim);
+    return mirror ? [...warnings, mirror] : warnings;
   }
 
   const direction = target.direction ?? asset.directions[0];
@@ -424,8 +439,13 @@ async function importImages(project: Project, provider: Provider, assetId: strin
     project.writeFrames(assetId, 'raw', anim, direction, [fitted[0]]);
   }
   if (results.length > 1) warnings.push(`${results.length} images returned; used the first (use generate_variations to pick).`);
-  ensureAnimation(project, assetId, anim, project.listFrameFiles(assetId, 'raw', anim, direction).length);
+  const frameCount = project.listFrameFiles(assetId, 'raw', anim, direction).length;
+  ensureAnimation(project, assetId, anim, frameCount);
   await applyMirror(project, project.asset(assetId), 'raw', anim);
+  if (frameCount === 1) {
+    const mirror = await mirrorWarning(project, assetId, anim);
+    if (mirror) warnings.push(mirror);
+  }
   return warnings;
 }
 
@@ -497,9 +517,14 @@ async function importCharacterImages(
   const written: string[] = [];
   for (const [providerDir, buf] of byDir) {
     const ours = fromProviderDirection(providerDir, asset.directions);
-    if (!ours || ours in asset.mirror) continue;
-    project.writeFrames(assetId, 'raw', anim, ours, [buf]);
+    if (!ours) continue;
     saveSource(project, assetId, op.id, `${providerDir}.png`, buf);
+    // PixelLab draws every rotation: keep the real views of flipped directions for the mirror check
+    if (ours in asset.mirror) {
+      project.writeFrames(assetId, 'unmirrored', anim, ours, [buf]);
+      continue;
+    }
+    project.writeFrames(assetId, 'raw', anim, ours, [buf]);
     written.push(ours);
   }
   const missing = generatedDirections(asset.directions, asset.mirror).filter(d => !written.includes(d));
@@ -507,6 +532,8 @@ async function importCharacterImages(
 
   ensureAnimation(project, assetId, anim, 1);
   await applyMirror(project, project.asset(assetId), 'raw', anim);
+  const mirror = await mirrorWarning(project, assetId, anim);
+  if (mirror) warnings.push(mirror);
   return warnings;
 }
 

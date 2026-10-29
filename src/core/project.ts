@@ -13,6 +13,12 @@ import { AtelierDb, type PendingOp } from './db.js';
 export type { PendingOp } from './db.js';
 
 export type FrameStage = 'raw' | 'frames';
+/**
+ * Where frames are stored. 'unmirrored' keeps a provider's real views of
+ * directions the asset mirrors (PixelLab always draws every rotation), for the
+ * symmetry check and for switching mirroring off without paying again.
+ */
+export type FrameStore = FrameStage | 'unmirrored';
 
 export type ProvenanceEntry = {
   id: string;
@@ -25,6 +31,8 @@ export type ProvenanceEntry = {
   outputs?: string[];
   note?: string;
   cost?: unknown;
+  /** false for changes that leave exported output as it was (status, notes, QA bookkeeping) */
+  affectsExport?: boolean;
 };
 
 export const ART_DIR = 'art';
@@ -44,6 +52,34 @@ function readJson<T>(file: string): T {
 function writeJson(file: string, value: unknown): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
+}
+
+/** A mirror setting as a target → source map */
+export function resolveMirror(m: boolean | 'flip' | 'generate' | Record<string, string>, directions: string[]): Record<string, string> {
+  if (m === false || m === 'generate') return {};
+  if (m === true || m === 'flip') return defaultMirror(directions);
+  for (const [t, src] of Object.entries(m)) {
+    if (!directions.includes(t) || !directions.includes(src)) throw new Error(`Mirror ${t} ← ${src}: both must be directions of the asset (${directions.join(', ')})`);
+  }
+  return m;
+}
+
+/** Asset fields whose changes leave the export as it was */
+const NO_EXPORT_EFFECT = /^(status|reviewNotes|description|kind|history|provider)(\.|$)|^animations\.[^.]+\.(contacts|action)$/;
+
+/** Whether changes at these asset paths (from changedPaths) alter the exported output */
+export function affectsExport(paths: string[]): boolean {
+  return paths.some(p => !NO_EXPORT_EFFECT.test(p));
+}
+
+/** Dotted paths (up to three levels) whose values differ between two records */
+export function changedPaths(a: unknown, b: unknown, prefix = '', depth = 0): string[] {
+  const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+  if (depth < 3 && isObj(a) && isObj(b)) {
+    const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])];
+    return keys.flatMap(k => changedPaths(a[k], b[k], prefix ? `${prefix}.${k}` : k, depth + 1));
+  }
+  return JSON.stringify(a) === JSON.stringify(b) ? [] : [prefix];
 }
 
 export function deepMerge<T>(base: T, patch: unknown): T {
@@ -107,7 +143,7 @@ export class Project {
   exportDir() {
     return path.join(this.art, this.config().export.dir);
   }
-  stageDir(id: string, stage: FrameStage, animation: string, direction: string) {
+  stageDir(id: string, stage: FrameStore, animation: string, direction: string) {
     return path.join(this.assetDir(id), stage, animation, direction);
   }
   sourcesDir(id: string, genId: string) {
@@ -144,12 +180,15 @@ export class Project {
     name?: string;
     render?: StyleGuide['render'];
     projection?: StyleGuide['projection'];
+    mirror?: ProjectConfig['defaults']['mirror'];
   }): { created: string[] } {
     const created: string[] = [];
     const name = opts.name ?? path.basename(this.root);
     if (!fs.existsSync(this.configFile)) {
-      writeJson(this.configFile, ProjectConfig.parse({ name }));
+      writeJson(this.configFile, ProjectConfig.parse({ name, defaults: { mirror: opts.mirror } }));
       created.push(this.rel(this.configFile));
+    } else if (opts.mirror) {
+      this.updateConfig({ defaults: { mirror: opts.mirror } });
     }
     if (!fs.existsSync(this.styleGuideFile)) {
       const render = opts.render ?? 'pixel';
@@ -256,7 +295,8 @@ export class Project {
     pivot?: { x: number; y: number };
     baselineY?: number;
     directions?: string | string[];
-    mirror?: boolean | Record<string, string>;
+    /** true/'flip': east-facing directions are flips; false/'generate': draw all; or a target → source map. Default: atelier.json defaults.mirror */
+    mirror?: boolean | 'flip' | 'generate' | Record<string, string>;
     animations?: Record<string, Partial<AnimationSpec> & { frames: number }>;
   }): AssetRecord {
     this.assertInitialised();
@@ -264,12 +304,7 @@ export class Project {
     const directions = resolveDirections(input.directions ?? '4');
     const baselineY = input.baselineY ?? input.canvas.height - Math.max(2, Math.round(input.canvas.height / 16));
     const pivot = input.pivot ?? { x: Math.floor(input.canvas.width / 2), y: baselineY };
-    const mirror =
-      input.mirror === false
-        ? {}
-        : typeof input.mirror === 'object'
-          ? input.mirror
-          : defaultMirror(directions);
+    const mirror = resolveMirror(input.mirror ?? this.config().defaults.mirror, directions);
     return this.saveAsset(
       AssetRecord.parse({
         id: input.id,
@@ -292,12 +327,41 @@ export class Project {
     return this.saveAsset(next);
   }
 
+  /**
+   * An edit made by a person or by Claude (asset_update, the web app): applied,
+   * and recorded in provenance only when something actually changed.
+   */
+  editAsset(id: string, patch: unknown, op: string): { asset: AssetRecord; changed: string[] } {
+    const before = this.asset(id);
+    const asset = this.updateAsset(id, patch);
+    const changed = changedPaths(before, asset);
+    if (changed.length) {
+      this.record({ assetId: id, op, note: changed.join(', '), affectsExport: affectsExport(changed) });
+    }
+    return { asset: this.asset(id), changed };
+  }
+
+  /**
+   * Whether the asset's export is up to date: anything recorded after the last
+   * export_asset that changes the output (frames, geometry, timing) makes it stale.
+   */
+  exportState(id: string): { exported: false } | { exported: true; exportedAt: string; stale: boolean; changesSince: string[] } {
+    const history = this.provenance(id);
+    const last = history.map(e => e.op).lastIndexOf('export_asset');
+    if (last < 0) return { exported: false };
+    const changesSince = history
+      .slice(last + 1)
+      .filter(e => e.affectsExport !== false && e.op !== 'export_asset')
+      .map(e => (e.note ? `${e.op} (${e.note.length > 60 ? e.note.slice(0, 57) + '…' : e.note})` : e.op));
+    return { exported: true, exportedAt: history[last].time, stale: changesSince.length > 0, changesSince };
+  }
+
   // ---------------------------------------------------------------------------
   // Frames
   // ---------------------------------------------------------------------------
 
   /** Animations present on disk for a stage → directions → frame files */
-  framesOnDisk(id: string, stage: FrameStage): Record<string, Record<string, string[]>> {
+  framesOnDisk(id: string, stage: FrameStore): Record<string, Record<string, string[]>> {
     const base = path.join(this.assetDir(id), stage);
     const out: Record<string, Record<string, string[]>> = {};
     if (!fs.existsSync(base)) return out;
@@ -315,7 +379,7 @@ export class Project {
     return out;
   }
 
-  listFrameFiles(id: string, stage: FrameStage, animation: string, direction: string): string[] {
+  listFrameFiles(id: string, stage: FrameStore, animation: string, direction: string): string[] {
     const dir = this.stageDir(id, stage, animation, direction);
     if (!fs.existsSync(dir)) return [];
     return fs
@@ -327,7 +391,7 @@ export class Project {
 
   writeFrames(
     id: string,
-    stage: FrameStage,
+    stage: FrameStore,
     animation: string,
     direction: string,
     frames: Buffer[]
@@ -340,6 +404,10 @@ export class Project {
       fs.writeFileSync(file, buf);
       return file;
     });
+  }
+
+  removeFrames(id: string, stage: FrameStore, animation: string, direction: string): void {
+    fs.rmSync(this.stageDir(id, stage, animation, direction), { recursive: true, force: true });
   }
 
   // ---------------------------------------------------------------------------

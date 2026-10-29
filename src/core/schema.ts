@@ -58,6 +58,18 @@ export const ProjectConfig = z.object({
       usdPerUnit: z.record(z.string(), z.number().nonnegative()).default({}),
     })
     .prefault({}),
+  /** Defaults for new assets */
+  defaults: z
+    .object({
+      /**
+       * East-facing directions: 'flip' copies the west-facing ones mirrored
+       * (cheaper: they are never generated), 'generate' draws every direction
+       * (needed when the design isn't symmetric: something held in one hand,
+       * a one-sided cape or scar). asset_set_mirror changes one asset.
+       */
+      mirror: z.enum(['flip', 'generate']).default('flip'),
+    })
+    .prefault({}),
   /** Companion web app, served by the MCP process on 127.0.0.1 */
   web: z
     .object({
@@ -84,6 +96,24 @@ const PixelLabDetail = z.preprocess(
   v => (v === 'highly detailed' ? 'high detail' : v),
   z.enum(['low detail', 'medium detail', 'high detail'])
 );
+
+/**
+ * PixelLab body proportions for humanoid characters: a preset, or multipliers
+ * (0.5–2, 1 = normal), e.g. a dwarf: { legsLength: 0.7, shoulderWidth: 1.3, headSize: 1.1 }
+ */
+export const PixelLabProportions = z.union([
+  z.enum(['default', 'chibi', 'cartoon', 'stylized', 'realistic_male', 'realistic_female', 'heroic']),
+  z
+    .object({
+      headSize: z.number().min(0.5).max(2).optional(),
+      armsLength: z.number().min(0.5).max(2).optional(),
+      legsLength: z.number().min(0.5).max(2).optional(),
+      shoulderWidth: z.number().min(0.5).max(2).optional(),
+      hipWidth: z.number().min(0.5).max(2).optional(),
+    })
+    .strict(),
+]);
+export type PixelLabProportions = z.infer<typeof PixelLabProportions>;
 
 export const PixelLabStyle = z.object({
   outline: z
@@ -114,6 +144,8 @@ export const PixelLabStyle = z.object({
    * top of the canvas and the baseline (default 0.85) to leave headroom.
    */
   characterFill: z.number().min(0.3).max(1).optional(),
+  /** Default body proportions for characters (generate_character can override per asset) */
+  proportions: PixelLabProportions.optional(),
   /** Character creation mode: standard (1 generation) or pro (10-25 generations, higher quality) */
   characterMode: z.enum(['standard', 'pro']).optional(),
   /** generate_image endpoint: pixflux (synchronous, cheap) or pro (/generate-image-v2) */

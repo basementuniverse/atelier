@@ -5,11 +5,12 @@ import { z } from 'zod';
 import { Project } from '../core/project.js';
 import { envFilePath, keyStatus, log } from '../core/env.js';
 import { PRESETS } from '../core/directions.js';
-import { AssetKind, Projection, RenderStyle, SpriteMode } from '../core/schema.js';
+import { AssetKind, PixelLabProportions, Projection, RenderStyle, SpriteMode } from '../core/schema.js';
 import {
   animateFromKeyframes,
   animateFromPrompt,
   assetContactSheet,
+  cleanStrays,
   collectPending,
   extractPaletteTo,
   generateCharacter,
@@ -21,6 +22,7 @@ import {
   type OpResult,
 } from '../core/ops.js';
 import { cancelPending } from '../core/pipeline.js';
+import { setMirror } from '../core/mirror.js';
 import {
   editImage,
   generateImage,
@@ -30,6 +32,7 @@ import {
   selectCandidate,
 } from '../core/generate.js';
 import { budgetStatus } from '../core/costs.js';
+import { balances, formatBalances } from '../core/balance.js';
 import { formatIssues, qaReport, qaWalkCycle } from '../core/qa.js';
 import { cancelRequest, createPickRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
 import { exportAsset, exportProject } from '../export/export.js';
@@ -86,6 +89,16 @@ export type ServerOptions = {
   /** start the companion web app immediately (the CLI does; tests don't) */
   startWeb?: boolean;
 };
+
+/** 'not exported' | 'up to date' | 'stale: …' */
+function exportLabel(state: ReturnType<Project['exportState']>): string {
+  if (!state.exported) return 'not exported';
+  return state.stale ? `stale: changed since ${state.exportedAt.slice(0, 16).replace('T', ' ')} (${state.changesSince.join('; ')})` : 'up to date';
+}
+
+const mirrorPolicy = z.enum(['flip', 'generate']);
+const MIRROR_HELP =
+  "Default for new assets' east-facing directions: 'flip' (default) mirrors the west-facing ones, so they are never generated and cost nothing; 'generate' draws every direction, for designs that aren't symmetric (an item held in one hand, a one-sided cape). Ask the user which they want when it isn't obvious.";
 
 const sizeSchema = z.object({ width: z.number().int().positive(), height: z.number().int().positive() });
 const vecSchema = z.object({ x: z.number(), y: z.number() });
@@ -157,6 +170,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         name: z.string().optional().describe('Project name (defaults to the folder name)'),
         render: RenderStyle.optional().describe('pixel | painted | prerendered-3d'),
         projection: Projection.optional().describe('three-quarter (default) | side | top-down | abstract'),
+        mirror: mirrorPolicy.optional().describe(MIRROR_HELP),
       },
     },
     args =>
@@ -193,6 +207,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
           directions: a.directions.length,
           animations: Object.keys(a.animations),
           pending: project.pending(a.id).length,
+          export: exportLabel(project.exportState(a.id)),
         }));
         const budget = budgetStatus(project);
         let webUrl: string | undefined;
@@ -224,7 +239,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Update project config',
       description:
-        'Deep-merge a patch into art/atelier.json (null deletes a key). Fields: export{dir,imageUrlPrefix,processors{textureAtlas,sprite,tileMap}}, budgets{perSessionUsd, perSessionUnits{"ludo:credits":n,"pixellab:generations":n}, usdPerUnit{"ludo:credits":0.01}}, web{enabled,port}.',
+        'Deep-merge a patch into art/atelier.json (null deletes a key). Fields: defaults{mirror: flip|generate}, export{dir,imageUrlPrefix,processors{textureAtlas,sprite,tileMap}}, budgets{perSessionUsd, perSessionUnits{"ludo:credits":n,"pixellab:generations":n}, usdPerUnit{"ludo:credits":0.01}}, web{enabled,port}.',
       inputSchema: { patch: z.record(z.string(), z.unknown()).describe('Partial atelier.json') },
     },
     ({ patch }) => run(() => [text(project.updateConfig(patch))])
@@ -241,7 +256,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Update style guide',
       description:
-        'Deep-merge a patch into the style guide (null deletes a key; arrays are replaced). Fields: render (pixel|painted|prerendered-3d; picks the default provider), projection, promptPrefix, negative[], palette{file (one #rrggbb per line, in art/style/), enforce: off|warn|quantise}, light{direction}, resolution{workingScale,downscaleKernel}, references[], providerStyle.pixellab{outline,shading,detail,view,colorImage,forceColors,characterMode: standard|pro,imageModel: pixflux|pro}, providerStyle.ludo{artStyle,perspective,styleImage,animateModel,animateDuration}, providerStyle.openai{model,editModel,quality,background}, notes.',
+        'Deep-merge a patch into the style guide (null deletes a key; arrays are replaced). Fields: render (pixel|painted|prerendered-3d; picks the default provider), projection, promptPrefix, negative[], palette{file (one #rrggbb per line, in art/style/), enforce: off|warn|quantise}, light{direction}, resolution{workingScale,downscaleKernel}, references[], providerStyle.pixellab{outline,shading,detail,view,colorImage,forceColors,characterMode: standard|pro,imageModel: pixflux|pro,characterFill: 0.3-1,proportions: preset name or {headSize,armsLength,legsLength,shoulderWidth,hipWidth}}, providerStyle.ludo{artStyle,perspective,styleImage,animateModel,animateDuration}, providerStyle.openai{model,editModel,quality,background}, notes.',
       inputSchema: { patch: z.record(z.string(), z.unknown()).describe('Partial style guide') },
     },
     ({ patch }) => run(() => [text(project.updateStyleGuide(patch))])
@@ -256,7 +271,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Create asset',
       description:
-        'Create an asset record. Canvas, pivot and baseline are fixed per asset and every frame is normalised to them. directions: a preset ("8", "4", "side", "1") or a list of names. mirror: true (default) makes east-facing directions flips of west-facing ones; false disables; or an explicit {target: source} map.',
+        'Create an asset record. Canvas, pivot and baseline are fixed per asset and every frame is normalised to them. directions: a preset ("8", "4", "side", "1") or a list of names. mirror: "flip" makes east-facing directions flips of west-facing ones (saves credits, but swaps anything held in one hand or worn on one side), "generate" draws every direction, or an explicit {target: source} map; the default is atelier.json defaults.mirror. If the design is clearly one-sided, or you are unsure, ask the user. Painted/3D styles are downscaled from about 1024px, so give them bigger canvases (128+) than pixel art.',
       inputSchema: {
         id: z.string().describe('lowercase id, e.g. "hero" or "goblin-archer"'),
         description: z.string().describe('What it looks like; used in prompts'),
@@ -265,10 +280,51 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         pivot: vecSchema.optional().describe('Sprite origin; default bottom-centre on the baseline'),
         baselineY: z.number().int().optional().describe('Row the feet stand on'),
         directions: z.union([z.string(), z.array(z.string())]).optional(),
-        mirror: z.union([z.boolean(), z.record(z.string(), z.string())]).optional(),
+        mirror: z.union([z.boolean(), mirrorPolicy, z.record(z.string(), z.string())]).optional(),
       },
     },
-    args => run(() => [text(project.createAsset(args))])
+    args =>
+      run(() => {
+        const asset = project.createAsset(args);
+        const style = project.styleGuide();
+        const notes: string[] = [];
+        if (style.render !== 'pixel' && Math.max(asset.canvas.width, asset.canvas.height) < 96) {
+          notes.push(`Note: ${style.render} art is drawn at about 1024px and shrunk to the canvas; at ${asset.canvas.width}×${asset.canvas.height} fine detail is lost. 128 or more keeps it.`);
+        }
+        return [text(asset), ...notes.map(n => text(n))];
+      })
+  );
+
+  server.registerTool(
+    'asset_set_mirror',
+    {
+      title: 'Set mirroring',
+      description:
+        'Change which directions of an asset are flipped copies. "generate" stops flipping: directions with a real view the provider already drew (PixelLab draws every rotation) get it back for free, the rest are listed to generate (generate_rotation / generate_character for still poses, animate_from_prompt with directions for animations). "flip" makes east-facing directions flips again (their current frames are kept aside). Re-normalise afterwards.',
+      inputSchema: {
+        assetId: z.string(),
+        mirror: z.union([mirrorPolicy, z.boolean(), z.record(z.string(), z.string())]),
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await setMirror(project, args);
+        const todo = Object.entries(r.needGenerating);
+        return [
+          text(
+            [
+              `Mirror: ${Object.keys(r.mirror).length ? Object.entries(r.mirror).map(([t, s]) => `${t} ← ${s}`).join(', ') : 'none (every direction is drawn)'}`,
+              r.restored.length ? `Restored from the provider's real views: ${r.restored.join(', ')}` : '',
+              r.mirrored.length ? `Now flipped: ${r.mirrored.join(', ')}` : '',
+              todo.length ? `Still to generate:\n${todo.map(([a, d]) => `- ${a}: ${d.join(', ')}`).join('\n')}` : '',
+              'Run normalise_frames to update frames/.',
+            ]
+              .filter(Boolean)
+              .join('\n')
+          ),
+          ...(await sheetFor(args.assetId, 'raw')),
+        ];
+      })
   );
 
   server.registerTool(
@@ -281,6 +337,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
             id: a.id,
             kind: a.kind,
             status: a.status,
+            export: exportLabel(project.exportState(a.id)),
             canvas: a.canvas,
             directions: a.directions,
             animations: a.animations,
@@ -308,6 +365,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         return [
           text({
             asset: project.asset(id),
+            export: project.exportState(id),
             raw: summarise('raw'),
             frames: summarise('frames'),
             pending: project.pending(id).map(p => ({ id: p.id, kind: p.kind, provider: p.provider, animation: p.animation, jobs: p.jobs.length })),
@@ -322,10 +380,14 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Update asset',
       description:
-        'Deep-merge a patch into an asset record (e.g. pivot, baselineY, animations.walk.fps, animations.walk.contacts, attachmentPoints, defaultAnimation, status).',
+        'Deep-merge a patch into an asset record (e.g. canvas, pivot, baselineY, animations.walk.fps, animations.walk.contacts, attachmentPoints, defaultAnimation, status); null deletes a key. Recorded in the asset history. Use asset_set_mirror to change mirroring. After canvas/pivot/baseline changes, run normalise_frames.',
       inputSchema: { id: z.string(), patch: z.record(z.string(), z.unknown()) },
     },
-    ({ id, patch }) => run(() => [text(project.updateAsset(id, patch))])
+    ({ id, patch }) =>
+      run(() => {
+        const r = project.editAsset(id, patch, 'asset_update');
+        return [text(r.asset), text(r.changed.length ? `Changed: ${r.changed.join(', ')}` : 'Nothing changed.')];
+      })
   );
 
   server.registerTool(
@@ -354,6 +416,9 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         seed: z.number().int().optional(),
         animation: z.string().optional().describe("Name for the single-frame pose (default 'stand')"),
         templateId: z.string().optional().describe('PixelLab body template: mannequin, bear, cat, dog, horse, lion'),
+        proportions: PixelLabProportions.optional().describe(
+          'PixelLab humanoid body proportions: a preset (default, chibi, cartoon, stylized, realistic_male, realistic_female, heroic) or multipliers 0.5-2 {headSize, armsLength, legsLength, shoulderWidth, hipWidth}, e.g. a dwarf {legsLength: 0.7, shoulderWidth: 1.3}. Default: style guide providerStyle.pixellab.proportions.'
+        ),
         provider: providerArg,
         timeoutSec: timeoutArg,
       },
@@ -417,6 +482,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
               await contactSheet([{ label: set.genId, note: `${set.files.length} candidate(s)`, frames: set.files.map(f => fs.readFileSync(f)), captions: set.files.map((_, i) => `#${i + 1}`) }], {
                 title: `${args.assetId} — candidates`,
                 maxWidth: 1200,
+                smooth: project.styleGuide().render !== 'pixel',
               })
             )
           );
@@ -514,7 +580,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Animate',
       description:
-        'Animate an asset. PixelLab (pixel default when the asset has a PixelLab character): an action ("walking, arms swinging") for custom v3 animation (frames: even, 4-16) or a template id (e.g. "walking-8-frames"). Ludo (painted default, or any asset with still poses): animates each direction\'s raw/<fromAnimation>/<dir> pose into a sprite sheet (frames is a maximum: 4, 9, 16, 25, 36…). Only non-mirrored directions are generated. PixelLab v3 animates them one after another (the free tier runs one job at a time), so timeoutSec covers the whole sequence: allow about 120 per direction. Describe concrete pose beats for PixelLab; for Ludo, name the motion without restating the character.',
+        'Animate an asset. PixelLab (pixel default when the asset has a PixelLab character): an action ("walking, arms swinging") for custom v3 animation (frames: even, 4-16) or a template id (e.g. "walking-8-frames"). Ludo (painted default, or any asset with still poses): animates each direction\'s raw/<fromAnimation>/<dir> pose into a sprite sheet (frames is a maximum: 4, 9, 16, 25, 36…; keep the count that comes back and set fps for the timing, since resampling a cycle to another count drops or repeats frames and can make the loop hitch). Only non-mirrored directions are generated. PixelLab v3 animates them one after another (the free tier runs one job at a time), so timeoutSec covers the whole sequence: allow about 120 per direction. Describe concrete pose beats for PixelLab; for Ludo, name the motion without restating the character.',
       inputSchema: {
         assetId: z.string(),
         animation: z.string().describe('Our name for it, e.g. "walk", "idle", "attack"'),
@@ -666,21 +732,16 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     'usage_balance',
     {
       title: 'Provider balance',
-      description: 'Remaining credits / generations at each configured provider (or one).',
+      description:
+        "What's left at each configured provider (or one): remaining / total / renewal date per meter, as bars, plus the providers' raw responses. OpenAI's prepaid balance is an estimate from OPENAI_PREPAID_USD in .env.",
       inputSchema: { provider: providerArg },
     },
     ({ provider }) =>
       run(async () => {
         const names = provider ? [provider] : IMAGE_PROVIDERS.filter(n => providers.has(n));
-        const out: Record<string, unknown> = {};
-        for (const n of names) {
-          try {
-            out[n] = redactImages(await providers.get(n).balance());
-          } catch (e) {
-            out[n] = { error: e instanceof Error ? e.message : String(e) };
-          }
-        }
-        return [text(out)];
+        if (!names.length) return [text('No provider keys are configured.')];
+        const list = await balances(providers, names, { project: project.isInitialised() ? project : undefined });
+        return [text(formatBalances(list)), text(redactImages(list))];
       })
   );
 
@@ -775,6 +836,38 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   );
 
   server.registerTool(
+    'clean_strays',
+    {
+      title: 'Remove stray fragments',
+      description:
+        "Remove small detached islands of pixels (specks, slivers under the feet) from an asset's raw frames: anything smaller than maxShare (default 0.01) of the figure's area and not connected to it. Animations that were normalised are re-normalised. dryRun lists what would go. Check the sheet: a deliberately separate small part (a thrown object, a sparkle) would be removed too.",
+      inputSchema: {
+        assetId: z.string(),
+        animation: z.string().optional(),
+        direction: z.string().optional(),
+        maxShare: z.number().positive().max(0.5).optional(),
+        dryRun: z.boolean().optional(),
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await cleanStrays(project, args);
+        const lines = r.sets.map(s => `${s.animation}/${s.direction}: ${s.pixels} px in frame(s) ${s.frames.map(i => i + 1).join(', ')}`);
+        return [
+          text(
+            [
+              r.sets.length ? `${args.dryRun ? 'Would remove' : 'Removed'}:\n${lines.join('\n')}` : 'No stray fragments found.',
+              r.renormalised.length ? `Re-normalised: ${r.renormalised.join(', ')}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n')
+          ),
+          ...(r.sets.length && !args.dryRun ? await sheetFor(args.assetId, r.renormalised.length ? 'frames' : 'raw', args.animation) : []),
+        ];
+      })
+  );
+
+  server.registerTool(
     'contact_sheet',
     {
       title: 'Contact sheet',
@@ -840,7 +933,8 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     'animate_retime',
     {
       title: 'Retime animation',
-      description: 'Change fps or repeat mode, or resample an animation to a new frame count (nearest frame, raw and normalised). No provider call.',
+      description:
+        "Change fps or repeat mode, or resample an animation to a new frame count (nearest frame, raw and normalised). No provider call. Resampling a generated cycle drops or repeats frames, which can make the loop hitch: prefer changing fps, and only resample when the game needs an exact count (say so to the user).",
       inputSchema: {
         assetId: z.string(),
         animation: z.string(),

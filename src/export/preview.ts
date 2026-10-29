@@ -37,6 +37,9 @@ export function previewHtml(project: Project, asset: AssetRecord, items: Content
   );
   const scripts = PACKAGES.map(p => `<script src="${resolveScript(project, p, outDir)}"></script>`).join('\n    ');
   const p = config.export.processors;
+  // pixel art is enlarged with hard edges; painted styles are smoothed
+  const smooth = project.styleGuide().render !== 'pixel';
+  const rendering = smooth ? 'auto' : 'pixelated';
 
   return `<!doctype html>
 <html lang="en">
@@ -51,9 +54,9 @@ export function previewHtml(project: Project, asset: AssetRecord, items: Content
       h1 { font-size: 18px; margin: 0 0 4px; }
       .meta { color: var(--muted); margin-bottom: 12px; }
       .controls { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
-      canvas { image-rendering: pixelated; background: var(--cell); border-radius: 6px; max-width: 100%; }
+      canvas { image-rendering: ${rendering}; background: var(--cell); border-radius: 6px; max-width: 100%; }
       #error { color: #e5484d; white-space: pre-wrap; }
-      img.sheet { image-rendering: pixelated; background: var(--cell); margin-top: 16px; max-width: 100%; }
+      img.sheet { image-rendering: ${rendering}; background: var(--cell); margin-top: 16px; max-width: 100%; }
     </style>
     ${scripts}
   </head>
@@ -118,7 +121,7 @@ export function previewHtml(project: Project, asset: AssetRecord, items: Content
             const cw = ASSET.canvas.width * s, ch = ASSET.canvas.height * s;
             canvas.width = labelW + directions.length * (cw + gap);
             canvas.height = rowLabel + animations.length * (ch + gap);
-            ctx.imageSmoothingEnabled = false;
+            ctx.imageSmoothingEnabled = ${smooth};
             ctx.fillStyle = getComputedStyle(document.body).color;
             ctx.font = '12px system-ui, sans-serif';
             directions.forEach((d, i) => ctx.fillText(d, labelW + i * (cw + gap), 12));

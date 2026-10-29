@@ -1,5 +1,5 @@
 import type { Project } from './project.js';
-import { newId } from './project.js';
+import { affectsExport, changedPaths, newId } from './project.js';
 import type { HumanRequest } from './db.js';
 import { listCandidates, selectCandidate } from './generate.js';
 import { normaliseAsset } from './ops.js';
@@ -91,7 +91,7 @@ export async function submitRequest(project: Project, id: string, input: unknown
     const geometryChanged =
       (r.pivot && (r.pivot.x !== asset.pivot.x || r.pivot.y !== asset.pivot.y)) ||
       (r.baselineY !== undefined && r.baselineY !== asset.baselineY);
-    project.updateAsset(asset.id, {
+    const updated = project.updateAsset(asset.id, {
       status: r.decision === 'changes' ? 'draft' : r.decision,
       reviewNotes: r.notes ?? null,
       pivot: r.pivot,
@@ -104,7 +104,12 @@ export async function submitRequest(project: Project, id: string, input: unknown
       await normaliseAsset(project, { assetId: asset.id });
       renormalised = true;
     }
-    project.record({ assetId: asset.id, op: 'human_review', note: `${r.decision}${r.notes ? `: ${r.notes}` : ''}` });
+    project.record({
+      assetId: asset.id,
+      op: 'human_review',
+      note: `${r.decision}${r.notes ? `: ${r.notes}` : ''}`,
+      affectsExport: affectsExport(changedPaths(asset, updated)),
+    });
     result = { ...r, renormalised };
   }
 

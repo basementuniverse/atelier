@@ -4,6 +4,9 @@ import type { Project, FrameStage } from './project.js';
 import type { AssetRecord } from './schema.js';
 import { alphaBBox, decode, type Rgba } from '../image/raw.js';
 import { offPaletteRatio, readPaletteFile, softAlphaRatio, type RGB } from '../image/palette.js';
+import { MIRROR_MISMATCH_WARN, mirrorChecks } from './mirror.js';
+import { visibleStrays } from '../image/strays.js';
+import { DEFAULT_STAND_ANIMATION } from './pipeline.js';
 
 /**
  * Deterministic checks on normalised frames. Nothing here calls a provider:
@@ -67,9 +70,32 @@ export type WalkCycleReport = {
   issues: QaIssue[];
 };
 
+/**
+ * When an animation has no contacts, record the foot plants QA found: the set
+ * most directions agree on, if it's a plausible one (at most half the frames).
+ * Returns what was recorded.
+ */
+function recordSuggestedContacts(project: Project, assetId: string, animation: string, reports: WalkCycleReport[]): number[] | undefined {
+  const asset = project.asset(assetId);
+  const spec = asset.animations[animation];
+  if (!spec || spec.contacts?.length) return undefined;
+  const votes = new Map<string, number>();
+  for (const r of reports) {
+    if (!r.suggestedContacts.length || r.suggestedContacts.length > r.frames / 2) continue;
+    const key = r.suggestedContacts.join(',');
+    votes.set(key, (votes.get(key) ?? 0) + 1);
+  }
+  const best = [...votes.entries()].sort((a, b) => b[1] - a[1])[0];
+  if (!best) return undefined;
+  const contacts = best[0].split(',').map(Number);
+  project.updateAsset(assetId, { animations: { [animation]: { contacts } } });
+  project.record({ assetId, op: 'qa_contacts', note: `${animation}: contacts [${contacts.join(', ')}] (suggested by QA, ${best[1]} of ${reports.length} direction(s) agree)`, affectsExport: false });
+  return contacts;
+}
+
 export async function qaWalkCycle(
   project: Project,
-  opts: { assetId: string; animation: string; direction?: string; tolerance?: number; stage?: FrameStage }
+  opts: { assetId: string; animation: string; direction?: string; tolerance?: number; stage?: FrameStage; recordContacts?: boolean }
 ): Promise<WalkCycleReport[]> {
   const asset = project.asset(opts.assetId);
   const stage = opts.stage ?? 'frames';
@@ -165,6 +191,18 @@ export async function qaWalkCycle(
       issues,
     });
   }
+  if (opts.recordContacts !== false && !opts.direction) {
+    const recorded = recordSuggestedContacts(project, asset.id, opts.animation, reports);
+    if (recorded) {
+      for (const r of reports) {
+        r.issues = r.issues.map(i =>
+          i.message.startsWith('no contacts set')
+            ? { ...i, message: `no contacts were set; recorded frames ${recorded.join(', ')} as the foot plants (asset_update animations.${opts.animation}.contacts to change)` }
+            : i
+        );
+      }
+    }
+  }
   return reports;
 }
 
@@ -222,8 +260,15 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
         edge = 0,
         empty = 0,
         wrongSize = 0;
-      for (const f of files) {
+      const strayFrames: number[] = [];
+      let strayPx = 0;
+      for (const [i, f] of files.entries()) {
         const img = await decode(f);
+        const strays = visibleStrays(img);
+        if (strays.length) {
+          strayFrames.push(i + 1);
+          strayPx += strays.reduce((t, c) => t + c.area, 0);
+        }
         if (stage === 'frames' && (img.width !== asset.canvas.width || img.height !== asset.canvas.height)) wrongSize++;
         const box = alphaBBox(img);
         if (!box) {
@@ -235,6 +280,9 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
         if (palette && offPaletteRatio(img, palette) > 0.01) off++;
       }
       if (empty) issues.push({ level: 'error', where, message: `${empty} empty frame(s)` });
+      if (strayFrames.length) {
+        issues.push({ level: 'warn', where, message: `detached specks (${strayPx} px) in frame(s) ${strayFrames.join(', ')}; clean_strays removes them` });
+      }
       if (wrongSize) issues.push({ level: 'error', where, message: `${wrongSize} frame(s) not ${asset.canvas.width}×${asset.canvas.height}` });
       if (edge) issues.push({ level: 'warn', where, message: `${edge} frame(s) touch the canvas edge (content may be cut off)` });
       if (soft) issues.push({ level: 'warn', where, message: `${soft} frame(s) have soft (semi-transparent) edges; quantise_palette snaps alpha` });
@@ -250,6 +298,21 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
         walk.push(r);
         issues.push(...r.issues.filter(i => i.level !== 'info'));
       }
+    }
+  }
+
+  if (Object.keys(asset.mirror).length) {
+    const pose = project.framesOnDisk(asset.id, 'raw')[DEFAULT_STAND_ANIMATION] ? DEFAULT_STAND_ANIMATION : asset.defaultAnimation;
+    for (const c of pose ? await mirrorChecks(project, asset, pose) : []) {
+      if (c.mismatch <= MIRROR_MISMATCH_WARN) continue;
+      issues.push({
+        level: 'warn',
+        where: `mirror/${c.direction}`,
+        message:
+          c.method === 'real'
+            ? `the provider's real ${c.direction} view differs from the flipped ${c.against} by ${Math.round(c.mismatch * 100)}%: the design may be one-sided (asset_set_mirror "generate" draws every direction)`
+            : `the ${c.direction} view is ${Math.round(c.mismatch * 100)}% asymmetric, but east-facing directions are flips: anything held or worn on one side swaps sides (asset_set_mirror "generate" draws every direction)`,
+      });
     }
   }
 

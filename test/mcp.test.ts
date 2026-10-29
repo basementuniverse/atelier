@@ -65,6 +65,9 @@ describe('MCP server', () => {
         'remove_background',
         'usage_report',
         'web_app',
+        // after the first live QA round
+        'asset_set_mirror',
+        'clean_strays',
       ].sort()
     );
   });

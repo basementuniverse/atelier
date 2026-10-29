@@ -39,7 +39,7 @@ describe('OpenAI provider', () => {
     expect(calls[0].url).toBe('https://api.openai.com/v1/images/generations');
     expect(calls[0].headers?.Authorization).toBe('Bearer test-openai');
     expect(calls[0].body).toMatchObject({ model: 'gpt-image-2.5-flare', quality: 'high', background: 'transparent', size: '1536x1024' });
-    expect(calls[0].body.prompt).toBe('storybook watercolour, a wooden treasure chest');
+    expect(calls[0].body.prompt).toBe('a wooden treasure chest. Style: storybook watercolour');
     const img = await decode(project.listFrameFiles('chest', 'raw', 'stand', 'default')[0]);
     expect([img.width, img.height]).toEqual([48, 32]);
     const [entry] = project.db().ledger();

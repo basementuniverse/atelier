@@ -8,6 +8,7 @@ import { Project } from './core/project.js';
 import { envFilePath, keyStatus, loadEnv, log } from './core/env.js';
 import { assetContactSheet, normaliseAsset } from './core/ops.js';
 import { budgetStatus } from './core/costs.js';
+import { balances, formatBalances } from './core/balance.js';
 import { formatIssues, qaReport } from './core/qa.js';
 import { exportAsset, exportProject } from './export/export.js';
 import { IMAGE_PROVIDERS, Providers, type ImageProviderName } from './providers/registry.js';
@@ -26,7 +27,7 @@ const HELP = `atelier — game art MCP server
 Usage:
   atelier mcp      [--project <dir>]      Run the MCP server on stdio (and the web app)
   atelier web      [--project <dir>] [--port n]   Run only the companion web app
-  atelier init     [--project <dir>] [--render pixel|painted|prerendered-3d]
+  atelier init     [--project <dir>] [--render pixel|painted|prerendered-3d] [--mirror flip|generate]
   atelier status   [--project <dir>]
   atelier normalise <asset> [--project <dir>]
   atelier sheet     <asset> [--project <dir>] [--out file.png] [--stage raw|frames]
@@ -34,7 +35,7 @@ Usage:
   atelier export    <asset> [--project <dir>]
   atelier export-project [--project <dir>]
   atelier usage     [--project <dir>]     Spend and budget caps
-  atelier balance   [pixellab|ludo|openai] Provider credits
+  atelier balance   [pixellab|ludo|openai] [--json]   What's left at each provider
 
 The project defaults to $ATELIER_PROJECT, then the current directory.
 API keys are read from ${envFilePath()}`;
@@ -45,6 +46,8 @@ async function main() {
     options: {
       project: { type: 'string', short: 'p' },
       render: { type: 'string' },
+      mirror: { type: 'string' },
+      json: { type: 'boolean' },
       out: { type: 'string', short: 'o' },
       port: { type: 'string' },
       stage: { type: 'string' },
@@ -94,7 +97,8 @@ async function main() {
       return;
     }
     case 'init': {
-      const { created } = project.init({ render: values.render as 'pixel' | undefined });
+      if (values.mirror && !['flip', 'generate'].includes(values.mirror)) throw new Error('--mirror is flip or generate');
+      const { created } = project.init({ render: values.render as 'pixel' | undefined, mirror: values.mirror as 'flip' | undefined });
       console.log(created.length ? `Created:\n${created.join('\n')}` : 'Already initialised');
       return;
     }
@@ -125,10 +129,11 @@ async function main() {
     case 'balance': {
       const providers = new Providers();
       const names = arg ? [arg as ImageProviderName] : IMAGE_PROVIDERS.filter(n => providers.has(n));
-      for (const n of names) {
-        if (!IMAGE_PROVIDERS.includes(n)) throw new Error(`Unknown provider "${n}"`);
-        console.log(`${n}: ${JSON.stringify(await providers.get(n).balance(), null, 2)}`);
-      }
+      for (const n of names) if (!IMAGE_PROVIDERS.includes(n)) throw new Error(`Unknown provider "${n}"`);
+      if (!names.length) throw new Error(`No provider keys are set in ${envFilePath()}`);
+      const list = await balances(providers, names, { project: project.isInitialised() ? project : undefined });
+      console.log(values.json ? JSON.stringify(list, null, 2) : formatBalances(list));
+      if (list.some(b => 'error' in b)) process.exitCode = 1;
       return;
     }
     default:

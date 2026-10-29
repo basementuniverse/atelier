@@ -27,6 +27,15 @@ describe('request bodies', () => {
       PixelLabClient.animateBody({ characterId: 'c1', mode: 'v3', actionDescription: 'walk', frameCount: 8, directions: ['south'] })
     ).toEqual({ character_id: 'c1', mode: 'v3', action_description: 'walk', frame_count: 8, keep_first_frame: false, directions: ['south'], async_mode: true });
 
+    expect(PixelLabClient.characterBody({ description: 'dwarf', imageSize: { width: 52, height: 52 }, directions: 4, proportions: 'chibi' }).proportions).toEqual({
+      type: 'preset',
+      name: 'chibi',
+    });
+    expect(
+      PixelLabClient.characterBody({ description: 'dwarf', imageSize: { width: 52, height: 52 }, directions: 4, proportions: { legsLength: 0.7, shoulderWidth: 1.3 } })
+        .proportions
+    ).toEqual({ type: 'custom', legs_length: 0.7, shoulder_width: 1.3 });
+
     expect(PixelLabClient.animateBody({ characterId: 'c1', mode: 'template', templateAnimationId: 'walking-8-frames', frameCount: 8 })).toEqual({
       character_id: 'c1',
       mode: 'template',
@@ -190,7 +199,7 @@ describe('PixelLab pipeline (mocked API)', () => {
     expect(gen.pending).toEqual([]);
     expect(gen.warnings).toEqual([]);
     const createCall = calls.find(c => c.url.endsWith('-8-directions'))!;
-    expect(createCall.body.description).toBe('16-bit fantasy, a blue knight');
+    expect(createCall.body.description).toBe('a blue knight. Style: 16-bit fantasy');
     expect(createCall.body.outline).toBe('selective outline');
     expect(project.asset('hero').provider.pixellab?.characterId).toBe('char-1');
 
@@ -201,6 +210,8 @@ describe('PixelLab pipeline (mocked API)', () => {
     expect(anim.warnings).toEqual([]);
     // one v3 request per direction; east-facing directions are mirrored, not generated
     const animCalls = calls.filter(c => c.url.endsWith('/animate-character'));
+    // the character carries the style: the action describes only the motion
+    expect(animCalls[0].body.action_description).toBe('walking');
     expect(animCalls.map(c => c.body.directions)).toEqual([['south'], ['south-west'], ['west'], ['north-west'], ['north']]);
     // the first request starts the animation group, the rest join it
     expect(animCalls.map(c => c.body.animation_group_id)).toEqual([undefined, 'group1', 'group1', 'group1', 'group1']);
@@ -224,6 +235,21 @@ describe('PixelLab pipeline (mocked API)', () => {
       'normalise_frames',
     ]);
     expect(fs.existsSync(path.join(project.assetDir('hero'), 'sources'))).toBe(true);
+  });
+
+  it('redoes a direction inside the animation group it already has', async () => {
+    const project = new Project(tempDir());
+    project.init({});
+    project.createAsset({ id: 'hero', description: 'knight', canvas: { width: 48, height: 48 }, directions: '4' });
+    const { providers, calls } = fakePixelLab({ size: 48 });
+    await generateCharacter(project, providers, { assetId: 'hero', timeoutSec: 5, proportions: { legsLength: 0.7 } });
+    expect(calls.find(c => c.url.endsWith('-4-directions'))!.body.proportions).toEqual({ type: 'custom', legs_length: 0.7 });
+    await animateFromPrompt(project, providers, { assetId: 'hero', animation: 'walk', action: 'walking', frames: 8, timeoutSec: 5 });
+    const redo = await animateFromPrompt(project, providers, { assetId: 'hero', animation: 'walk', action: 'walking', frames: 8, directions: ['s'], timeoutSec: 5 });
+    expect(redo.warnings).toEqual([]);
+    const animCalls = calls.filter(c => c.url.endsWith('/animate-character'));
+    expect(animCalls.at(-1)!.body).toMatchObject({ directions: ['south'], animation_group_id: 'group1' });
+    expect(project.asset('hero').provider.pixellab?.animationGroups?.walk).toBe('group1');
   });
 
   it('leaves jobs pending on timeout and collects them later', async () => {
