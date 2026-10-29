@@ -1,0 +1,158 @@
+# 1. Art direction
+
+Set this up once per game, before you generate anything. It's where the game's look comes from: every prompt Atelier sends starts from the style guide, so a good one gives you consistent art without describing the style in every request.
+
+You'll set up:
+
+- the project;
+- a style guide, written from a reference image if you have one;
+- a palette;
+- reference images and mockups;
+- budgets.
+
+## Start the project
+
+> Using Atelier, initialise this project for **<pixel | painted | prerendered-3d>** art with a **<three-quarter | top-down | side>** view.
+
+Claude runs `project_init`, which creates `art/` with `atelier.json` (settings), `style/style-guide.json` and `assets/`. It's safe to run again. The two choices matter most:
+
+- **`render`** picks the default provider and how frames are scaled:
+  - `pixel` uses PixelLab;
+  - `painted` and `prerendered-3d` use Ludo, falling back to OpenAI.
+- **`projection`** shapes prompts and defaults:
+  - `three-quarter` or `top-down` games usually have 8- or 4-direction characters with a feet collision box;
+  - `side` games use `left`/`right` and sidescroller tilesets.
+
+Claude also asks about **mirroring** if it isn't obvious from the game. By default, east-facing directions are flipped copies of west-facing ones. That's cheaper, but anything held in one hand swaps hands. See [Characters](2-characters.md#mirroring).
+
+Check the result any time with "show me Atelier's project status" (`project_status`). It lists which provider keys it can see and the web app's URL.
+
+## Write the style guide
+
+These style guide fields shape every generation:
+
+| Field | What it does | Example |
+| --- | --- | --- |
+| `promptPrefix` | Added to every prompt as "Style: …". **The most important field.** | `"16-bit fantasy, muted earth tones, soft top-left light, chunky readable silhouettes"` |
+| `negative` | Added as "Avoid: …" | `["text", "watermark", "background scenery", "drop shadow"]` |
+| `references` | **Style reference images** in `art/style/`, sent with every new image to providers that take one (see [below](#style-reference-images)) | `["refs/look.png"]` |
+| `palette` | A colour file, and whether to warn about or snap to it | `{ "file": "palette.hex", "enforce": "quantise" }` |
+| `resolution.workingScale` | Providers draw at canvas × this, then frames are scaled down | `1` for pixel art; `2`–`4` for painted art, for sharper downscales |
+| `providerStyle.pixellab` | PixelLab's own settings: `outline`, `shading`, `detail`, `view`, `proportions`, `characterMode` | `{ "outline": "selective outline", "view": "low top-down" }` |
+| `providerStyle.ludo` | Ludo's `artStyle`, `perspective` and **`styleImage`** | `{ "styleImage": "refs/look.png" }` |
+| `providerStyle.openai` | Model and quality | `{ "quality": "high" }` |
+
+`light` and `notes` are stored for you and Claude to read. They aren't sent to providers, so if lighting matters, put it in `promptPrefix` too.
+
+**Template:**
+
+> Update Atelier's style guide: prompt prefix "**<era/genre>, <palette mood>, <lighting>, <line/outline style>, <level of detail>**"; avoid **<things you never want>**. **<Provider settings, e.g. "PixelLab: selective outline, basic shading, medium detail, low top-down view".>**
+
+Tips:
+
+- **Keep the prefix about style, not content.** "Muted earth tones, chunky silhouettes" belongs here; "a knight" goes on the asset.
+- **Change it early, not mid-production.** Assets made before a change won't match the ones made after.
+- **Test it on one cheap asset first.** Use a prop with `generate_variations`, then adjust the prefix and try again.
+
+### Recipe: a style guide from a reference image
+
+If you have an image of the look you want (concept art, a ChatGPT render, a screenshot of a game you admire for its *style*), let Claude read it:
+
+1. Save it in the game as **`art/style/refs/<name>.png`**. Atelier reads style files from `art/style/`.
+2. Ask:
+
+   > Look at `art/style/refs/look.png`. Using Atelier, write a style guide that matches it: a prompt prefix describing its style (not its content), negatives, and PixelLab/Ludo settings that fit. Extract a **<16 | 24 | 32>**-colour palette from it and apply it. Add it to the style guide's references. Then generate 4 variations of a simple test prop (**<a wooden barrel>**) so I can judge the match.
+
+   Claude views the image, writes `promptPrefix` and `negative` (`style_guide_update`), runs `palette_extract { files: [...], apply: true }` and lists the image in `references`. From then on the image itself goes with every new image to the providers that can use it. The words, the palette and the image work together.
+
+### Style reference images
+
+Images listed in the style guide's **`references`** (paths relative to `art/style/`) are **style references**: providers are asked to match their look, not their content. `generate_image`, `generate_variations` and `generate_character` send them automatically:
+
+| Provider | What it gets |
+| --- | --- |
+| PixelLab, stills | The first reference as a style image, copying its outline, shading, detail and colours. Stills then use PixelLab's Pro image model, which may use more generations than the standard one; check the ledger after the first few. |
+| PixelLab, characters | Standard mode **can't** take a style image (Claude will say so). With `characterMode: "pro"`, the first reference guides a Pro character (10–25 generations). |
+| Ludo | The first reference, through its style endpoint. `providerStyle.ludo.styleImage` overrides it with a Ludo-only image. |
+| OpenAI | Every reference, as an input image, with the prompt saying to match its style, not its content |
+
+Rotations, animations and edits work from frames you already have, which already carry the style, so they don't need the references.
+
+- **Keep the list short.** One or two images that show the look clearly work best. PixelLab and Ludo use only the first.
+- **Skip them for one call:** "…without the style references" (`styleReferences: []`).
+- **Use other images for one call:** for example, the barrel you just approved: `styleReferences: ["art/assets/barrel/frames/stand/default/0001.png"]`.
+- **Remove an image from `references`** if you only want to keep it as inspiration. A file in `art/style/refs/` that isn't listed is never sent.
+
+### Every way an image can guide generation
+
+| You want the provider to… | Do this | Works with |
+| --- | --- | --- |
+| …match the style in words | Describe it in `promptPrefix`. Claude can write this from the image. | All providers |
+| …match the colours | `palette_extract { files: ["art/style/refs/look.png"], apply: true }` | PixelLab (sent as `color_image` or `target_palette`), and all providers through `quantise` |
+| …match the look from the image itself | List it in the style guide's `references` | PixelLab stills and pro characters, Ludo, OpenAI |
+| …draw a specific subject or design | `references: ["art/style/refs/concept.png"]` on `generate_image`, `generate_variations` or `generate_character` | PixelLab, OpenAI (not Ludo) |
+| …turn a concept into an animatable PixelLab character | `generate_character { references: [...] }`. See [Characters](2-characters.md#recipe-from-your-own-concept-art). | PixelLab |
+| …follow a reference for one edit | `edit_image { reference: "art/style/refs/x.png" }` | OpenAI, Ludo |
+| …match a terrain texture in a tileset | `generate_tileset { lowerReference, upperReference }` | PixelLab |
+
+## Set a palette
+
+A shared palette is the strongest consistency tool, especially for pixel art.
+
+- **Use a palette you already have:** save it as `art/style/palette.hex` (one `#rrggbb` per line), then "set the style guide palette to palette.hex and enforce quantise".
+- **Extract one from a reference or a finished asset:** "extract a 24-colour palette from `hero` and apply it" (`palette_extract`). This writes `art/style/palette.hex` and a `palette.png` strip, and points the style guide and PixelLab's `colorImage` at them.
+- **Choose how strictly it applies** with `palette.enforce`:
+  - `off`: nothing is checked;
+  - `warn`: QA flags off-palette colours;
+  - `quantise`: every frame is snapped to the palette when normalised. For pixel art, alpha is snapped too.
+- **Snap one asset** with `quantise_palette`, which needs no setting.
+
+## Reference images and mockups made elsewhere
+
+ChatGPT, Midjourney or a sketch are all fine sources. Put the files somewhere inside the game repo; **`art/style/refs/`** is the convention. Atelier reads paths relative to the game's root, except style-guide settings, which are relative to `art/style/`.
+
+What each kind of image needs:
+
+| Image | Extra steps |
+| --- | --- |
+| **Style reference** (the look) | List it in the style guide's `references` (the recipe above does this). |
+| **Mockup** (a scene to cut props out of) | None. `decompose_layers` takes the path and creates a `scene` asset for it. See [Props: from a mockup](3-props.md#recipe-props-from-a-mockup). Needs a Replicate key. |
+| **Character concept** (one design to build on) | Pass it as `references` to `generate_character`, or import it as a frame. See [Characters](2-characters.md#recipe-from-your-own-concept-art). |
+| **Prop or item concept** | Pass it as `references` to `generate_image` / `generate_variations` (PixelLab, OpenAI), or import it directly. See [Props](3-props.md#props-from-images-you-already-have). |
+| **An existing tile sheet** | `import_tileset`. See [Tilesets](4-tilesets.md#recipe-import-a-tile-sheet-you-already-have). |
+
+**Asking an image model for references that work well:**
+
+- **Use the game's camera:** "three-quarter top-down view", "side view".
+- **Ask for a plain, flat background with no text** for anything you'll build a sprite from.
+- **For mockups, spread the objects out:** "objects clearly separated, not overlapping, even lighting". Overlaps and cast shadows make extraction harder.
+- **Draw at about game scale, or note the scale:** if a mockup's crate is 128 px and the game's is 32 px, you'll pass `scale: 0.25` when extracting.
+- **PixelLab's licence forbids** feeding PixelLab output into training another model (a LoRA, a trained Scenario style). Using it as a reference image in a prompt is fine.
+
+## Canvas sizes
+
+Every asset has a fixed canvas in final game pixels, and every frame is fitted to it. Choose by role, and keep sizes consistent within a category:
+
+| Style | Characters | Small props / icons | Tiles |
+| --- | --- | --- | --- |
+| Pixel art | 32–64 px (64 leaves room for weapons and outlines) | 16–32 px | 16 or 32 px (64 with PixelLab pro) |
+| Painted / 3D | 128–256 px | 64–128 px | 64–128 px (single tiles) |
+
+Painted styles are drawn at about 1024 px and shrunk, so small canvases lose their detail. Leave a few pixels of margin if you'll add an outline or shadow.
+
+## Set a budget before the first paid call
+
+> Set Atelier's budget to **$<3>** per session, **<100>** Ludo credits and **<30>** PixelLab generations.
+
+`project_config_update` writes `budgets` to `art/atelier.json`. A session is one run of the MCP server. Once a cap is reached, paid calls are refused until you raise it or restart. See [Jobs and costs](7-jobs-costs.md).
+
+## Checklist
+
+- [ ] `project_init` with the right `render` and `projection`
+- [ ] `promptPrefix` and `negative` written (from a reference image, ideally)
+- [ ] Palette set, and `enforce` chosen
+- [ ] Style references in `art/style/refs/`, the ones to send listed in `references`
+- [ ] Budget set
+- [ ] One test prop generated and judged
+
+Next: [Characters](2-characters.md).

@@ -9,6 +9,7 @@ import type { Providers } from '../providers/registry.js';
 import { PixelLabClient, tilesetTiles, type TilesetRequest } from '../providers/pixellab.js';
 import { redactImages } from '../providers/images.js';
 import { ensureAnimation, fitForAsset, runOp, saveSource, workingSize, type OpResult } from './pipeline.js';
+import { readFrameRef } from './references.js';
 import { assembleGrid } from '../image/sheet.js';
 import { alphaBBox, blank, blit, decode, encode, type Rgba } from '../image/raw.js';
 
@@ -121,6 +122,10 @@ export type GenerateTilesetOptions = {
   seed?: number;
   provider?: ProviderName;
   timeoutSec?: number;
+  /** images of each terrain to follow: frame references or project-relative paths (sidescroller: lower and transition) */
+  lowerReference?: string;
+  upperReference?: string;
+  transitionReference?: string;
 };
 
 export async function generateTileset(project: Project, providers: Providers, opts: GenerateTilesetOptions): Promise<OpResult> {
@@ -141,6 +146,9 @@ export async function generateTileset(project: Project, providers: Providers, op
   const provider = providers.choose(project, 'tileset', opts.provider);
   if (!(provider instanceof PixelLabClient)) throw new Error(`${provider.name} can't make tilesets`);
   const terrains = opts.terrains ?? (sidescroller ? [slug(opts.lower), slug(opts.transition || 'top')] : [slug(opts.lower), slug(opts.upper!), ...(opts.transition ? [slug(opts.transition)] : [])]);
+  if (sidescroller && opts.upperReference) throw new Error('Sidescroller tilesets take lowerReference and transitionReference, not upperReference');
+  const ref = (r?: string) => (r ? readFrameRef(project, asset, r) : undefined);
+  const references = { lower: ref(opts.lowerReference), upper: ref(opts.upperReference), transition: ref(opts.transitionReference) };
   const prefix = style.promptPrefix.trim();
   const withStyle = (s: string) => (prefix ? `${s}. Style: ${prefix}` : s);
   const req: TilesetRequest = {
@@ -153,6 +161,7 @@ export async function generateTileset(project: Project, providers: Providers, op
     shapeStyle: opts.shapeStyle,
     sidescroller,
     seed: opts.seed,
+    references: references.lower || references.upper || references.transition ? references : undefined,
   };
   return runOp(project, providers, {
     asset,

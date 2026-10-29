@@ -1,0 +1,120 @@
+# 6. Review and export
+
+This page covers the second half of every recipe: lining frames up, checking them, approving them, and getting them into the game.
+
+## Normalise
+
+> Normalise `**<hero>**`.
+
+`normalise_frames` turns `raw/` (frames as drawn) into `frames/` (game-ready):
+
+1. Frames are scaled down by `workingScale`, if it's above 1.
+2. Every frame is placed on the asset's fixed canvas, with the body centred on the pivot and the feet on the baseline.
+3. Mirrored directions are flipped about the pivot.
+4. The palette is applied if `enforce` is `quantise`, then effects and variants are applied.
+
+It returns a **drift report** and a **contact sheet**: blue cross = pivot, red line = baseline.
+
+- **`align: "set"`** (default) shifts each animation/direction as a whole. It keeps the bob and sway the provider drew, which is right for walk cycles.
+- **`align: "frame"`** centres every frame on its own, for unrelated frames such as a set of poses.
+- **Flags:** frames sinking below the baseline (beyond `tolerance`), clipped content, or empty frames.
+
+Run it again after anything that changes frames or geometry: regenerating, editing, a new pivot or canvas, or new effects. It's free.
+
+## QA
+
+> Run QA on `**<hero>**`.
+
+**`qa_report`** runs every check and returns pass, warn or fail:
+
+| Check | Fix |
+| --- | --- |
+| Missing, empty or wrong-sized frames; directions with different frame counts | Regenerate or re-import that direction |
+| Content touching the canvas edge | Bigger canvas (`asset_update`), or a smaller `characterFill` / `scale` |
+| Detached specks | `clean_strays` |
+| Soft alpha in pixel art | `quantise_palette`, or set `enforce: quantise` |
+| Off-palette colours | `quantise_palette` |
+| A flipped direction that doesn't look like a mirror image | `asset_set_mirror` → `generate` |
+| Walk problems: feet off the ground on contact frames, a jump at the loop seam, size wobble | Tick the contact frames in review; regenerate the animation |
+| Tile seams | Regenerate the tileset with a new `seed`, or edit the tile |
+
+**`qa_walk_cycle`** runs only the walk checks, for one animation. The first run records the foot-contact frames it detects.
+
+Claude reviews the contact sheets itself, and tells you about warnings before going on. Ask to see them: "show me the contact sheet for `walk`" (`contact_sheet`) or "make me a GIF of the walk facing `sw`" (`preview_gif`).
+
+## Your review in the web app
+
+> Ask me to review `**<hero>**`, focusing on **<the walk's feet>**.
+
+`human_review` opens the asset page in the built-in browser, and Claude waits for you. On the page you can:
+
+- play each animation and direction, scrub through frames, use onion skin and zoom;
+- **tick the contact frames** (feet planted), which improves normalising and QA;
+- click to place the **pivot**, **baseline** and **attachment points**;
+- change fps and mode;
+- **Approve**, **Request changes** (with a note) or **Reject**.
+
+Changing geometry re-normalises the frames. Your notes go back to Claude, which acts on them ("make the shield bigger" → an edit or regeneration). Approved assets get `status: "approved"`, which `export_project { onlyApproved: true }` filters by.
+
+### The web app
+
+Each game's web app runs at a fixed local address, e.g. `http://127.0.0.1:4903`. "Show me Atelier's web app" (`web_app`) gives you the link.
+
+| Page | For |
+| --- | --- |
+| Dashboard | Spend this session and overall, budget caps, provider balances, jobs, the cost ledger |
+| Inbox | Everything waiting for you, including in other games |
+| Assets | Every asset, with "changed since export" marks |
+| Asset | Playback and the review tools above, at any time, not only when asked |
+| Gallery | Picking from variations (`human_pick`) |
+| Mask painter | Painting the area an edit may change (`human_mask`) |
+
+With no Claude session running, `atelier web` in the game folder serves it on its own.
+
+## Export
+
+> Export `**<hero>**`. Then open the preview.
+
+`export_asset` writes `art/exports/<id>/`:
+
+| File | What it is |
+| --- | --- |
+| `<id>.png` | The sheet: one cell per frame, one row per animation × direction |
+| `<id>.content.json` | Content-manager items: `<id>-sheet` (image), `<id>-atlas` (texture-atlas), `<id>-sprite` (sprite), plus `<id>-collision` if it has a collision shape. Tilesets have `<id>-tilemap` and `<id>-autotile` instead of the sprite. |
+| `<id>.preview.html` | Open it from disk: every animation playing through the real `@basementuniverse` packages |
+
+**`export_project`** exports every asset with normalised frames and writes `art/exports/content.json`, every item in one list. Add `onlyApproved: true` to include only approved assets.
+
+**Stale exports:** after an asset changes, `project_status` and the Assets page mark it "changed since export". Export it again.
+
+### Load it in the game
+
+```ts
+import ContentManager from '@basementuniverse/content-manager';
+import { textureAtlasContentProcessor } from '@basementuniverse/texture-atlas';
+import { Sprite, spriteOptionsContentProcessor } from '@basementuniverse/sprite';
+
+ContentManager.initialise({
+  processors: { textureAtlas: textureAtlasContentProcessor, sprite: spriteOptionsContentProcessor },
+});
+await ContentManager.load(content); // art/exports/content.json, or one asset's .content.json
+
+const hero = new Sprite(ContentManager.get('hero-sprite'));
+hero.position = { x: 100, y: 200 }; // where the feet are
+hero.animation = 'walk';
+hero.direction = 'sw';
+// each frame: hero.update(dt); hero.draw(ctx);
+```
+
+- **The origin is the pivot,** so `position` is where the character stands.
+- **Mirrored directions are real cells in the sheet,** because `sprite` has no flip option.
+- **Variants are ordinary animations:** `hero.animation = 'walk-hit'`.
+- **Frame names** (for drawing straight from the atlas) are `<id>-atlas_<animation>_<direction>-<n>`, e.g. `hero-atlas_walk_s-3`. Single-frame poses drop the number: `hero-atlas_stand_s`.
+
+**If the game serves images from elsewhere,** or registers the processors under other names, change `export.imageUrlPrefix` / `export.processors` in `art/atelier.json` ("set Atelier's export image prefix to `/assets/art/`") and re-export.
+
+## Versioning
+
+Commit `art/` with the game. The bulky provider downloads in `art/assets/*/sources/` and the database are already gitignored. `asset_history` shows every generation and operation on an asset, with prompts, costs and notes, which is useful for recreating a look.
+
+Next: [Jobs, costs and fixing things](7-jobs-costs.md).

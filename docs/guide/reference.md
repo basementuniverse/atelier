@@ -1,0 +1,161 @@
+# Tool reference
+
+Every Atelier tool, grouped by task, with the parameters you're most likely to ask for. You don't call these yourself (Claude does), but naming a tool or parameter is the most precise way to ask for something. For the full parameter lists, ask Claude, or see [SPEC.md](../SPEC.md) §10.
+
+## Project and style
+
+| Tool | Does | Key parameters |
+| --- | --- | --- |
+| `project_init` | Creates `art/` | `render`, `projection`, `mirror` |
+| `project_status` | Config, style summary, assets, pending jobs, keys, web app URL | |
+| `project_config_update` | Edits `art/atelier.json` | `patch`: `budgets`, `export`, `defaults.mirror`, `web` |
+| `style_guide_get` / `style_guide_update` | Reads / edits the style guide | `patch`: `promptPrefix`, `negative`, `palette`, `resolution`, `references`, `providerStyle` |
+| `palette_extract` | Builds a palette from an asset or image files | `assetId` or `files`, `maxColors`, `apply` |
+| `web_app` | Starts the web app and returns its URL | |
+
+## Assets
+
+| Tool | Does | Key parameters |
+| --- | --- | --- |
+| `asset_create` | Creates an asset | `id`, `description`, `kind`, `canvas`, `directions` (`"8"`, `"4"`, `"side"`, `"1"` or a list), `mirror` |
+| `asset_list` / `asset_get` | Lists assets / shows one, with its frames and jobs | |
+| `asset_update` | Edits the record | `patch`: `pivot`, `baselineY`, `canvas`, `animations.<a>.fps`/`contacts`, `attachmentPoints`, `status`, `tileset.tiles.<t>.fields` |
+| `asset_set_mirror` | Changes mirroring | `mirror`: `"flip"`, `"generate"` or a map |
+| `asset_history` | Every generation and operation on an asset | |
+
+## Generating (paid)
+
+| Tool | Does | Key parameters |
+| --- | --- | --- |
+| `generate_character` | A still pose in every direction | `extraPrompt`, `seed`, `proportions`, `templateId`, `references`, `styleReferences` |
+| `generate_image` | One still (prop, icon, tile, one direction) | `prompt`, `animation`, `direction`, `transparent`, `seed`, `references`, `styleReferences` |
+| `generate_variations` | 2–8 candidates for one still | `n`, `prompt`, `direction`, `references`, `styleReferences` |
+| `candidate_select` | Promotes a candidate into `raw/` | `index`, `genId` |
+| `generate_rotation` | Turns one still into the other directions | `from`, `animation`, `directions` |
+| `animate_from_prompt` | Animates a character or still | `animation`, `action` or `template`, `frames`, `fps`, `mode`, `directions` |
+| `animate_from_keyframes` | Interpolates between up to 3 key poses (Ludo) | `animation`, `direction`, `initial`, `middle`, `final` |
+| `edit_image` | Edits one frame from an instruction | `animation`, `direction`, `frame`, `prompt`, `mask`, `reference`, `n` |
+| `remove_background` | Makes backgrounds transparent | `animation`, `direction` |
+| `decompose_layers` | Splits a mockup into layers (Replicate) | `image`, `layers`, `description` |
+| `generate_tileset` | A Wang terrain set or platform tiles (PixelLab) | `lower`, `upper`, `terrains`, `tileSize`, `transitionSize`, `mode`, `sidescroller`, `lowerReference`, `upperReference`, `transitionReference` |
+
+Every paid tool takes `provider` (to override routing) and `timeoutSec`.
+
+**References:**
+
+- **`references`** are images of the *subject* (a concept, an earlier design).
+- **`styleReferences`** replaces the style guide's `references` for one call (`[]` for none).
+- Both take frame references or paths from the game root. See [Art direction](1-art-direction.md#style-reference-images).
+
+## Importing and cutting out (free)
+
+| Tool | Does | Key parameters |
+| --- | --- | --- |
+| `import_frames` | PNGs or a sliced sprite sheet into `raw/` | `animation`, `direction`, `files` or `sheet {columns, rows \| cellWidth, cellHeight}` |
+| `import_tileset` | Slices a tile sheet into a tileset | `file`, `tileSize`, `spacing`, `margin`, `names` |
+| `extract_objects` | Cuts objects out of layers into props | `dryRun`, `names`, `scale`, `sources`, `into`, `mergeDistance`, `minArea` |
+
+## Processing and QA (free)
+
+| Tool | Does | Key parameters |
+| --- | --- | --- |
+| `normalise_frames` | `raw/` → `frames/`, with effects | `animation`, `align` (`set` \| `frame`), `tolerance` |
+| `qa_report` | Every check: pass, warn or fail | |
+| `qa_walk_cycle` | Contacts, loop seam, wobble | `animation`, `direction` |
+| `clean_strays` | Removes detached specks | `dryRun`, `maxShare` |
+| `quantise_palette` | Snaps colours to the palette | `palette`, `maxColors`, `stage` |
+| `animate_retime` | Changes fps or mode, or resamples | `animation`, `fps`, `mode`, `frames` |
+| `contact_sheet` | A labelled image of the frames | `stage` (`raw` \| `frames`), `animation` |
+| `preview_gif` | An animated GIF | `animation`, `direction`, `scale` |
+
+## Effects and collision (free)
+
+| Tool | Does | Key parameters |
+| --- | --- | --- |
+| `outline` | An outline (bake or variant) | `width`, `colour`, `corners`, `inner`, `as`, `name` |
+| `drop_shadow` | A ground ellipse or offset shadow | `shape`, `opacity`, `width`, `height`, `offset` |
+| `hit_flash` | `<anim>-hit` variants | `colour`, `strength`, `animations` |
+| `silhouette` | `<anim>-silhouette` variants | `colour`, `opacity` |
+| `palette_swap` | A recolour (new asset, bake or variant) | `map`, `tolerance`, `hue`, `saturation`, `lightness`, `as`, `newId` |
+| `collision_shape` | A stored collision shape | `shape` (`feet` \| `box` \| `circle` \| `polygon`), `inset`, `set` |
+
+All effect tools take `remove: true` to undo.
+
+## Human steps (web app)
+
+| Tool | Opens | You |
+| --- | --- | --- |
+| `human_pick` | The gallery | Choose a candidate |
+| `human_review` | The asset page | Approve, request changes or reject; adjust pivot, contacts and points |
+| `human_mask` | The mask painter | Paint the area an edit may change |
+
+## Jobs and money
+
+| Tool | Does |
+| --- | --- |
+| `job_status` | Pending jobs and requests (or one by id) |
+| `job_wait` / `asset_collect` | Waits for and imports a job, or all of an asset's jobs |
+| `job_cancel` | Cancels a job or request |
+| `usage_report` | Spend, caps and the ledger |
+| `usage_balance` | Provider balances (free) |
+
+## Export
+
+| Tool | Does |
+| --- | --- |
+| `export_asset` | Sheet, content list and preview page for one asset |
+| `export_project` | Every asset, plus a combined `exports/content.json` (`onlyApproved`) |
+
+## Frame references
+
+Several tools take a frame as a string:
+
+| Form | Means |
+| --- | --- |
+| `raw:stand/s` | Raw frame 1 of `stand`, facing `s` |
+| `frames:walk/w/3` | Normalised frame 3 (1-based) of `walk`, facing `w` |
+| `layers:2` / `layers:<genId>/2` | Layer 2 of the latest (or a given) `decompose_layers` set |
+| `art/style/refs/x.png` | A file, relative to the game root |
+
+Style-guide file settings (`palette.file`, `colorImage`, `styleImage`) are relative to `art/style/` instead.
+
+## Directions
+
+| Preset | Directions | Default mirroring |
+| --- | --- | --- |
+| `"8"` | `s sw w nw n ne e se` | `ne e se` ← `nw w sw` |
+| `"4"` | `s w n e` | `e` ← `w` |
+| `"side"` | `left right` | `right` ← `left` |
+| `"1"` | `default` | none |
+
+## CLI
+
+The `atelier` command works without Claude. Run it in the game folder, or pass `--project <dir>`.
+
+```
+atelier mcp                  run the MCP server (what Claude starts)
+atelier web                  serve the web app on its own
+atelier init [--render pixel|painted|prerendered-3d] [--mirror flip|generate]
+atelier status               project summary and which keys are set
+atelier normalise <asset>    sheet <asset>    qa <asset>    export <asset>    export-project
+atelier usage                spend and caps
+atelier balance [provider] [--json]
+```
+
+## Files
+
+```
+art/atelier.json                      settings: export, budgets, defaults, web
+art/style/style-guide.json            the look
+art/style/refs/                       reference images and mockups (convention)
+art/style/palette.hex, palette.png    palette (from palette_extract)
+art/assets/<id>/asset.json            the asset record
+art/assets/<id>/raw/<anim>/<dir>/     frames as generated or imported
+art/assets/<id>/frames/<anim>/<dir>/  normalised frames
+art/assets/<id>/candidates/<genId>/   variations
+art/assets/<id>/layers/<genId>/       decompose_layers output
+art/assets/<id>/masks/                masks from the mask painter
+art/assets/<id>/sources/<genId>/      raw provider requests and responses (gitignored)
+art/exports/<id>/                     sheet, content list, preview
+art/.atelier/                         provenance log; database (gitignored)
+```

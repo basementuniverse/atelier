@@ -19,7 +19,7 @@ import {
   type BalanceMeter,
 } from './provider.js';
 import type { Usage } from '../core/costs.js';
-import { imageSize } from '../image/raw.js';
+import { fitWithin, imageSize } from '../image/raw.js';
 
 export type { JobState } from './provider.js';
 
@@ -84,7 +84,22 @@ export type CharacterRequest = {
   templateId?: string;
   /** a preset name, or multipliers in our camelCase (see schema.ts PixelLabProportions) */
   proportions?: string | { headSize?: number; armsLength?: number; legsLength?: number; shoulderWidth?: number; hipWidth?: number };
+  /**
+   * The character itself: standard mode rotates this south-facing sprite with
+   * /create-character-v3; pro mode redraws it as a concept (/create-character-pro).
+   */
+  reference?: Buffer;
+  /** pro mode: an image whose art style to match (/create-character-pro) */
+  styleImage?: Buffer;
 };
+
+/** Which endpoint a character request goes to */
+export function characterEndpoint(req: CharacterRequest): string {
+  if (req.mode === 'pro' && (req.reference || req.styleImage)) return '/create-character-pro';
+  if (req.reference) return '/create-character-v3';
+  return `/create-character-with-${req.directions}-directions`;
+}
+
 
 /** Our proportions → PixelLab's discriminated { type: 'preset' | 'custom' } object */
 export function proportionsBody(p: CharacterRequest['proportions']): Record<string, unknown> | undefined {
@@ -132,6 +147,8 @@ export type TilesetRequest = {
   sidescroller?: boolean;
   palette?: string[];
   seed?: number;
+  /** images of each terrain to follow (sidescroller sets take lower and transition only) */
+  references?: { lower?: Buffer; upper?: Buffer; transition?: Buffer };
 };
 
 /** One tile of a PixelLab tileset, as found in GET /tilesets/{id} (or a job payload holding it) */
@@ -296,8 +313,43 @@ export class PixelLabClient implements Provider {
     });
   }
 
+  /**
+   * Body for /create-character-v3 (reference mode: the v3 model rotates a
+   * south-facing sprite, at most 256 px, into 4 or 8 directions) or
+   * /create-character-pro (create_from_concept with a concept image up to
+   * 1024 px, or create_with_style; its style image is at most 168 px).
+   */
+  static async referenceCharacterBody(req: CharacterRequest): Promise<Record<string, unknown>> {
+    if (characterEndpoint(req) === '/create-character-v3') {
+      return stripUndefined({
+        description: req.description,
+        reference_image: b64(await fitWithin(req.reference!, 256, 'nearest')),
+        n_directions: req.directions,
+        image_size: req.imageSize,
+        view: req.view,
+        template_id: req.templateId,
+        seed: req.seed,
+        no_background: true,
+      });
+    }
+    const side = (n: number) => Math.max(32, Math.min(168, n));
+    return stripUndefined({
+      description: req.description,
+      image_size: { width: side(req.imageSize.width), height: side(req.imageSize.height) },
+      method: req.reference ? 'create_from_concept' : 'create_with_style',
+      concept_image: req.reference ? b64(await fitWithin(req.reference, 1024)) : undefined,
+      reference_image: req.styleImage ? b64(await fitWithin(req.styleImage, 168)) : undefined,
+      view: req.view,
+      template_id: req.templateId,
+      seed: req.seed,
+      no_background: true,
+    });
+  }
+
   async createCharacter(req: CharacterRequest): Promise<Submitted> {
-    return this.post(`/create-character-with-${req.directions}-directions`, PixelLabClient.characterBody(req));
+    const endpoint = characterEndpoint(req);
+    if (endpoint.startsWith('/create-character-with-')) return this.post(endpoint, PixelLabClient.characterBody(req));
+    return this.post(endpoint, await PixelLabClient.referenceCharacterBody(req));
   }
 
   static animateBody(req: AnimateRequest): Record<string, unknown> {
@@ -332,6 +384,8 @@ export class PixelLabClient implements Provider {
       shading: style.shading,
       detail: imageDetail(style.detail),
       seed: req.seed,
+      lower_reference_image: req.references?.lower ? b64(req.references.lower) : undefined,
+      transition_reference_image: req.references?.transition ? b64(req.references.transition) : undefined,
     };
     if (req.sidescroller) {
       return stripUndefined({ ...common, outline: style.outline, color_image: style.colorImage ? b64(style.colorImage) : undefined });
@@ -340,6 +394,7 @@ export class PixelLabClient implements Provider {
     return stripUndefined({
       ...common,
       upper_description: req.upper,
+      upper_reference_image: req.references?.upper ? b64(req.references.upper) : undefined,
       mode: req.mode ?? 'standard',
       // standard tilesets always draw high top-down; pro takes the view (low or high only)
       view: pro && (style.view === 'low top-down' || style.view === 'high top-down') ? style.view : undefined,
@@ -398,7 +453,8 @@ export class PixelLabClient implements Provider {
   async generateImage(req: ImageRequest): Promise<Submitted> {
     const style = this.imageStyle;
     const clamp = (n: number, max: number) => Math.max(16, Math.min(max, Math.round(n)));
-    if (style.model === 'pro' || req.styleImage || req.references?.length || req.palette?.length) {
+    const styleImage = req.styleImages?.[0];
+    if (style.model === 'pro' || styleImage || req.references?.length || req.palette?.length) {
       const sized = async (buf: Buffer) => ({ image: b64(buf), size: await imageSize(buf) });
       return this.post(
         '/generate-image-v2',
@@ -408,7 +464,8 @@ export class PixelLabClient implements Provider {
           seed: req.seed,
           no_background: req.transparent ?? true,
           reference_images: req.references?.length ? await Promise.all(req.references.slice(0, 4).map(sized)) : undefined,
-          style_image: req.styleImage ? await sized(req.styleImage) : undefined,
+          style_image: styleImage ? await sized(styleImage) : undefined,
+          style_options: styleImage ? { color_palette: !req.palette?.length, outline: true, detail: true, shading: true } : undefined,
           target_palette: req.palette?.length ? { colors: req.palette.slice(0, 256) } : undefined,
         })
       );

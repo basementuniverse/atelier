@@ -1,0 +1,130 @@
+# 2. Characters
+
+A character is an asset with directions (which way it faces) and animations (stand, walk, attack…). This page covers how to generate one, animate it, choose its look, start from your own design and fix problems. When you're happy with it, [Review and export](6-review-export.md) takes it into the game.
+
+## Recipe: a pixel-art character (PixelLab)
+
+> Using Atelier, create a character `**<id>**` (**<64×64>**, **<8 | 4>** directions) described as "**<appearance: build, clothing, colours, what's held in which hand>**". Generate it and show me the sheet. Then animate a walk (**<8>** frames: **<pose beats>**), normalise, run QA and ask me to review it.
+
+Example description: "a stocky dwarf miner with a ginger beard, a yellow hard hat with a lamp, blue overalls, a pickaxe in his right hand".
+Example pose beats: "walking, left foot forward then right, arms swinging opposite, a slight up-down bob".
+
+What happens:
+
+1. **`asset_create`** sets the canvas, directions and mirroring. Claude may ask whether the design is one-sided first (see [Mirroring](#mirroring)).
+2. **`generate_character`** makes a PixelLab character: one standing pose (`stand`) per direction. You get a contact sheet. Flipped directions are marked "⇋w", and Claude warns if the character doesn't look symmetric enough to flip.
+3. **`animate_from_prompt`** animates that character, one direction after another. Allow about 2 minutes per direction; if it takes longer, the job keeps running and Claude collects it with `job_wait`. Mirrored directions cost nothing.
+4. **`normalise_frames`** stands every frame on the baseline at the pivot, and reports drift.
+5. **`qa_report`** / **`qa_walk_cycle`** check foot contacts, the loop seam, wobble, specks and mirroring.
+6. **`human_review`** opens the web app for you to approve it.
+
+**Shaping the body:** ask for PixelLab proportions. Use a preset (`chibi`, `cartoon`, `stylized`, `heroic`, `realistic_male`, `realistic_female`) or multipliers: "a dwarf: legs 0.7, shoulders 1.3". For animals, ask for a body template: `bear`, `cat`, `dog`, `horse` or `lion`. Set a game-wide default in the style guide (`providerStyle.pixellab.proportions`).
+
+**Higher quality:** `characterMode: pro` in the style guide costs 10–25 PixelLab generations per character instead of 1. Pro characters also follow the style guide's [style references](1-art-direction.md#style-reference-images), which standard characters can't take.
+
+## Recipe: a painted or 3D-looking character (Ludo)
+
+The same prompt works in a `painted` or `prerendered-3d` game. The differences:
+
+- `generate_character` draws the front view, then rotates it into each other direction with Ludo's camera rotation.
+- `animate_from_prompt` animates each direction's standing pose. Describe the motion only ("walking forward, arms swinging"), not the character again.
+- **Ludo chooses the frame count** (4, 9, 16…). Keep it, and change `fps` for timing. Resampling to another count can make the loop hitch.
+- Use a bigger canvas (128–256 px) and `workingScale` 2+, so detail survives the downscale.
+
+## Recipe: choose the look first
+
+Rather than accepting the first design, compare several:
+
+> Generate **<4>** variations of `**<id>**`'s front view and let me pick in the web app. Then turn the one I choose into all its directions.
+
+1. **`generate_variations`** writes 2–8 candidates to `candidates/` and shows them as one sheet.
+2. **`human_pick`** opens the gallery. Press 1–n or click to choose, add a note, and submit. Claude waits with `job_wait`. Or let Claude choose: "pick the one with the clearest silhouette" (`candidate_select`).
+3. **`generate_rotation`** turns the chosen front view into the other directions.
+
+**Pixel art:** PixelLab animates only its own characters, and a design picked from variations isn't one yet. Make it one from the picked frame instead of rotating it:
+
+> Make `**<id>**` a PixelLab character from the front view I picked.
+
+This runs `generate_character { references: ["raw:stand/s"] }`, which rotates your pick into every direction (see below). Each run replaces the asset's PixelLab character.
+
+## Recipe: from your own concept art
+
+Start from a design made elsewhere: ChatGPT, an artist or a sketch. Save the front view as `art/style/refs/<id>-concept.png`, facing the viewer, on a plain background, in the game's camera angle. Then choose a route.
+
+**Pixel art (PixelLab): let PixelLab build the character from it.**
+
+> Using Atelier, create a character `**<id>**` (**<64×64>**, **<8>** directions) described as "**<description>**", built from `art/style/refs/<id>-concept.png`. Show me the sheet, then animate a walk.
+
+`generate_character { references: [...] }` makes a real PixelLab character from your image, so `animate_from_prompt` can animate it like any other:
+
+- **Standard mode** (`/create-character-v3`) rotates the image **as drawn** into every direction. Use it when the concept is already a sprite in the game's style at about the right size (it's shrunk to 256 px at most). It costs a few generations, depending on size.
+- **Pro mode** (`characterMode: "pro"`, 10–25 generations) treats it as a **concept** and redraws it in pixel art. Use it for a painted or high-resolution concept. Your style references guide that redraw too.
+- Pass `templateId` for animals (`dog`, `horse`…) so the skeleton matches the body.
+
+**Painted or 3D (Ludo, OpenAI): import it and build around it.**
+
+> Using Atelier, create a character `**<id>**` (**<128×128>**, **<8>** directions) described as "**<description>**". Import `art/style/refs/<id>-concept.png` as its `stand` pose facing `s`, remove the background, normalise, and show me. Then rotate it into the other directions.
+
+1. Claude runs `import_frames` → `remove_background` → `normalise_frames` → `generate_rotation`.
+2. Animate it with Ludo: `animate_from_prompt` animates each direction's still pose, and `animate_from_keyframes` interpolates between key poses.
+3. To get a *new* drawing based on the concept rather than the concept itself, use `generate_image { references: [...] }` with OpenAI. Ludo can't take subject references.
+
+You can import a whole animation the same way: a list of PNGs, or a sprite sheet sliced by `columns`/`rows` or `cellWidth`/`cellHeight` (`import_frames`).
+
+## More animations
+
+Ask for each one by name, with its beats:
+
+| Animation | Example request |
+| --- | --- |
+| Idle | "animate `idle`: 4 frames, breathing, shoulders rise and fall, weight shifts slightly" |
+| Run | "animate `run`: 8 frames, leaning forward, long strides, both feet off the ground mid-stride" |
+| Attack | "animate `attack`: 6 frames, play once and stop: wind up the pickaxe over the right shoulder, swing down, follow through" |
+| Hurt / death | "animate `hurt`: 4 frames, play once and reset: recoil backwards" |
+| Template (PixelLab) | "animate `walk` with the PixelLab template `walking-8-frames`" |
+
+- **`mode`:**
+  - `repeat` for loops;
+  - `play-once-and-stop` for actions that end on a pose (death);
+  - `play-once-and-reset` for one-shots that return to frame 1.
+- **`fps`** sets the speed; change it any time with `animate_retime` at no cost.
+- **Only some directions:** "animate `attack` facing `s` and `w` only" (`directions`).
+- **Between known poses** (Ludo): "animate `jump` facing `w` from `raw:stand/w` through `<middle pose PNG>` to `<landing PNG>`" (`animate_from_keyframes`, up to 3 keyframes).
+
+## Mirroring
+
+By default, `ne`, `e` and `se` (and `right` in side view) are flipped copies of `nw`, `w` and `sw` (`left`). They cost nothing, but **a flip swaps left and right**: a sword in the right hand ends up in the left.
+
+- **Symmetric designs** (robes, monsters, most enemies): keep `flip`.
+- **One-sided designs** (a weapon in one hand, a shoulder cape, an eyepatch): use `generate`.
+  - Ask for it when you create the asset: "…and draw every direction".
+  - To change an existing asset: "make `hero` draw every direction" (`asset_set_mirror`). With PixelLab the east views it already drew come back for free; only animations need generating again.
+  - To make it the game-wide default: `defaults.mirror: "generate"` in `atelier.json`.
+- **Custom maps** are possible too, e.g. `{ "e": "w" }` only.
+
+Claude warns after generation when a flipped character doesn't look symmetric.
+
+## Side-scrolling characters
+
+Use `directions: "side"` (`left`, `right`, with `right` flipped by default). Everything else is the same. Side-view animations often want a `jump` and `fall`, made as `play-once-and-stop`.
+
+## Fixing problems
+
+| Problem | Ask for |
+| --- | --- |
+| Small specks or a sliver under the feet | "clean the strays on `hero`" (`clean_strays`; `dryRun` first if the character has sparkles or thrown objects) |
+| One frame is wrong | "edit `walk` facing `w`, frame 3: **<what to change>**" (`edit_image`) |
+| Only part of a frame should change | "let me paint a mask on `hero` `stand` `s`, then edit only that area: **<change>**" (`human_mask` → `edit_image { mask }`, OpenAI or Ludo) |
+| Wrong design | Regenerate with `extraPrompt`, or a new `seed` |
+| Feet slide or bob through the floor | Set the contact frames in review (tick them), then re-normalise |
+| Pivot in the wrong place | Drag it in the review page, or `asset_update { pivot }` |
+| Too fast or slow | `animate_retime { fps }` |
+| Wrong hand after flipping | `asset_set_mirror` → `generate` |
+
+`edit_image` with `n: 4` writes candidates instead of replacing the frame, so you can pick the best fix.
+
+## Attachment points
+
+For held items, effects or hitboxes that follow the character, click to place named points (`hand-right`, `head`) on the review page, or ask "set attachment point `hand-right` on `hero` at x 44, y 40". Export converts them to offsets from the pivot. They're per asset for now; per-frame points are planned.
+
+Next: [Props, items and scenes](3-props.md).

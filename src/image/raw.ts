@@ -135,3 +135,20 @@ export async function imageSize(input: Buffer | string): Promise<{ width: number
   const meta = await sharp(input).metadata();
   return { width: meta.width ?? 0, height: meta.height ?? 0 };
 }
+
+/**
+ * A reference shrunk to fit max × max (providers cap reference sizes), as a
+ * PNG. Already-small images are passed through untouched; pixel art shrinks
+ * with nearest neighbour so its pixels stay hard.
+ */
+export async function fitWithin(png: Buffer, max: number, kernel: 'nearest' | 'lanczos3' = 'lanczos3'): Promise<Buffer> {
+  const meta = await sharp(png).metadata();
+  const w = meta.width ?? 0;
+  const h = meta.height ?? 0;
+  if (w <= max && h <= max && meta.format === 'png') return png;
+  const s = Math.min(1, max / Math.max(w, h));
+  return sharp(png)
+    .resize(Math.max(1, Math.round(w * s)), Math.max(1, Math.round(h * s)), { kernel })
+    .png()
+    .toBuffer();
+}

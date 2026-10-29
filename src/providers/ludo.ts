@@ -271,7 +271,11 @@ export class LudoClient implements Provider {
   }
 
   async generateImage(req: ImageRequest): Promise<Submitted> {
-    const styleImage = req.styleImage ?? this.style.styleImage;
+    if (req.references?.length) {
+      throw new Error('Ludo makes new images from text and a style image only. To start from a reference, import it (import_frames) and use generate_rotation / edit_image, or use provider "pixellab" or "openai".');
+    }
+    // providerStyle.ludo.styleImage wins over the style guide's references
+    const styleImage = this.style.styleImage ?? req.styleImages?.[0];
     if (styleImage) {
       return this.post('/assets/image/style', {
         style_image: dataUrl(styleImage),

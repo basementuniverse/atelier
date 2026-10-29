@@ -2,10 +2,27 @@
 
 A local MCP server for producing 2D game art with AI. It owns everything that makes the art belong to *your* game: the style guide, the asset records, frame normalisation, QA and export to the `@basementuniverse` packages. Image generation is delegated to providers: PixelLab for pixel art, Ludo for painted and pre-rendered styles, and OpenAI as a fallback. Atelier routes each call by the style guide's `render` and records every call's cost.
 
-> **Status: Phase 1 built, not yet run live.** On top of Phase 0's PixelLab characters + animations, local import, normalisation, contact sheets, export and preview, it adds: Ludo and OpenAI adapters, routing, a SQLite job queue, budgets and a cost ledger, variations and picking, rotations, edits, background removal, palette extraction and quantising, walk-cycle QA, GIF previews, project export, and a companion web app for picks and reviews.
+> **Status: Phases 0–2 built, not yet run live.** Phase 0 built PixelLab characters and animations, local import, normalisation, contact sheets, export and preview. Phase 1 added:
 >
-> - **[docs/SETUP.md](docs/SETUP.md)**: step-by-step installation, API keys (PixelLab, Ludo, OpenAI), connecting to Claude, first run.
-> - **[docs/SPEC.md](docs/SPEC.md)**: architecture, data model, provider notes, roadmap (Phase 1+).
+> - Ludo and OpenAI adapters, and routing between providers;
+> - a SQLite job queue, budgets and a cost ledger;
+> - variations and picking, rotations, edits and background removal;
+> - palette extraction and quantising, walk-cycle QA and GIF previews;
+> - project export, and a companion web app for picks and reviews.
+>
+> Phase 2 added:
+>
+> - Replicate, for splitting mockups into layers and cutting props out of them;
+> - a mask painter;
+> - outlines, shadows, hit flashes, silhouettes and palette swaps;
+> - collision shapes;
+> - tilesets with `tile-map` export.
+
+**Documentation:**
+
+- **[docs/SETUP.md](docs/SETUP.md)**: step-by-step installation, API keys (PixelLab, Ludo, OpenAI, Replicate), connecting to Claude, first run.
+- **[docs/guide/](docs/guide/README.md)**: **start here to learn Atelier.** Tutorials and recipes with example prompts: art direction, characters, props and mockups, tilesets, effects, review and export.
+- **[docs/SPEC.md](docs/SPEC.md)**: architecture, data model, provider notes, roadmap.
 
 ## Setup
 
@@ -69,6 +86,8 @@ Without `npm link`: `"command": "node", "args": ["/home/gordon/Projects/atelier/
 
 **Tilesets:** `generate_tileset` makes a PixelLab Wang set (two terrains, 16 tiles named by their corners, ready to autotile) or a sidescroller platform set; `import_tileset` slices an existing tile sheet; `generate_image` on a tileset adds single tiles from any provider. Tiles are normalised without re-centring, QA checks their seams, and `export_asset` writes a `tile-map` item (the tiles as one layer with a demo map) plus an autotile lookup.
 
+**Reference images:** the style guide's `references` (files in `art/style/`) are sent with every new image to the providers that take a style image: PixelLab stills and pro characters, Ludo and OpenAI. `references` on `generate_image`, `generate_variations` and `generate_character` adds images of the subject. With PixelLab, that turns a concept or an imported sprite into a character it can animate. `styleReferences` overrides the style list for one call.
+
 **Taking a mockup apart:** `decompose_layers` splits a mockup or concept image into RGBA layers (Replicate's qwen-image-layered), creating a `scene` asset for it. `extract_objects` then cuts each object out of the layers into its own prop asset (or into candidates for an existing asset), ready to normalise and export. `human_mask` has you paint the area of a frame that `edit_image` may change.
 
 `import_frames` brings in existing PNGs or slices a sprite sheet, so steps 5–7 work on art from anywhere. `edit_image`, `remove_background`, `quantise_palette`, `palette_extract`, `animate_retime` and `preview_gif` work on any asset.
@@ -126,7 +145,7 @@ Logs go to stderr only, because stdout is the MCP transport.
 
 ## Provider notes
 
-- **PixelLab** (`https://api.pixellab.ai/v2`). Characters use `/create-character-with-{4,8}-directions` and animations use `/animate-character` (v3 custom or template mode, `keep_first_frame: false`), polled through `/background-jobs/{id}`. If a job returns no images, Atelier reads `rotation_urls` and animation frames from `GET /characters/{id}`, then falls back to the character ZIP. Images use `/create-image-pixflux` (or `/generate-image-v2`); rotations use `/generate-8-rotations-v3`.
+- **PixelLab** (`https://api.pixellab.ai/v2`). Characters use `/create-character-with-{4,8}-directions` and animations use `/animate-character` (v3 custom or template mode, `keep_first_frame: false`), polled through `/background-jobs/{id}`. If a job returns no images, Atelier reads `rotation_urls` and animation frames from `GET /characters/{id}`, then falls back to the character ZIP. Images use `/create-image-pixflux`, or `/generate-image-v2` with a style reference, subject references, a palette or the pro model. Characters built from a reference image use `/create-character-v3`, or `/create-character-pro` in pro mode. Rotations use `/generate-8-rotations-v3`.
 - **Ludo** (`https://api.ludo.ai/api`, `Authorization: ApiKey …`, Pro/Studio plans). Images, edits, background removal, camera rotation, and sprite animation (`frame_size: -9`, so frames line up with the input), as async jobs that report `credits_charged`.
 - **OpenAI** (`/v1/images/generations`, `/v1/images/edits`). `gpt-image-2.5-flare` / `-sunburst` (transparent backgrounds), synchronous, costed from token usage.
 - **PixelLab tilesets:** `/create-tileset` (or `/create-tileset-sidescroller`), polled through `/background-jobs/{id}`, tiles read from `GET /tilesets/{id}`.

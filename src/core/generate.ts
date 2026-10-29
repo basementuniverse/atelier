@@ -21,6 +21,7 @@ import { OpenAIClient } from '../providers/openai.js';
 import type { ImageRequest } from '../providers/provider.js';
 import { blank, decode, encode } from '../image/raw.js';
 import { readPaletteFile, hex } from '../image/palette.js';
+import { readReferences, readStyleReferences } from './references.js';
 
 /** How to describe a facing in a prompt */
 const FACING: Record<string, string> = {
@@ -75,6 +76,10 @@ export type GenerateImageOptions = {
   candidates?: boolean;
   transparent?: boolean;
   timeoutSec?: number;
+  /** images of the subject to draw: frame references or project-relative paths */
+  references?: string[];
+  /** style references for this call instead of the style guide's ([] for none) */
+  styleReferences?: string[];
 };
 
 /**
@@ -103,6 +108,8 @@ export async function generateImage(project: Project, providers: Providers, opts
     kind: KIND_FOR_ASSET[asset.kind],
     direction: toProviderDirection(direction),
     palette: stylePaletteHex(project),
+    styleImages: readStyleReferences(project, asset, opts.styleReferences),
+    references: readReferences(project, asset, opts.references),
   };
   const toCandidates = n > 1 || !!opts.candidates;
   const target: JobTarget = { stage: toCandidates ? 'candidates' : 'raw', animation, direction };
@@ -334,7 +341,16 @@ export async function removeBackground(
 export async function generateCharacterFromImage(
   project: Project,
   providers: Providers,
-  opts: { assetId: string; extraPrompt?: string; seed?: number; animation?: string; timeoutSec?: number; provider: ProviderName }
+  opts: {
+    assetId: string;
+    extraPrompt?: string;
+    seed?: number;
+    animation?: string;
+    timeoutSec?: number;
+    provider: ProviderName;
+    references?: string[];
+    styleReferences?: string[];
+  }
 ): Promise<OpResult> {
   const asset = project.asset(opts.assetId);
   const animation = opts.animation ?? DEFAULT_STAND_ANIMATION;
@@ -347,6 +363,8 @@ export async function generateCharacterFromImage(
     direction: from,
     seed: opts.seed,
     timeoutSec: opts.timeoutSec,
+    references: opts.references,
+    styleReferences: opts.styleReferences,
   });
   if (first.pending.length) {
     return { ...first, warnings: [...first.warnings, `When it finishes, run generate_rotation (from: "${from}") for the other directions.`] };

@@ -67,7 +67,9 @@ export type ImageRequest = {
   kind?: 'sprite' | 'icon' | 'ui' | 'background' | 'texture' | 'tile' | 'portrait' | 'generic';
   /** provider direction the subject faces (e.g. 'south') */
   direction?: string;
-  styleImage?: Buffer;
+  /** images whose art style to match, not their content (the style guide's references) */
+  styleImages?: Buffer[];
+  /** images of the subject to draw (a concept, an earlier design) */
   references?: Buffer[];
   /** #rrggbb colours the result should use */
   palette?: string[];

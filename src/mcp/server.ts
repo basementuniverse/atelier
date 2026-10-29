@@ -84,6 +84,14 @@ const providerArg = z
   .enum(IMAGE_PROVIDERS)
   .optional()
   .describe("pixellab | ludo | openai | replicate. Default: routed by the style guide's render (pixel → pixellab first; painted/prerendered-3d → ludo first; replicate last)");
+const referencesArg = z
+  .array(z.string())
+  .optional()
+  .describe('Images of the subject to build on (a concept, an earlier design): frame references ("raw:stand/s") or PNG paths relative to the project root. PixelLab and OpenAI; not Ludo.');
+const styleReferencesArg = z
+  .array(z.string())
+  .optional()
+  .describe("Style references for this call instead of the style guide's references ([] for none): frame references or project-relative PNG paths");
 
 const timeoutArg = z.number().int().nonnegative().max(900).optional();
 
@@ -260,7 +268,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Update style guide',
       description:
-        'Deep-merge a patch into the style guide (null deletes a key; arrays are replaced). Fields: render (pixel|painted|prerendered-3d; picks the default provider), projection, promptPrefix, negative[], palette{file (one #rrggbb per line, in art/style/), enforce: off|warn|quantise}, light{direction}, resolution{workingScale,downscaleKernel}, references[], providerStyle.pixellab{outline,shading,detail,view,colorImage,forceColors,characterMode: standard|pro,imageModel: pixflux|pro,characterFill: 0.3-1,proportions: preset name or {headSize,armsLength,legsLength,shoulderWidth,hipWidth}}, providerStyle.ludo{artStyle,perspective,styleImage,animateModel,animateDuration}, providerStyle.openai{model,editModel,quality,background}, notes.',
+        'Deep-merge a patch into the style guide (null deletes a key; arrays are replaced). Fields: render (pixel|painted|prerendered-3d; picks the default provider), projection, promptPrefix, negative[], palette{file (one #rrggbb per line, in art/style/), enforce: off|warn|quantise}, light{direction}, resolution{workingScale,downscaleKernel}, references[] (style reference images in art/style/: sent with every new image to providers that take one: PixelLab stills and pro characters, Ludo, OpenAI), providerStyle.pixellab{outline,shading,detail,view,colorImage,forceColors,characterMode: standard|pro,imageModel: pixflux|pro,characterFill: 0.3-1,proportions: preset name or {headSize,armsLength,legsLength,shoulderWidth,hipWidth}}, providerStyle.ludo{artStyle,perspective,styleImage,animateModel,animateDuration}, providerStyle.openai{model,editModel,quality,background}, notes.',
       inputSchema: { patch: z.record(z.string(), z.unknown()).describe('Partial style guide') },
     },
     ({ patch }) => run(() => [text(project.updateStyleGuide(patch))])
@@ -414,7 +422,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Generate character',
       description:
-        "Generate a character's still pose in every direction the asset needs (mirrored directions are flipped locally), at its canvas size with the style guide applied. PixelLab creates a persistent character (4 or 8 directions) that animate_from_prompt can animate by id; Ludo/OpenAI draw the primary direction then rotate it (generate_image + generate_rotation). Frames land in raw/<animation>/<direction>/ (animation defaults to 'stand'). Waits up to timeoutSec, then leaves jobs pending for job_wait. Returns a contact sheet.",
+        "Generate a character's still pose in every direction the asset needs (mirrored directions are flipped locally), at its canvas size with the style guide applied. PixelLab creates a persistent character (4 or 8 directions) that animate_from_prompt can animate by id; Ludo/OpenAI draw the primary direction then rotate it (generate_image + generate_rotation). references: the character to build on. With PixelLab, standard mode rotates a south-facing sprite (e.g. an imported concept, \"raw:stand/s\") with /create-character-v3, and pro mode redraws a concept image; either way the result is a PixelLab character that animate_from_prompt can animate. The style guide's references are used by PixelLab pro mode, Ludo and OpenAI. Frames land in raw/<animation>/<direction>/ (animation defaults to 'stand'). Waits up to timeoutSec, then leaves jobs pending for job_wait. Returns a contact sheet.",
       inputSchema: {
         assetId: z.string(),
         extraPrompt: z.string().optional().describe('Appended to the asset description for this run'),
@@ -424,6 +432,8 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         proportions: PixelLabProportions.optional().describe(
           'PixelLab humanoid body proportions: a preset (default, chibi, cartoon, stylized, realistic_male, realistic_female, heroic) or multipliers 0.5-2 {headSize, armsLength, legsLength, shoulderWidth, hipWidth}, e.g. a dwarf {legsLength: 0.7, shoulderWidth: 1.3}. Default: style guide providerStyle.pixellab.proportions.'
         ),
+        references: referencesArg,
+        styleReferences: styleReferencesArg,
         provider: providerArg,
         timeoutSec: timeoutArg,
       },
@@ -440,7 +450,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Generate image',
       description:
-        "Generate one still for an asset (prop, icon, tile, or one direction of a character) into raw/<animation>/<direction>/0001.png. The style prefix, asset description and facing are added to the prompt; the result is fitted to the canvas (× workingScale) standing on the pivot/baseline. Use generate_variations to get several to choose from.",
+        "Generate one still for an asset (prop, icon, tile, or one direction of a character) into raw/<animation>/<direction>/0001.png. The style prefix, asset description and facing are added to the prompt; the result is fitted to the canvas (× workingScale) standing on the pivot/baseline. The style guide's references are sent as style images (PixelLab then uses its Pro image model; OpenAI its edits endpoint); references adds images of the subject. Use generate_variations to get several to choose from.",
       inputSchema: {
         assetId: z.string(),
         prompt: z.string().optional().describe('Extra prompt for this image'),
@@ -448,6 +458,8 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         direction: z.string().optional().describe("default 's' (or the asset's first direction)"),
         seed: z.number().int().optional(),
         transparent: z.boolean().optional().describe('default true'),
+        references: referencesArg,
+        styleReferences: styleReferencesArg,
         provider: providerArg,
         timeoutSec: timeoutArg,
       },
@@ -472,6 +484,8 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         animation: z.string().optional(),
         direction: z.string().optional(),
         seed: z.number().int().optional(),
+        references: referencesArg,
+        styleReferences: styleReferencesArg,
         provider: providerArg,
         timeoutSec: timeoutArg,
       },
@@ -657,7 +671,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Generate a tileset (PixelLab)',
       description:
-        "A connected tileset as a 'tileset' asset (created if missing, from tileSize). Top-down: a Wang corner set of two terrains, lower (e.g. \"ocean water\") and upper (e.g. \"sandy beach\"): 16 tiles, one per combination of terrains at the 4 corners, named after the terrain (\"water\") or \"<lower>-<upper>-<NW NE SW SE as 0/1>\" (\"water-sand-0011\"), with the corners recorded for autotiling; transitionSize 1 makes a cliff set (25 tiles). Sidescroller (default when the projection is side): floating platform tiles of lower with an optional top layer, transition. Tiles are 16 or 32 px (64 with mode 'pro'). Then normalise_frames, qa_report (seams) and export_asset, which writes a tile-map item with the tiles and an autotile lookup. For single tiles from any provider use generate_image on the tileset with animation = the tile's name.",
+        "A connected tileset as a 'tileset' asset (created if missing, from tileSize). Top-down: a Wang corner set of two terrains, lower (e.g. \"ocean water\") and upper (e.g. \"sandy beach\"): 16 tiles, one per combination of terrains at the 4 corners, named after the terrain (\"water\") or \"<lower>-<upper>-<NW NE SW SE as 0/1>\" (\"water-sand-0011\"), with the corners recorded for autotiling; transitionSize 1 makes a cliff set (25 tiles). Sidescroller (default when the projection is side): floating platform tiles of lower with an optional top layer, transition. Tiles are 16 or 32 px (64 with mode 'pro'). Then normalise_frames, qa_report (seams) and export_asset, which writes a tile-map item with the tiles and an autotile lookup. lowerReference / upperReference / transitionReference are images of each terrain for PixelLab to follow (a texture, a tile you like). For single tiles from any provider use generate_image on the tileset with animation = the tile's name.",
       inputSchema: {
         assetId: z.string(),
         lower: z.string().describe('the base terrain, e.g. "deep ocean water" (sidescroller: the platform material)'),
@@ -671,6 +685,9 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         sidescroller: z.boolean().optional(),
         description: z.string().optional(),
         seed: z.number().int().optional(),
+        lowerReference: z.string().optional().describe('an image of the lower terrain: frame reference or project-relative PNG path'),
+        upperReference: z.string().optional().describe('an image of the upper terrain (top-down sets)'),
+        transitionReference: z.string().optional().describe('an image of the border / top layer'),
         provider: providerArg,
         timeoutSec: timeoutArg,
       },

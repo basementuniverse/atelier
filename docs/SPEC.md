@@ -2,7 +2,7 @@
 
 Status as of 29 Oct 2026: **Phase 1 built, first live QA round done; Phase 2 built, its gate not yet passed.** Everything is tested offline against fake provider APIs built from each provider's published API spec, and the web app was checked in a real browser. The first live runs (PixelLab pixel character, Ludo painted character, 28 Oct) worked end to end; their bugs and the improvements they suggested are in. OpenAI and Replicate have not been called live yet (see §9 and §12). Phase 2 is built: the Replicate adapter, `decompose_layers`, `extract_objects`, `human_mask` with the mask painter, deterministic effects and variants (`outline`, `drop_shadow`, `hit_flash`, `silhouette`, `palette_swap`), `collision_shape`, and tilesets (`generate_tileset`, `import_tileset`) with tile-map export (§12).
 
-This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–2 are built so far, and the plan for the rest. For installing and configuring Atelier, see [SETUP.md](./SETUP.md).
+This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–2 are built so far, and the plan for the rest. For installing and configuring Atelier, see [SETUP.md](./SETUP.md); for using it, see [the guide](./guide/README.md).
 
 ---
 
@@ -247,6 +247,7 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 - PixelLab `detail` follows the character endpoints (`low detail | medium detail | high detail`); `highly detailed` is accepted and mapped. `characterMode: pro` costs 10–25 generations per character. `imageModel: pro` uses `/generate-image-v2`, which also takes `target_palette`, style images and references.
 - Ludo `artStyle` / `perspective` default from `render` / `projection` (pixel → 16-Bit, painted → Hand-Painted, prerendered-3d → Stylized 3D; three-quarter → High Angle, top-down → Top-Down, side → Side-Scroll). `styleImage` routes images through `/assets/image/style`.
 - OpenAI models must support `background: transparent`. `gpt-image-2` does not; the 2.5 models do.
+- **`references`** are style references: images in `art/style/` whose look every new image should match (not their content). `generate_image`, `generate_variations` and `generate_character` send them to every provider that takes one: PixelLab stills (`/generate-image-v2` `style_image`, the first one) and pro characters (`/create-character-pro`), Ludo (`/assets/image/style`, unless `providerStyle.ludo.styleImage` is set) and OpenAI (input images on `/images/edits`). PixelLab's standard characters take none, and `generate_character` says so. Rotations, animations and edits start from existing frames, which already carry the style, so they don't use them. A tool's `styleReferences` replaces the list for one call (`[]` for none); `references` (subject references: a concept, an earlier design) is per call only. Tool paths are frame references or relative to the project root; style-guide files are relative to `art/style/`.
 - Replicate models are `owner/name` (official models, latest version) or `owner/name:<version>` (community models need a version). Only the two defaults are in the price table; another model runs, but its cost isn't recorded.
 
 ### 6.3 `assets/<id>/asset.json` (AssetRecord)
@@ -486,18 +487,20 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 | Endpoint | Used for |
 | --- | --- |
 | `POST /create-character-with-{4,8}-directions` | `{ description, image_size, mode?: standard\|pro, async_mode: true, outline?, shading?, detail?, view?, seed?, template_id?, color_image?, force_colors? }`. Returns `{ character_id, background_job_id, usage }`. Atelier picks 4 or 8 by whether any non-mirrored direction is diagonal. `image_size` is the **character's** size (16–128), not the canvas: see below. |
+| `POST /create-character-v3` | `generate_character` with `references` in standard mode: `{ description, reference_image (south-facing sprite, shrunk to ≤256 px, nearest), n_directions: 4\|8, image_size (advisory), view?, template_id?, seed?, no_background: true }`. The v3 model rotates the sprite itself; costs ⌈w·h·8 / 65536⌉ generations. Returns `{ character_id, background_job_id, usage }` like the endpoint above, and the character can be animated. |
+| `POST /create-character-pro` | `generate_character` in `characterMode: pro` with a style reference or `references`: `{ description, image_size (32–168), method: create_from_concept (with references: concept_image ≤1024 px) \| create_with_style, reference_image? (the first style reference, ≤168 px), view?, template_id?, seed?, no_background: true }`. 8 directions, 10–25 generations. Without any reference image, pro characters still use `/create-character-with-{4,8}-directions` with `mode: pro`. |
 | `POST /animate-character` | `{ character_id, mode: 'v3' \| 'template', action_description?, template_animation_id?, frame_count? (v3: even, 4–16), keep_first_frame: false, directions?, animation_name?, animation_group_id?, async_mode: true, seed? }`. Returns `{ background_job_ids[], directions[], animation_group_id }`, one job per direction. |
 | `GET /background-jobs/{id}` | Polled every 4 s, one job at a time. Statuses are `processing \| completed \| failed`; `usage` and `last_response` (untyped in the spec). |
 | `DELETE /background-jobs/{id}` | `job_cancel`. |
 | `GET /characters/{id}` | **Documented fallback:** `rotation_urls` keyed by direction, and `animations[].directions[].frames` URLs, grouped by `animation_group_id`. Used when a job's `last_response` has no images. |
 | `GET /characters/{id}/zip` | Last-resort fallback for rotations. Retries on 423. |
 | `POST /create-image-pixflux` | `generate_image` (synchronous, 16–400 px, `no_background`). |
-| `POST /generate-image-v2` | `generate_image` with `imageModel: pro`, a style image, references or a palette (background job, up to 792×688, `target_palette`). |
+| `POST /generate-image-v2` | `generate_image` with `imageModel: pro`, a style reference, `references` or a palette (background job, up to 792×688). `style_image` is the first style reference, with `style_options` copying outline, detail, shading and (when no palette is enforced) its colours; `reference_images` are up to 4 subject references; `target_palette` the enforced palette. |
 | `POST /edit-image` | `edit_image` (background job; no mask). |
 | `POST /remove-background` | `remove_background` (synchronous). |
 | `POST /generate-8-rotations-v3` | `generate_rotation` (background job, from one frame). |
-| `POST /create-tileset` | `generate_tileset` (top-down): `{ lower_description, upper_description, transition_description, tile_size: { width, height } (16/32; 64 with mode pro), transition_size, mode: standard\|pro, shape_style? (standard), view? and target_palette? (pro), shading, detail, seed }` → `{ background_job_id, tileset_id, usage }`. 16 Wang corner tiles (25 for `transition_size` 1, cliffs). |
-| `POST /create-tileset-sidescroller` | `generate_tileset` (side view): `{ lower_description, transition_description, tile_size (16/32), transition_size, outline, shading, detail, color_image, seed }`. |
+| `POST /create-tileset` | `generate_tileset` (top-down): `{ lower_description, upper_description, transition_description, lower/upper/transition_reference_image? (from lowerReference / upperReference / transitionReference), tile_size: { width, height } (16/32; 64 with mode pro), transition_size, mode: standard\|pro, shape_style? (standard), view? and target_palette? (pro), shading, detail, seed }` → `{ background_job_id, tileset_id, usage }`. 16 Wang corner tiles (25 for `transition_size` 1, cliffs). |
+| `POST /create-tileset-sidescroller` | `generate_tileset` (side view): `{ lower_description, transition_description, lower/transition_reference_image?, tile_size (16/32), transition_size, outline, shading, detail, color_image, seed }`. |
 | `GET /tilesets/{id}` | The finished set (top-down or sidescroller): `{ tileset: { tiles: [{ id, name, image (base64), corners: { NW, NE, SW, SE: lower\|upper\|transition }, pattern_4x4, original_position }] } }`. Read when the job's payload has no tiles. |
 | `GET /balance` | `{ credits: { usd }, subscription: { status, plan, generations, total } }`. |
 
@@ -517,9 +520,10 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 
 1. The shape of a finished job's `last_response`, for characters, animations and rotations. If it holds no images, the `GET /characters/{id}` fallback covers characters and animations. Rotations from `/generate-8-rotations-v3` without direction keys are assigned in the order south, south-east, east, …, south-west, with a warning.
 2. Whether `usage` is set on create responses, on jobs, or both. Atelier records it from the submit response if present, otherwise from the jobs.
-3. Tilesets: whether the job's `last_response` already holds the tiles (else `GET /tilesets/{id}` is read and saved as `tileset.json`), and what `corners` sidescroller tiles carry. Without corners, tiles are named from PixelLab's `name`.
+3. Characters from `/create-character-v3` and `/create-character-pro`: the spec says they're stored "in the same system" as template characters, so the same job / `GET /characters/{id}` import is used. Check the rotations' size (v3 stores a square of the reference's size; pro may grow to 256) and whether `GET /characters/{id}` lists them the same way. Reference sizes for tileset terrain images aren't documented; they're sent as given.
+4. Tilesets: whether the job's `last_response` already holds the tiles (else `GET /tilesets/{id}` is read and saved as `tileset.json`), and what `corners` sidescroller tiles carry. Without corners, tiles are named from PixelLab's `name`.
 
-**Not used yet:** `/create-character-v3`, `/create-character-pro`, `/animate-with-skeleton(-v3)`, `/estimate-skeleton` (Phase 3), object endpoints, `/create-tiles-pro` (hex, isometric, roads and building kits: worth adding for those games), `/create-isometric-tile`, `/reduce-colors` (we quantise locally), `/image-to-pixelart`, `/interpolation-v2`.
+**Not used yet:** `/generate-with-style-v2` (output size follows the style images, so it can't hit a canvas), `/create-1-direction-object` (`style_images`, 10–25 generations), `style_character_id` on `/create-character-pro`, `/animate-with-skeleton(-v3)`, `/estimate-skeleton` (Phase 3), object endpoints, `/create-tiles-pro` (hex, isometric, roads and building kits: worth adding for those games), `/create-isometric-tile`, `/reduce-colors` (we quantise locally), `/image-to-pixelart`, `/interpolation-v2`.
 
 **Prompting notes** from a community CLI's experiments:
 
@@ -541,7 +545,7 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 | Endpoint | Used for |
 | --- | --- |
 | `POST /assets/image` | `generate_image` / variations: `{ image_type, prompt, art_style, perspective, aspect_ratio, n }` → `ImageResult[]` (`url`) |
-| `POST /assets/image/style` | the same, when a style image is set: `{ style_image, prompt, image_type, n ≤ 4 }` |
+| `POST /assets/image/style` | the same, when there's a style image: `providerStyle.ludo.styleImage`, else the first style reference. `{ style_image, prompt, image_type, n ≤ 4 }`. Ludo takes no subject references for new images, so `references` is refused with a pointer to `import_frames` + `generate_rotation` / `edit_image`. |
 | `POST /assets/image/edit` | `edit_image`: `{ image, prompt, mask? (white = change), reference_image?, n }` |
 | `POST /assets/image/remove-background` | `{ image, crop: false, creative_edit: false }` (exact pixels) |
 | `POST /assets/sprite/rotate` | `generate_rotation`: one job per direction, `{ image, camera_rotation, n: 1 }` → `RotateSpriteResult[]` |
@@ -564,6 +568,7 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 - **API:** `POST /v1/images/generations` (JSON) and `POST /v1/images/edits` (multipart: `image[]`, `mask`), with `Authorization: Bearer <OPENAI_API_KEY>`. Calls are synchronous and return `data[].b64_json` plus token `usage`.
 - **Models (Oct 2026):** `gpt-image-1` was shut down on 23 Oct 2026. The defaults are `gpt-image-2.5-flare` (generate) and `gpt-image-2.5-sunburst` (edit), both of which support `background: "transparent"`. `gpt-image-2` rejects transparency.
 - **Sizes:** `1024x1024`, `1536x1024` or `1024x1536`, chosen by the canvas aspect ratio. The result is then fitted to the canvas.
+- **References:** with style references or `references`, `generate_image` goes to `/images/edits` (the edit model) instead, with up to 4 subject references then up to 4 style references as `image[]`, and the prompt says which are which ("The first input image shows the subject… The last input image is a style reference: match its art style…, not its content"). Input images add image-input tokens to the cost.
 - **Masks:** Atelier's masks are white = change. OpenAI's are the image with alpha 0 where it may edit, so `edit_image` converts them.
 - **Cost:** token prices per 1M (Standard tier): 2.5-flare / 2.5-sunburst / 2 are $5 text in, $8 image in, $30 image out; 1.5 is $32 out; 1-mini is $2 / $2.50 / $8. Before a call, the budget check uses a rough per-image estimate by quality (low $0.02 … high $0.19).
 - Organisation verification is needed for GPT image models.
@@ -604,8 +609,8 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 | `style_guide_get` / `style_guide_update` | The update is a deep merge (`null` deletes a key; arrays are replaced) and is validated. |
 | `asset_create` / `asset_get` / `asset_list` / `asset_update` / `asset_history` | `asset_create` takes `mirror: flip \| generate \| map` (default `defaults.mirror`) and notes when a painted canvas is small. `asset_get` includes raw and normalised frame counts, pending ops, candidate sets and export state. `asset_update` is recorded in provenance when it changes something. |
 | `asset_set_mirror` | Switch an asset between flipping and drawing every direction. Real views kept in `unmirrored/` are restored for free; other directions that stop being flipped are removed and listed to generate. |
-| `generate_character` | PixelLab: a persistent character in the asset's directions (optional `proportions`). Other providers: `generate_image` of the primary direction, then `generate_rotation`. Writes to `raw/<animation='stand'>`. |
-| `generate_image` | One still into `raw/<anim>/<dir>`, with the facing added to the prompt. |
+| `generate_character` | PixelLab: a persistent character in the asset's directions (optional `proportions`); with `references`, built from that image (`/create-character-v3`, or `/create-character-pro` in pro mode), so imported concept art becomes an animatable character. Other providers: `generate_image` of the primary direction, then `generate_rotation`. Writes to `raw/<animation='stand'>`. Takes `references` / `styleReferences` (§6.2). |
+| `generate_image` | One still into `raw/<anim>/<dir>`, with the facing added to the prompt. Takes `references` / `styleReferences` (§6.2), as does `generate_variations`. |
 | `generate_variations` | 2–8 candidates into `candidates/<genId>/`, plus a captioned sheet. |
 | `candidate_select` | Promote candidate #n into raw (defaults to where the set was aimed). |
 | `generate_rotation` | One still → the other non-mirrored directions (PixelLab 8-rotations, Ludo camera rotation). |
@@ -631,7 +636,7 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 | `outline` / `drop_shadow` | Local. Bake into every frame (default) or `as: 'variant'`. Stored on the asset, re-applied by every normalise; re-normalises at once when the asset has frames. `remove: true` takes it off. |
 | `hit_flash` / `silhouette` | Local. Variant animations by default (`<anim>-hit`, `<anim>-silhouette`), `animations` to limit them; or `as: 'bake'`. |
 | `palette_swap` | Local. `as: 'asset'` (default): a new asset `newId` (default `<id>-alt`) with the source's raw frames and the swap baked in, normalised; again to refresh. Or `bake` / `variant`. |
-| `generate_tileset` | PixelLab. A Wang corner set of two terrains (`lower`, `upper`, optional `transition`; 16 tiles, 25 for cliffs), or a sidescroller platform set (default when the projection is side), into a `tileset` asset created from `tileSize` if missing. `terrains` names them. |
+| `generate_tileset` | PixelLab. A Wang corner set of two terrains (`lower`, `upper`, optional `transition`; 16 tiles, 25 for cliffs), or a sidescroller platform set (default when the projection is side), into a `tileset` asset created from `tileSize` if missing. `terrains` names them; `lowerReference` / `upperReference` / `transitionReference` are images of each terrain. |
 | `import_tileset` | Local. Slice a tile sheet (`tileSize`, `tileHeight`, `spacing`, `margin`) into a tileset asset, skipping empty cells; names `t-<row>-<col>` or `names`. Together with `import_frames { sheet }` this covers the planned standalone `slice_grid`. |
 | `collision_shape` | Local. `box`, `feet`, `circle` or `polygon` from the pre-effect frames, or `set`; returns the shape in canvas px and from the pivot, and a frame with it drawn on. |
 | `extract_objects` | Local. Objects in layers (default: every layer of the latest set) or any image with transparency: 8-connected components above `threshold` (16); objects at most `mergeDistance` empty px apart (default 1.5% of the longer side) merge, but a piece smaller than `minArea` only joins the first object near it, so trails of specks can't chain objects together; objects whose box covers more than `maxShare` (0.6) of the image are skipped as background. `into: assets` makes one prop asset per object (`names`, or `<prefix>-01…`; `scale`, `padding`); `into: candidates` fits them to `targetAssetId` for picking. `dryRun` lists and shows them without writing. |

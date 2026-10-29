@@ -6,7 +6,7 @@ import type { AssetRecord } from './schema.js';
 import type { ProviderName } from './env.js';
 import { DEFAULT_STAND_ANIMATION, ensureAnimation, fitForAsset, runOp, type LayerInfo, type OpResult } from './pipeline.js';
 import { primaryDirection } from './generate.js';
-import { readFrameRef } from './ops.js';
+import { readFrameRef } from './references.js';
 import type { Providers } from '../providers/registry.js';
 import { ReplicateClient } from '../providers/replicate.js';
 import { blank, blit, decode, encode, imageSize, resize, type Rgba } from '../image/raw.js';

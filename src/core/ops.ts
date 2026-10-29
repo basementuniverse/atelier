@@ -16,8 +16,9 @@ import {
   type OpResult,
 } from './pipeline.js';
 import { generateCharacterFromImage } from './generate.js';
+import { readFrameRef, readReferences, readStyleReferences } from './references.js';
 import { applyAssetEffects } from './effects.js';
-import { PixelLabError, extractCharacterId } from '../providers/pixellab.js';
+import { PixelLabError, characterEndpoint, extractCharacterId } from '../providers/pixellab.js';
 import { sleep } from '../providers/provider.js';
 import { normaliseFrames, type NormaliseReport } from '../image/normalise.js';
 import { decode, encode } from '../image/raw.js';
@@ -27,6 +28,7 @@ import { extractPalette, offPaletteRatio, paletteStrip, quantise, readPaletteFil
 import { animatedGif } from '../image/gif.js';
 
 export { applyMirror, buildPrompt, collectPending, DEFAULT_STAND_ANIMATION, type OpResult } from './pipeline.js';
+export { readFrameRef } from './references.js';
 
 // -----------------------------------------------------------------------------
 // Characters
@@ -82,6 +84,10 @@ export async function generateCharacter(
     /** PixelLab body proportions (default: the style guide's) */
     proportions?: PixelLabProportions;
     provider?: ProviderName;
+    /** the character to build on (a concept or a south-facing sprite): frame references or project-relative paths */
+    references?: string[];
+    /** style references for this call instead of the style guide's ([] for none) */
+    styleReferences?: string[];
   }
 ): Promise<OpResult> {
   const asset = project.asset(opts.assetId);
@@ -102,36 +108,48 @@ export async function generateCharacter(
   const needs8 = providerDirs.some(d => d.includes('-'));
   const pl = style.providerStyle.pixellab;
   const sized = pixellabCharacterSize(project, asset);
+  const references = readReferences(project, asset, opts.references);
+  const styleImages = readStyleReferences(project, asset, opts.styleReferences);
+  const pro = pl.characterMode === 'pro';
+  const warnings = [sized.warning].filter((w): w is string => !!w);
+  if (references.length > 1) warnings.push(`PixelLab characters take one reference; used ${opts.references![0]}.`);
+  if (styleImages.length && !references.length && !pro) {
+    warnings.push(
+      "PixelLab's standard characters take no style image, so the style references weren't used. Set providerStyle.pixellab.characterMode to 'pro' (10-25 generations) to use them."
+    );
+  }
+  const request = {
+    description: buildPrompt(project, asset, opts.extraPrompt),
+    imageSize: sized.size,
+    directions: (needs8 ? 8 : 4) as 4 | 8,
+    mode: pl.characterMode,
+    seed: opts.seed,
+    templateId: opts.templateId,
+    proportions: opts.proportions ?? pl.proportions,
+    outline: pl.outline,
+    shading: pl.shading,
+    detail: pl.detail,
+    view: pl.view,
+    colorImage: readPaletteImage(project),
+    forceColors: pl.forceColors,
+    reference: references[0],
+    styleImage: pro ? styleImages[0] : undefined,
+  };
   const result = await runOp(project, providers, {
     asset,
     provider: client,
     op: 'generate_character',
     kind: 'character',
     timeoutSec: opts.timeoutSec ?? 120,
-    submit: () =>
-      client.createCharacter({
-        description: buildPrompt(project, asset, opts.extraPrompt),
-        imageSize: sized.size,
-        directions: needs8 ? 8 : 4,
-        mode: pl.characterMode,
-        seed: opts.seed,
-        templateId: opts.templateId,
-        proportions: opts.proportions ?? pl.proportions,
-        outline: pl.outline,
-        shading: pl.shading,
-        detail: pl.detail,
-        view: pl.view,
-        colorImage: readPaletteImage(project),
-        forceColors: pl.forceColors,
-      }),
+    submit: () => client.createCharacter(request),
     onSubmitted: sub => {
       const characterId = extractCharacterId(sub.response);
       if (characterId) project.updateAsset(asset.id, { provider: { pixellab: { characterId } } });
     },
     extra: sub => ({ characterId: extractCharacterId(sub.response), animation: opts.animation ?? DEFAULT_STAND_ANIMATION }),
-    note: `pixellab character, ${sized.size.width}px`,
+    note: `pixellab character (${characterEndpoint(request)}), ${sized.size.width}px${opts.references?.length ? ` from ${opts.references[0]}` : ''}`,
   });
-  return sized.warning ? { ...result, warnings: [sized.warning, ...result.warnings] } : result;
+  return warnings.length ? { ...result, warnings: [...warnings, ...result.warnings] } : result;
 }
 
 // -----------------------------------------------------------------------------
@@ -458,22 +476,6 @@ export async function animateFromKeyframes(
   });
 }
 
-/**
- * A frame reference: "raw:stand/s", "frames:walk/w/3" (1-based frame, default 1),
- * or a PNG path relative to the project root.
- */
-export function readFrameRef(project: Project, asset: AssetRecord, ref: string): Buffer {
-  const m = ref.match(/^(raw|frames):([^/]+)\/([^/]+)(?:\/(\d+))?$/);
-  if (m) {
-    const files = project.listFrameFiles(asset.id, m[1] as FrameStage, m[2], m[3]);
-    const n = Number(m[4] ?? 1);
-    if (!files[n - 1]) throw new Error(`No frame ${n} at ${m[1]}/${m[2]}/${m[3]}`);
-    return fs.readFileSync(files[n - 1]);
-  }
-  const p = path.resolve(project.root, ref);
-  if (!fs.existsSync(p)) throw new Error(`Not a frame reference or file: ${ref}`);
-  return fs.readFileSync(p);
-}
 
 // -----------------------------------------------------------------------------
 // Local frames

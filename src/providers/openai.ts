@@ -196,7 +196,25 @@ export class OpenAIClient implements Provider {
     };
   }
 
+  /**
+   * The prompt for a generation with input images: subject references first,
+   * then style references, so the prompt can say which is which.
+   */
+  static referencePrompt(req: ImageRequest): string {
+    const subjects = req.references?.length ?? 0;
+    const styles = req.styleImages?.length ?? 0;
+    const parts = [req.prompt];
+    if (subjects) parts.push(`${subjects === 1 ? 'The first input image shows' : `The first ${subjects} input images show`} the subject: keep its design.`);
+    if (styles) {
+      const which = subjects ? `The last ${styles === 1 ? 'input image is' : `${styles} input images are`}` : styles === 1 ? 'The input image is' : 'The input images are';
+      parts.push(`${which} a style reference: match its art style (palette, line work, shading, level of detail), not its content.`);
+    }
+    return parts.join(' ');
+  }
+
   async generateImage(req: ImageRequest): Promise<Submitted> {
+    const inputs = [...(req.references ?? []).slice(0, 4), ...(req.styleImages ?? []).slice(0, 4)];
+    if (inputs.length) return this.generateFromImages(req, inputs);
     const endpoint = '/images/generations';
     const body = OpenAIClient.generateBody(req, this.style);
     const response = await this.send(endpoint, {
@@ -205,6 +223,35 @@ export class OpenAIClient implements Provider {
       body: JSON.stringify(body),
     });
     return { endpoint, body, response, jobs: [], usage: openaiUsage(this.style.model, response) };
+  }
+
+  /** A new image guided by input images: /images/edits takes several image[] as references */
+  private async generateFromImages(req: ImageRequest, inputs: Buffer[]): Promise<Submitted> {
+    const endpoint = '/images/edits';
+    const form = new FormData();
+    const body: Record<string, unknown> = {
+      model: this.style.editModel,
+      prompt: OpenAIClient.referencePrompt({
+        ...req,
+        references: req.references?.slice(0, 4),
+        styleImages: req.styleImages?.slice(0, 4),
+      }),
+      n: req.n ?? 1,
+      size: pickSize(req.size.width, req.size.height),
+      quality: this.style.quality,
+      background: req.transparent === false ? 'opaque' : this.style.background,
+      output_format: 'png',
+    };
+    for (const [k, v] of Object.entries(body)) form.append(k, String(v));
+    inputs.forEach((png, i) => form.append('image[]', new Blob([new Uint8Array(png)], { type: 'image/png' }), `reference-${i + 1}.png`));
+    const response = await this.send(endpoint, { method: 'POST', body: form });
+    return {
+      endpoint,
+      body: { ...body, image: inputs.map(() => '<png>') },
+      response,
+      jobs: [],
+      usage: openaiUsage(this.style.editModel, response),
+    };
   }
 
   /**

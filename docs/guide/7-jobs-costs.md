@@ -1,0 +1,93 @@
+# 7. Jobs, costs and fixing things
+
+Generation is paid and sometimes slow. This page explains how Atelier keeps both under control, and what to do when a call fails.
+
+## What things cost
+
+Prices change, so check each provider's site. As a rough guide:
+
+| Provider | Unit | Typical cost |
+| --- | --- | --- |
+| PixelLab | Generations from your subscription, or credits | Characters, animations (per direction) and tilesets each use generations; `pro` character mode uses 10–25 per character. The ledger records what each call used. |
+| Ludo | Credits from a Pro or Studio plan | An image, a rotation or an animation per direction. Each response reports what it charged. |
+| OpenAI | USD, from token usage | A few cents per image, more at `quality: high` |
+| Replicate | USD per run | A layer split is about $0.03 + $0.01 per layer; a background removal about $0.02 |
+
+**Free:** normalising, QA, effects, palette work, collision shapes, contact sheets, GIFs, export, mirrored directions and everything in the web app.
+
+**Watch out:** style references make PixelLab draw stills with its Pro image model, and OpenAI calls with input images cost more input tokens. Check `usage_report` after the first few calls of a new setup.
+
+**Saving money:**
+
+- Keep mirroring on for symmetric designs.
+- Use `generate_variations` with a small `n` on cheap stills before committing to animations.
+- Animate only the directions the game uses.
+- Use `palette_swap` for colour variants instead of generating them.
+- Reuse one mockup for many props.
+
+## Budgets
+
+> Set Atelier's budget to **$<3>** per session and **<100>** Ludo credits.
+
+Budgets are in `art/atelier.json` and apply **per session**, which is one run of the MCP server, usually one Claude Code session:
+
+- `perSessionUsd` caps the estimated dollar spend.
+- `perSessionUnits` caps raw units: `ludo:credits`, `pixellab:generations`.
+- `usdPerUnit` turns units into dollars for the USD cap and the dashboard. Work it out as plan price ÷ credits.
+
+A call that would go over a cap is refused **before** it's sent. Raise the cap, or restart the session.
+
+> What has Atelier spent? / What's left at each provider?
+
+- `usage_report` shows spend this session and overall, the caps and the latest ledger entries.
+- `usage_balance` (or `atelier balance` in a terminal) shows each provider's remaining allowance as bars, at no cost.
+- The web app's dashboard shows both.
+
+## Slow jobs
+
+Generation tools wait up to `timeoutSec`, then return. **A job that hasn't finished isn't lost.** It stays in the database (`art/.atelier/atelier.db`), and Claude collects it later:
+
+> Collect `**<hero>**`'s pending jobs. / Wait for job `**<gen_…>**`.
+
+- `job_wait` / `asset_collect` wait for and import the results.
+- `job_status` lists what's still pending.
+- `job_cancel` stops a job, and asks the provider to stop too.
+
+Pending jobs survive restarts, and `project_status` lists them. A PixelLab animation takes about 2 minutes per direction; Claude sets timeouts to match. Replicate deletes outputs an hour after a run, so collect Replicate jobs promptly.
+
+Human requests (`hum_…`) work the same way: Claude gives you the link, opens it, then waits with `job_wait`. If the wait times out, the request stays in your Inbox.
+
+## When something goes wrong
+
+**Every paid call keeps its evidence.** The exact request, response and job payloads are saved under `art/assets/<id>/sources/<genId>/`. If a provider changes its response format, or a first live call returns something unexpected, Atelier keeps the files, and Claude can fix the parsing from them:
+
+> The last `**<generate_character>**` on `**<hero>**` returned no images. Look at `art/assets/hero/sources/` and fix Atelier's parsing.
+
+That's a code change to Atelier, so do it in a Claude session in the Atelier repo rather than the game's.
+
+**Paid work is never resent blindly.** If a connection drops while a paid request is being sent, Atelier doesn't retry it, because it may already have arrived. It says so ("may or may not have reached…"). Check the provider's site or `usage_balance` before asking again.
+
+**Common messages:**
+
+| Message | Meaning |
+| --- | --- |
+| "Budget reached for this session" | Raise `budgets` or restart |
+| "…still pending" / "Still running" | Normal. `job_wait` later. |
+| `HTTP 401` / `402` / `403` | Wrong key / out of credits / plan has no API access (Ludo) or the organisation isn't verified (OpenAI) |
+| `HTTP 429` | Rate-limited. Atelier backs off and retries until the timeout. |
+| "has no PixelLab character" | Animating with PixelLab needs `generate_character` first. Or use Ludo. |
+| "may not be symmetric" | Consider `asset_set_mirror` → `generate` |
+| "changed since export" | Export again |
+
+The full troubleshooting table is in [SETUP.md](../SETUP.md#troubleshooting).
+
+## Undoing things
+
+There's no `asset_revert` yet (it's planned). Until then:
+
+- `raw/` frames are only replaced by a new generation, import, edit or `candidate_select`. Variations go to `candidates/` and never overwrite anything.
+- Effects and variants are recipes. Remove them with `remove: true` and re-normalise.
+- Commit `art/` often. Git is the undo for frames and records.
+- `asset_history` shows every operation, with the prompts used, so you can recreate a version.
+
+Next: the [tool reference](reference.md).

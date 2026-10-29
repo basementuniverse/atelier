@@ -1,6 +1,6 @@
 # Setting up Atelier
 
-Follow these steps once per machine, then once per game. Commands assume Atelier lives in `~/Projects/atelier`.
+Follow these steps once per machine, then once per game. Commands assume Atelier lives in `~/Projects/atelier`. Once it's set up, **[the guide](guide/README.md)** teaches you how to use it, with recipes and example prompts.
 
 ## 1. Check prerequisites
 
