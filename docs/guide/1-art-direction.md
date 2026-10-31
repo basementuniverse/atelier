@@ -61,9 +61,9 @@ If you have an image of the look you want (concept art, a ChatGPT render, a scre
 1. Save it in the game as **`art/style/refs/<name>.png`**. Atelier reads style files from `art/style/`.
 2. Ask:
 
-   > Look at `art/style/refs/look.png`. Using Atelier, write a style guide that matches it: a prompt prefix describing its style (not its content), negatives, and PixelLab/Ludo settings that fit. Extract a **<16 | 24 | 32>**-colour palette from it and apply it. Add it to the style guide's references. Then generate 4 variations of a simple test prop (**<a wooden barrel>**) so I can judge the match.
+   > Look at `art/style/refs/look.png`. Using Atelier, write a style guide that matches it: a prompt prefix describing its style (not its content), negatives, and PixelLab/Ludo settings that fit. Extract a **<16 | 24 | 32>**-colour palette from it and apply it. Add it to the style guide's references. Then generate 4 variations of a simple test prop (**< wooden barrel>**) so I can judge the match.
 
-   Claude views the image, writes `promptPrefix` and `negative` (`style_guide_update`), runs `palette_extract { files: [...], apply: true }` and lists the image in `references`. From then on the image itself goes with every new image to the providers that can use it. The words, the palette and the image work together.
+Claude views the image, writes `promptPrefix` and `negative` (`style_guide_update`), runs `palette_extract { files: [...], apply: true }` and lists the image in `references`. From then on the image itself goes with every new image to the providers that can use it. The words, the palette and the image work together.
 
 ### Style reference images
 
