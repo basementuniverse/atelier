@@ -212,6 +212,14 @@ export async function importPixelLabTileset(project: Project, client: PixelLabCl
   return warnings;
 }
 
+/** A tileset generation again, from the tile images in its sources/ folder. Tiles keep their corners and fields on the record. */
+export async function restoreTiles(project: Project, assetId: string, op: PendingOp, files: { name: string; png: Buffer }[]): Promise<void> {
+  const asset = project.asset(assetId);
+  const tiles: { name: string; png: Buffer }[] = [];
+  for (const f of files) tiles.push({ name: f.name, png: await fitForAsset(project, asset, f.png) });
+  writeTiles(project, assetId, tiles, { provider: op.tilesetId ? { pixellab: { tilesetId: op.tilesetId } } : undefined });
+}
+
 /** pipeline hook: imports a finished 'tileset' op */
 export async function importTilesetOp(project: Project, provider: Provider, assetId: string, op: PendingOp, jobs: JobState[]): Promise<string[]> {
   if (!(provider instanceof PixelLabClient)) return [`${op.id}: no tileset importer for ${provider.name}`];

@@ -44,6 +44,8 @@ These style guide fields shape every generation:
 
 `light` and `notes` are stored for you and Claude to read. They aren't sent to providers, so if lighting matters, put it in `promptPrefix` too.
 
+The web app's **Style guide** page shows the palette and references, and edits `promptPrefix`, `negative`, `notes`, the palette's `enforce` and which references are used. Everything else, provider settings included, goes through Claude.
+
 **Template:**
 
 > Update Atelier's style guide: prompt prefix "**<era/genre>, <palette mood>, <lighting>, <line/outline style>, <level of detail>**"; avoid **<things you never want>**. **<Provider settings, e.g. "PixelLab: selective outline, basic shading, medium detail, low top-down view".>**
@@ -56,14 +58,29 @@ Tips:
 
 ### Recipe: a style guide from a reference image
 
-If you have an image of the look you want (concept art, a ChatGPT render, a screenshot of a game you admire for its *style*), let Claude read it:
+If you have an image of the look you want (concept art, a ChatGPT render, a screenshot of a game you admire for its *style*), let Atelier measure it and Claude read it:
 
-1. Save it in the game as **`art/style/refs/<name>.png`**. Atelier reads style files from `art/style/`.
+1. Save it in the game, for example as **`art/style/refs/<name>.png`**. PNG, JPEG and WebP all work, and you can give several images.
 2. Ask:
 
-   > Look at `art/style/refs/look.png`. Using Atelier, write a style guide that matches it: a prompt prefix describing its style (not its content), negatives, and PixelLab/Ludo settings that fit. Extract a **<16 | 24 | 32>**-colour palette from it and apply it. Add it to the style guide's references. Then generate 4 variations of a simple test prop (**< wooden barrel>**) so I can judge the match.
+   > Using Atelier, derive a style guide from `art/style/refs/look.png` with a **<16 | 24 | 32>**-colour palette, then generate 4 variations of a simple test prop (**<wooden barrel>**) so I can judge the match.
 
-Claude views the image, writes `promptPrefix` and `negative` (`style_guide_update`), runs `palette_extract { files: [...], apply: true }` and lists the image in `references`. From then on the image itself goes with every new image to the providers that can use it. The words, the palette and the image work together.
+`style_guide_derive` works in two halves, and costs nothing:
+
+| | What | How |
+| --- | --- | --- |
+| **Measured by Atelier** | The palette; whether the art is pixels or smooth; the size of its pixels; adding the images to `references` | Written to the style guide straight away. Images from elsewhere are copied to `art/style/refs/`. |
+| **Read by Claude** | `promptPrefix`, `negative`, `light`, and whether smooth art is painted or pre-rendered 3D | The images come back to Claude, who looks at them and writes these with `style_guide_update`. |
+
+Good to know:
+
+- **`render` and `resolution` only change while no asset has frames.** Frames already drawn depend on them, so later on Atelier tells you what it would change and leaves them alone.
+- **Pixel size needs a whole-number scale.** Pixel art scaled up 3× shows a clear grid, and Atelier reports it as about a third of the image's size in art. Art scaled by 2.5× has no grid, so it reads as smooth; Claude can see that it isn't, and can set `render` itself.
+- **Words you've already written stay** unless you ask Claude to replace them.
+- **Each run replaces the palette of the same name.** Give `name` to keep the old one.
+- **Measure without writing** with `dryRun: true`.
+
+From then on the image itself goes with every new image to the providers that can use it. The words, the palette and the image work together.
 
 ### Style reference images
 

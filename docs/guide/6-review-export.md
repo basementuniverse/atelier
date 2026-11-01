@@ -70,6 +70,8 @@ Each game's web app runs at a fixed local address, e.g. `http://127.0.0.1:4903`.
 | Asset | Playback and the review tools above, at any time, not only when asked |
 | Gallery | Picking from variations (`human_pick`) |
 | Mask painter | Painting the area an edit may change (`human_mask`) |
+| Style guide | The palette and references; editing the prompt prefix, negatives and notes |
+| History | Every generation and operation, by asset or kind, with the ids `asset_revert` takes |
 
 With no Claude session running, `atelier web` in the game folder serves it on its own.
 

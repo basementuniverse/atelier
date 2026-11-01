@@ -154,6 +154,53 @@ describe('web app', () => {
     expect(status.body).toMatchObject({ project: { name: 'webtest' }, assets: 1, openRequests: 0, budget: { session: { usd: 0 } } });
   });
 
+  it('serves the history, newest first and by asset', async () => {
+    const { project, call } = await setup();
+    project.createAsset({ id: 'crate', description: 'box', canvas: { width: 32, height: 32 }, directions: '1' });
+    project.editAsset('hero', { status: 'approved' }, 'web_edit');
+    project.record({ assetId: 'crate', op: 'import_frames', note: 'a', request: { secret: 1 } });
+    const all = (await call('/api/history')).body;
+    expect(all.map((e: { op: string }) => e.op)).toEqual(['import_frames', 'web_edit']);
+    expect(all[0].request).toBeUndefined();
+    expect((await call('/api/history?assetId=hero')).body).toHaveLength(1);
+  });
+
+  it('shows and edits the style guide', async () => {
+    const { project, call } = await setup();
+    fs.mkdirSync(path.join(project.styleDir, 'refs'), { recursive: true });
+    fs.writeFileSync(path.join(project.styleDir, 'refs', 'look.png'), await encode(blank(4, 4)));
+    fs.writeFileSync(path.join(project.styleDir, 'palette.hex'), '#112233\n; a comment\n#aabbcc\n');
+    fs.writeFileSync(path.join(project.styleDir, 'palette.png'), await encode(blank(2, 1)));
+    project.updateStyleGuide({ palette: { file: 'palette.hex' }, promptPrefix: 'muted', negative: ['text'] });
+
+    const view = (await call('/api/style')).body;
+    expect(view.palette).toEqual({ file: 'palette.hex', found: true, colours: ['#112233', '#aabbcc'] });
+    expect(view.prompt).toBe('<the asset>. Style: muted. Avoid: text');
+    expect(view.references).toEqual([]);
+    // the palette's own strip is not offered as a reference
+    expect(view.available.map((r: { file: string }) => r.file)).toEqual(['refs/look.png']);
+    expect((await fetch(`${servers[0].url}${view.available[0].url}`)).headers.get('content-type')).toBe('image/png');
+
+    const saved = await call('/api/style', {
+      method: 'PATCH',
+      body: JSON.stringify({ promptPrefix: 'bright', negative: [], notes: 'n', palette: { enforce: 'warn' }, references: ['refs/look.png'] }),
+    });
+    expect(saved.status).toBe(200);
+    expect(project.styleGuide()).toMatchObject({ promptPrefix: 'bright', negative: [], notes: 'n', palette: { file: 'palette.hex', enforce: 'warn' }, references: ['refs/look.png'] });
+    expect(saved.body.available).toEqual([]);
+    expect(saved.body.references[0].url).toMatch(/refs\/look\.png$/);
+  });
+
+  it('refuses style edits it has no business making', async () => {
+    const { project, call } = await setup();
+    const patch = (body: unknown) => call('/api/style', { method: 'PATCH', body: JSON.stringify(body) });
+    expect((await patch({ render: 'pixel' })).status).toBe(400);
+    expect((await patch({ palette: { file: 'x.hex' } })).status).toBe(400);
+    expect((await patch({ references: ['refs/none.png'] })).status).toBe(400);
+    expect((await patch({ references: ['../atelier.json'] })).status).toBe(403);
+    expect(project.styleGuide().references).toEqual([]);
+  });
+
   it('runs the pick flow over HTTP', async () => {
     const { project, providers, call } = await setup();
     await generateImage(project, providers, { assetId: 'hero', n: 2, timeoutSec: 5 });

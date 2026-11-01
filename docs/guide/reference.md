@@ -10,6 +10,7 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `project_status` | Config, style summary, assets, pending jobs, keys, web app URL | |
 | `project_config_update` | Edits `art/atelier.json` | `patch`: `budgets`, `export`, `defaults.mirror`, `web` |
 | `style_guide_get` / `style_guide_update` | Reads / edits the style guide | `patch`: `promptPrefix`, `negative`, `palette`, `resolution`, `references`, `providerStyle` |
+| `style_guide_derive` | Measures reference images and applies the palette, references and scaling; Claude then writes the wording from the images | `files`, `maxColors`, `name`, `dryRun` |
 | `palette_extract` | Builds a palette from an asset or image files | `assetId` or `files`, `maxColors`, `apply` |
 | `web_app` | Starts the web app and returns its URL | |
 
@@ -22,6 +23,7 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `asset_update` | Edits the record | `patch`: `pivot`, `baselineY`, `canvas`, `animations.<a>.fps`/`contacts`, `attachmentPoints`, `status`, `tileset.tiles.<t>.fields` |
 | `asset_set_mirror` | Changes mirroring | `mirror`: `"flip"`, `"generate"` or a map |
 | `asset_history` | Every generation and operation on an asset | |
+| `asset_revert` | Lists generations, or puts one back from `sources/` for free | `genId` (leave out to list), `index` for a candidate |
 
 ## Generating (paid)
 
@@ -78,6 +80,7 @@ See [Skeletons](8-skeletons.md). `skeleton_estimate` and `animate_from_skeleton`
 | `qa_walk_cycle` | Contacts, loop seam, wobble | `animation`, `direction` |
 | `clean_strays` | Removes detached specks | `dryRun`, `maxShare` |
 | `quantise_palette` | Snaps colours to the palette | `palette`, `maxColors`, `stage` |
+| `pixelate` | Turns painted frames into pixel art, rebuilt by each normalise | `pixelSize`, `colours`, `remove` |
 | `animate_retime` | Changes fps or mode, or resamples | `animation`, `fps`, `mode`, `frames` |
 | `contact_sheet` | A labelled image of the frames | `stage` (`raw` \| `frames`), `animation` |
 | `preview_gif` | An animated GIF | `animation`, `direction`, `scale` |

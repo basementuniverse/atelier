@@ -664,7 +664,7 @@ export async function buildCutout(project: Project, asset: AssetRecord, opts: Om
   }
 
   const { png, atlas } = await pack(packed);
-  const smooth = project.styleGuide().render !== 'pixel';
+  const smooth = !project.isPixelArt(asset);
   return {
     sheet: png,
     atlas,

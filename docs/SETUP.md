@@ -208,7 +208,7 @@ Desktop apps often don't inherit your shell's PATH (common with nvm). If the ser
 
 ### The companion web app
 
-The MCP server also serves a small web app on `127.0.0.1`. Each game gets its own port, worked out from the project's path (somewhere in 4870–4969), so its URL stays the same between sessions. It has a dashboard (spend, caps, balance bars, jobs), an inbox of things waiting for you, a gallery for picking variations, an asset page with playback, onion skin, and click-to-place pivot, baseline and attachment points, and a mask painter for marking the part of a frame an edit may change.
+The MCP server also serves a small web app on `127.0.0.1`. Each game gets its own port, worked out from the project's path (somewhere in 4870–4969), so its URL stays the same between sessions. It has a dashboard (spend, caps, balance bars, jobs), an inbox of things waiting for you, a gallery for picking variations, an asset page with playback, onion skin, and click-to-place pivot, baseline and attachment points, a mask painter for marking the part of a frame an edit may change, a style guide page, and the history of every generation and operation.
 
 - Claude gives you the link and opens it in the desktop app's built-in browser when it needs you (`human_pick`, `human_review`, `human_mask`). You can also open it yourself in any browser.
 - With several games open, the project name at the top of the page is a switcher: it lists the other running games and how many requests are waiting in each. The Inbox also says when something is waiting in another game.

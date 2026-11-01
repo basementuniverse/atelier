@@ -94,6 +94,8 @@ function App() {
   else if (page === 'inbox') body = html`<${Inbox} others=${(instances.data ?? []).filter(i => !i.self && i.openRequests)} />`;
   else if (page === 'assets') body = html`<${Assets} />`;
   else if (page === 'asset') body = html`<${AssetPage} id=${route[1]} key=${route[1]} />`;
+  else if (page === 'history') body = html`<${History} assetId=${route[1]} key=${route[1]} />`;
+  else if (page === 'style') body = html`<${StyleGuide} />`;
   else if (page === 'request') body = html`<${RequestPage} id=${route[1]} key=${route[1]} onDone=${status.reload} />`;
   else body = html`<p>Not found</p>`;
   const open = status.data?.openRequests ?? 0;
@@ -105,7 +107,7 @@ function App() {
       <${ProjectSwitcher} instances=${instances.data} name=${name} />
       <nav>
         ${nav('#/', 'Dashboard')} ${nav('#/inbox', 'Inbox', open ? html`<span class="badge">${open}</span>` : null)}
-        ${nav('#/assets', 'Assets')}
+        ${nav('#/assets', 'Assets')} ${nav('#/style', 'Style guide')} ${nav('#/history', 'History')}
       </nav>
       ${status.error && html`<span class="error-box">${status.error}</span>`}
     </header>
@@ -293,7 +295,7 @@ function Assets() {
     <div class="thumbs">
       ${(assets.data ?? []).map(
         a => html`<a class="thumb" href=${`#/asset/${a.id}`}>
-          <div class="img checker">${a.thumbnail ? html`<img src=${a.thumbnail} alt="" />` : html`<span class="muted">no frames</span>`}</div>
+          <div class=${`img checker${a.pixel ? ' crisp' : ''}`}>${a.thumbnail ? html`<img src=${a.thumbnail} alt="" />` : html`<span class="muted">no frames</span>`}</div>
           <div class="row" style="justify-content:space-between;margin-top:6px">
             <strong>${a.id}</strong><span class=${`pill ${a.status}`}>${a.status}</span>
           </div>
@@ -307,6 +309,194 @@ function Assets() {
 
 function AssetPage({ id }) {
   return html`<${AssetEditor} assetId=${id} />`;
+}
+
+// -----------------------------------------------------------------------------
+// History
+// -----------------------------------------------------------------------------
+
+const fmtCost = c => (c ? `${Math.round(c.amount * 1000) / 1000} ${c.unit}${c.usd != null ? ` (${fmtUsd(c.usd)})` : ''}` : '');
+
+/** Provenance: every generation and operation, newest first. The ids are what asset_revert takes. */
+function History({ assetId }) {
+  const history = useApi(assetId ? `history?assetId=${encodeURIComponent(assetId)}` : 'history', { interval: 10000 });
+  const assets = useApi('assets');
+  const [op, setOp] = useState('');
+  const [search, setSearch] = useState('');
+  const entries = history.data ?? [];
+  const ops = [...new Set(entries.map(e => e.op))].sort();
+  const words = search.toLowerCase();
+  const shown = entries.filter(e => (!op || e.op === op) && (!words || `${e.id} ${e.op} ${e.note ?? ''} ${e.provider ?? ''}`.toLowerCase().includes(words)));
+  return html`
+    <h1>History</h1>
+    <div class="row" style="margin-bottom:12px">
+      <select aria-label="Asset" value=${assetId ?? ''} onChange=${e => (location.hash = e.target.value ? `#/history/${encodeURIComponent(e.target.value)}` : '#/history')}>
+        <option value="">Every asset</option>
+        ${(assets.data ?? []).map(a => html`<option value=${a.id}>${a.id}</option>`)}
+      </select>
+      <select aria-label="Operation" value=${op} onChange=${e => setOp(e.target.value)}>
+        <option value="">Every operation</option>
+        ${ops.map(o => html`<option value=${o}>${o}</option>`)}
+      </select>
+      <input type="text" aria-label="Search" placeholder="Search notes and ids" value=${search} onInput=${e => setSearch(e.target.value)} />
+      <span class="muted">${shown.length} of the latest ${entries.length}</span>
+    </div>
+    ${history.error && html`<p class="error-box">${history.error}</p>`}
+    <div class="card">
+      ${history.data && !shown.length && html`<p class="muted">Nothing here yet.</p>`}
+      ${shown.length > 0 &&
+      html`<table class="history-table">
+        <tr><th>When</th><th>Operation</th><th>Asset</th><th>Provider</th><th>Note</th><th>Cost</th><th>Id</th></tr>
+        ${shown.map(
+          e => html`<tr>
+            <td style="white-space:nowrap">${fmtTime(e.time)}</td>
+            <td>${e.op}</td>
+            <td>${e.assetId ? html`<a href=${`#/asset/${e.assetId}`}>${e.assetId}</a>` : ''}</td>
+            <td>${e.provider ?? ''}</td>
+            <td title=${e.affectsExport === false ? "Leaves the export as it was" : ''}>${e.note ?? ''}</td>
+            <td style="white-space:nowrap">${fmtCost(e.cost)}</td>
+            <td class="mono">${e.id}</td>
+          </tr>`
+        )}
+      </table>`}
+    </div>
+  `;
+}
+
+// -----------------------------------------------------------------------------
+// Style guide
+// -----------------------------------------------------------------------------
+
+const ENFORCE = {
+  off: 'Off: use it only where asked',
+  warn: 'Warn about colours off the palette',
+  quantise: 'Snap every normalised frame to it',
+};
+
+function StyleGuide() {
+  const style = useApi('style');
+  const [draft, setDraft] = useState();
+  const [message, setMessage] = useState();
+  const [error, setError] = useState();
+  const [busy, setBusy] = useState(false);
+  const s = style.data;
+
+  const fromGuide = g => ({ promptPrefix: g.promptPrefix, negative: g.negative.join('\n'), notes: g.notes });
+  useEffect(() => {
+    if (s && !draft) setDraft(fromGuide(s.guide));
+  }, [s]);
+
+  const save = async patch => {
+    setBusy(true);
+    setError(undefined);
+    setMessage(undefined);
+    try {
+      await api('style', { method: 'PATCH', body: patch });
+      await style.reload();
+      setMessage('Saved. New generations use it; assets made before keep their look.');
+      return true;
+    } catch (e) {
+      setError(e.message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (style.error) return html`<p class="error-box">${style.error}</p>`;
+  if (!s || !draft) return html`<p class="muted">Loading…</p>`;
+
+  const g = s.guide;
+  const negative = draft.negative.split('\n').map(l => l.trim()).filter(Boolean);
+  const dirty = draft.promptPrefix !== g.promptPrefix || draft.notes !== g.notes || negative.join('\n') !== g.negative.join('\n');
+  const references = g.references;
+  const setReferences = list => save({ references: list });
+
+  return html`
+    <h1>Style guide</h1>
+    <p class="muted" style="margin-top:0">${g.name}: ${g.render}, ${g.projection}. Provider settings are edited through Claude with style_guide_update.</p>
+    <div class="editor">
+      <div class="stack">
+        <div class="card stack">
+          <h2 style="margin:0">Prompt</h2>
+          <label>Prompt prefix: the style of every image
+            <textarea value=${draft.promptPrefix} onInput=${e => setDraft({ ...draft, promptPrefix: e.target.value })} placeholder="e.g. 16-bit fantasy, muted earth tones, soft top-left light" />
+          </label>
+          <label>Avoid: one thing per line
+            <textarea value=${draft.negative} onInput=${e => setDraft({ ...draft, negative: e.target.value })} placeholder="text\nwatermark" />
+          </label>
+          <label>Notes: for you and Claude, not sent to providers
+            <textarea value=${draft.notes} onInput=${e => setDraft({ ...draft, notes: e.target.value })} />
+          </label>
+          <div class="row">
+            <button class="primary" disabled=${!dirty || busy} onClick=${() => save({ promptPrefix: draft.promptPrefix, negative, notes: draft.notes })}>Save</button>
+            <button disabled=${!dirty || busy} onClick=${() => setDraft(fromGuide(g))}>Discard</button>
+          </div>
+          <div>
+            <div class="muted" style="margin-bottom:4px">As saved, a prompt reads:</div>
+            <div class="prompt-preview">${s.prompt}</div>
+          </div>
+          ${message && html`<div class="muted">${message}</div>`}
+          ${error && html`<div class="error-box">${error}</div>`}
+        </div>
+        <div class="card stack">
+          <h2 style="margin:0">References</h2>
+          <p class="muted" style="margin:0">Providers match these images' look, not their content. PixelLab and Ludo use the first one; OpenAI gets them all.</p>
+          ${!references.length && html`<p class="muted" style="margin:0">None yet.</p>`}
+          <div class="refs">
+            ${s.references.map(
+              (r, i) => html`<div class="ref">
+                ${r.url ? html`<img class="checker" src=${r.url} alt=${r.file} />` : html`<div class="missing checker">missing</div>`}
+                <div class="name">${r.file}</div>
+                <div class="row" style="gap:6px">
+                  ${i > 0 && html`<button disabled=${busy} onClick=${() => setReferences([r.file, ...references.filter(f => f !== r.file)])}>Make first</button>`}
+                  <button class="danger" disabled=${busy} onClick=${() => setReferences(references.filter(f => f !== r.file))}>Remove</button>
+                </div>
+              </div>`
+            )}
+          </div>
+          ${s.available.length > 0 &&
+          html`<div class="stack">
+            <h2 style="margin:0">In art/style/</h2>
+            <div class="refs">
+              ${s.available.map(
+                r => html`<div class="ref">
+                  <img class="checker" src=${r.url} alt=${r.file} />
+                  <div class="name">${r.file}</div>
+                  <div><button disabled=${busy} onClick=${() => setReferences([...references, r.file])}>Add</button></div>
+                </div>`
+              )}
+            </div>
+          </div>`}
+        </div>
+      </div>
+      <div class="stack">
+        <div class="card stack">
+          <h2 style="margin:0">Palette</h2>
+          ${s.palette.file && !s.palette.found && html`<p class="error-box" style="margin:0">art/style/${s.palette.file} is missing.</p>`}
+          ${!s.palette.file && html`<p class="muted" style="margin:0">No palette yet. Ask Claude to derive a style guide from a reference image, or to run palette_extract.</p>`}
+          ${s.palette.colours.length > 0 &&
+          html`<div class="muted">${s.palette.colours.length} colours in ${s.palette.file}</div>
+            <div class="swatches">${s.palette.colours.map(c => html`<div class="swatch" style=${`background:${c}`} title=${c}></div>`)}</div>`}
+          <label>While normalising
+            <select disabled=${busy || !s.palette.found} value=${g.palette.enforce} onChange=${e => save({ palette: { enforce: e.target.value } })}>
+              ${Object.entries(ENFORCE).map(([k, v]) => html`<option value=${k}>${v}</option>`)}
+            </select>
+          </label>
+        </div>
+        <div class="card">
+          <h2>Look</h2>
+          <dl class="kv">
+            <dt>Render</dt><dd>${g.render}</dd>
+            <dt>Projection</dt><dd>${g.projection}</dd>
+            <dt>Light</dt><dd>${g.light.direction}</dd>
+            <dt>Working scale</dt><dd>${g.resolution.workingScale}×</dd>
+            <dt>Downscale</dt><dd>${g.resolution.downscaleKernel}</dd>
+          </dl>
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 // -----------------------------------------------------------------------------
@@ -854,7 +1044,7 @@ function AssetEditor({ assetId, review, onReviewed }) {
     c.width = Math.round(sw * k);
     c.height = Math.round(sh * k);
     const ctx = c.getContext('2d');
-    ctx.imageSmoothingEnabled = d.render !== 'pixel';
+    ctx.imageSmoothingEnabled = !d.pixel;
     const cs = getComputedStyle(document.documentElement);
     const tile = Math.max(4, scale * 2);
     for (let y = 0; y < c.height; y += tile)
@@ -992,13 +1182,16 @@ function AssetEditor({ assetId, review, onReviewed }) {
     ${!review &&
     html`<div class="row" style="justify-content:space-between">
       <h1>${asset.id}</h1>
-      <span class=${`pill ${asset.status}`}>${asset.status}</span>
+      <div class="row">
+        <a href=${`#/history/${encodeURIComponent(asset.id)}`}>History</a>
+        <span class=${`pill ${asset.status}`}>${asset.status}</span>
+      </div>
     </div>`}
     <p class="muted" style="margin-top:0">${asset.description} · ${asset.canvas.width}×${asset.canvas.height} · ${asset.kind}</p>
     ${d.export?.stale &&
     html`<p class="notice">Changed since it was exported on ${fmtTime(d.export.exportedAt)} (${d.export.changesSince.join('; ')}). Export it again to update the game.</p>`}
     ${asset.reviewNotes && html`<p>Last review: ${asset.reviewNotes}</p>`}
-    <div class="editor">
+    <div class=${`editor${d.pixel ? ' crisp' : ''}`}>
       <div class="stack">
         <div class="card">
           <div class="row">

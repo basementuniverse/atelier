@@ -1,6 +1,6 @@
 # Atelier — Specification
 
-Status as of 1 Nov 2026: **Phases 0–3 complete, including their gates. Phase 4 built** (§12). All four providers have now run live, Replicate's three models included. Exports have been played in a real webpack game: a pixel and a painted character, a cut-out character moved by `MultiAnimation`, and a tavern taken apart from one mockup and rebuilt from its background plate and props. Phase 4 has the cut-out export, `normal_map` (a free bevel, or measured depth) and 2D → 3D proxy rotation on Ludo's Directional Sprites, which is built but not the default (§9.2).
+Status as of 1 Nov 2026: **Phases 0–3 complete, including their gates. Phase 4 built** (§12). All four providers have now run live, Replicate's three models included. Exports have been played in a real webpack game: a pixel and a painted character, a cut-out character moved by `MultiAnimation`, and a tavern taken apart from one mockup and rebuilt from its background plate and props. The Phase 1 leftovers `pixelate`, `asset_revert`, `style_guide_derive` and the Style guide and History pages are built too. Phase 4 has the cut-out export, `normal_map` (a free bevel, or measured depth) and 2D → 3D proxy rotation on Ludo's Directional Sprites, which is built but not the default (§9.2).
 
 This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–4 are built so far, and the plan for the rest. For installing and configuring Atelier, see [SETUP.md](./SETUP.md); for using it, see [the guide](./guide/README.md).
 
@@ -63,6 +63,7 @@ A companion web app is served from the same process. It handles the steps that n
 | Normal maps | A recipe on the asset, rebuilt by every normalise, like effects (§7 "Normal maps"). `bevel` (the default) is local and free: a rounded bevel from the outline plus brightness. `depth` measures the form with Replicate's depth-anything-v2, about $0.001 a frame. It's the only paid step in a recipe, so normal_map pays and normalising never does: depth is kept by the frame's hash. |
 | Mockups | A mockup is a `scene` asset (one direction, `default`; canvas = the image). `decompose_layers` keeps its layers full-size in `layers/<genId>/`; `extract_objects` turns each object into its own single-direction `prop` asset (or into candidates for an existing asset), so props go through the normal normalise → export path. |
 | Web app | Runs inside the MCP process on `127.0.0.1`, one per project, each on a stable port derived from the project path (4870–4969) unless `web.port` is set. Running instances register themselves, so a second MCP server or `atelier web` for the same project reuses the running one, and the header can switch between projects. `atelier web` runs it on its own when no MCP server is up. The client is Preact + htm loaded through an import map, with no build step. This replaces the earlier Vite plan: one less toolchain, and `npm install` still builds everything. |
+| Deriving a style | `style_guide_derive` measures what can be measured and leaves the words to the MCP client's own vision: the images come back in the result, and Claude writes `promptPrefix` and the rest with `style_guide_update`. Decided with the user over two alternatives: local analysis alone leaves the most important field empty, and vision alone judges a palette and a pixel size by eye. A model call from the server would need a key and a cost for something the client can already do. |
 | Budgets | A session is one `Project` instance, i.e. one MCP server process or one CLI run. Caps are `budgets.perSessionUsd` and `budgets.perSessionUnits` (`"ludo:credits"`, `"pixellab:generations"`). Non-USD units convert to USD through `budgets.usdPerUnit`. |
 
 ---
@@ -116,7 +117,10 @@ src/
     proxy.ts             generate_rotation { method: 'proxy' }: the Directional Sprites chain, facing check, previews
     cutout.ts            parts cut along the bones (depth order, trunk, fragments, hidden limbs), drawPart, baked
                          MultiAnimation options, packing; buildCutout, setCutout
+    style.ts             style_guide_derive: applies what reference images measure as, hands them back for the wording
     normals.ts           normal_map: the recipe, depth bought and kept by frame hash, refreshNormals after each normalise, the review sheet
+    pixelate.ts          pixelate: the recipe, its palette (the style guide's, or the asset's own, kept on the record), setPixelate
+    revert.ts            asset_revert: what a generation's sources/ can restore, replayed through the importers' placing code
     layers.ts            scene assets, decomposeLayers, layer sets + sheet, extractObjects (→ prop assets or candidates)
     tiles.ts             tileset assets, generateTileset (PixelLab Wang / sidescroller) + import, importTileSheet,
                          Wang naming, tile-map export (sheet, atlas, layer + demo map, autotile lookup), seam QA
@@ -141,8 +145,10 @@ src/
     objects.ts           objects in an image: components merged by pixel distance, specks dropped, backgrounds marked
     effects.ts           outline, drop shadow (ellipse / offset), hit flash, silhouette, palette swap; fixed order
     normals.ts           height from bevel + brightness (+ depth), Sobel normals, a frame under one light
+    pixelate.ts          cells of one flat colour from a frame's most common shade, on a grid laid from an origin
     detail.ts            a source's fine detail put back on a layer that came back smaller
     fit.ts               fit any-size provider output onto the working canvas (trim, scale, stand on the baseline); fitSequence: a motion by one transform
+    analyse.ts           what can be measured about a reference: pixel size from where colours change, colours, soft alpha
     palette.ts           palette files, median-cut extraction, quantise (redmean), off-palette / soft-alpha ratios
     gif.ts               animated GIF (sharp join)
     skeleton.ts          draws a skeleton, alone or over a frame
@@ -155,7 +161,7 @@ web/                     client: index.html (import map), app.js (Preact + htm),
                          cutout-runtime.js + .d.ts: CutoutSprite, copied to exports/ for games
 test/                    vitest, no network: fakes.ts (Ludo, OpenAI, Replicate, PixelLab skeleton endpoints), pixellab, ludo, openai,
                          replicate, objects, qa, web, export, normalise, mcp, resilience, mirror, balance, history, skeleton,
-                         cutout, normals, fixtures (real responses from the live runs, in fixtures/)
+                         cutout, normals, pixelate, revert, fixtures (real responses from the live runs, in fixtures/)
 scripts/verify-preview.mjs   headless check of a preview page (needs Playwright)
 ```
 
@@ -313,7 +319,7 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 - **`collision`** is in canvas pixels: `{ type: 'rect', x, y, width, height }`, `{ type: 'circle', x, y, radius }` or `{ type: 'polygon', points }`.
 - **`tileset`** (kind `tileset`): `{ terrains?, alignment, tiles: { <tile>: { corners?: { NW, NE, SW, SE }, fields } }, provider: { pixellab?: { tilesetId } } }`. Each tile is an animation of the asset (usually 1 frame) with direction `default`. `corners` are terrain names (Wang corner autotiling); `fields` are copied onto the tile definition for the game (`getLayerRectangles` tests them), set with `asset_update`. `alignment` is tile-map's `TileAlignment` (`bottom` for tiles taller than wide).
 - **`rig`** is how a skeleton fits this character: `{ skeleton, rest: { <direction>: { animation, size, joints, source } } }`, see §6.6.
-- **`cutout`** (`{ animations?, directions?, overlap?, samples }`) is how `export_cutout` cuts this character up; `export_asset` repeats it. **`normalMap`** (`{ method?, strength?, bevel?, detail?, relief?, flipY? }`) is `normal_map`'s recipe.
+- **`cutout`** (`{ animations?, directions?, overlap?, samples }`) is how `export_cutout` cuts this character up; `export_asset` repeats it. **`normalMap`** (`{ method?, strength?, bevel?, detail?, relief?, flipY? }`) is `normal_map`'s recipe. **`pixelate`** (`{ pixelSize, colours?, palette? }`) is `pixelate`'s, with the asset's own palette kept in `palette` when the style guide has none.
 - **`proxy`** (`{ sourceHash, image?, model?: { file, url, generator, redrawn, back?, yaw? } }`) is the 3D stand-in `generate_rotation { method: 'proxy' }` built: what it was made from, the GLB in `sources/`, and which way it faces (§9.2).
 - **`animations.<a>.skeleton`** (`{ id, animation, pad }`) marks frames drawn by `animate_from_skeleton`: the motion they follow, and the transparent margin added around the raw frames so limbs had room.
 - **`derivedFrom`** marks a palette-swapped copy; `palette_swap` with the same `newId` refreshes its raw frames from the source.
@@ -503,6 +509,24 @@ The height of a pixel is a quarter-circle `bevel` px in from the outline (two-pa
 - **What's sent:** the pre-effect frame on grey (`#808080`), scaled up by a whole number to at least 518 px, the size the model works at. `Large` model size.
 - **Normalising stays free.** `normal_map` buys what's missing; `depth/<sha256 of the frame>.png` keeps it, so frames that come out of a normalise unchanged keep their depth, repeats cost nothing, and a stopped or capped run carries on from where it was. A frame with no depth uses the bevel, and `normalise_frames` says how many, rather than spending money by itself. `animations` limits what's bought.
 - **Flips cost nothing.** A flipped direction reads its source's depth, flipped about the pivot, and builds its normals from that, so its slopes face the right way.
+
+### Pixelate (`src/image/pixelate.ts`, `src/core/pixelate.ts`)
+
+A recipe on the asset, applied by every `normalise_frames` after the frames are placed on the canvas and before palette enforcement, mirroring and effects, so `raw/` and `sources/` stay as drawn and `remove: true` brings the painted frames back.
+
+1. **Cells.** Each `pixelSize` × `pixelSize` cell becomes one opaque colour, or nothing if the frame covers under half of it. Its colour is the alpha-weighted mean of the pixels within 48 (summed RGB difference) of its most common shade. Compared on the live painted `hero` at 2, 3 and 4 px cells, a plain mean turned the dark outlines to mud, and this kept them.
+2. **The grid** has cell edges on `pivot.x` and just below `baselineY`, so a sprite's feet end on a cell's last row. Tiles use the corner, so neighbours still meet. Flipped directions are the flipped result, so their grid sits a pixel off the canvas grid, which doesn't show on the live walk.
+3. **Colours** snap to the style guide's palette whatever `palette.enforce` says, since the tool is asked for. Without one, `colours` (default 32) by median cut over all `raw/` frames, stored on the record: taken from each normalise instead, one animation's frames would shift the colours of the others. Calling `pixelate` again takes a new one.
+
+The canvas never changes, because everything else (pivot, baseline, attachment points, collision, rest poses) is in canvas pixels. A real smaller canvas is a smaller asset. The default `pixelSize` aims for about 64 cells across. Anything drawing a frame asks `project.isPixelArt(asset)` rather than the style's `render`, so a pixelated asset in a painted game gets nearest-neighbour previews, hard-edged effects and QA's soft alpha check.
+
+### Measuring a reference (`src/image/analyse.ts`)
+
+`measureImage` works out what `style_guide_derive` applies:
+
+- **Pixel size.** In art scaled up by n, every colour change falls on a grid n px apart. For each column (then row), it sums the squared changes above 24 in any channel, so a real edge outweighs the ringing JPEG leaves beside it. The size on an axis is the widest n where one phase holds at least 92% of that total, and the result is the two axes' common factor. Needs changes at 8 positions or more: a plain rectangle has two, and fits any grid. Scaled art has to be a whole multiple, so 2.5× or a resampled screenshot has no grid.
+- **Pixel art** is a grid wider than 1, or at most 128 exact colours with at most 2% soft alpha, which is art drawn at its own size.
+- **Checked on real images:** a 768×800 Ludo render (97,133 colours) and 64 px painted frames (694 and 1,366) are smooth. A 92 px PixelLab frame (32 colours) is pixel art at its own size, and at ×3 and ×5 reads as exactly 3 and 5. The same frame stretched to 1024 px (not a whole multiple) and saved as JPEG reads as smooth, which is why Claude still looks at the images.
 
 ### Contact sheet (`src/image/sheet.ts`)
 
@@ -776,7 +800,9 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | `project_status` | Config, style summary, assets, pending count, keys, env file, spend and caps, open human requests, web app URL, direction presets. |
 | `project_config_update` | Deep merge into `atelier.json` (budgets, web, export). |
 | `style_guide_get` / `style_guide_update` | The update is a deep merge (`null` deletes a key; arrays are replaced) and is validated. |
+| `style_guide_derive` | Local and free. `files` (default: the style guide's references), `maxColors` (32), `name`, `dryRun`. Writes the palette and applies it, adds the images to `references` (copying them to `art/style/refs/` from elsewhere; a different image of that name is refused), and sets `render` and `resolution` from the verdict, only while no asset has raw frames and only when the images agree. A smooth verdict changes `render` only from `pixel`, to `painted` at `workingScale` 2 with `lanczos3`: `prerendered-3d` looks the same to a measurement. Returns the measurements, what wasn't applied and why, and each image (at most 1024 px) for Claude to read; wording is never touched. |
 | `asset_create` / `asset_get` / `asset_list` / `asset_update` / `asset_history` | `asset_create` takes `mirror: flip \| generate \| map` (default `defaults.mirror`) and notes when a painted canvas is small. `asset_get` includes raw and normalised frame counts, pending ops, candidate sets and export state. `asset_update` is recorded in provenance when it changes something. |
+| `asset_revert` | Free. Without `genId`, the generations that can be restored, newest first; with one, puts it back. Each generation's PNGs in `sources/` go through the importer's own placing code (`placeImages`, `placeSheet`, `placeCharacter`, `restoreTiles`), so they're fitted to the asset as it is now, and `sources/` is only read. The job row says where they go. A sheet's grid comes from its `job-<id>.json`, a tile's corners from the record. Animations with normalised frames are normalised again. `index` picks from a candidate set. Reverting a PixelLab character sets `provider.pixellab.characterId` back. Warns when it replaces `import_frames`, `clean_strays` or `animate_retime` work, which `sources/` doesn't hold, and when rest poses sat on those frames. Layers, depth, joints and 3D models aren't frames, so they aren't listed. Tried on real Ludo and PixelLab sources in copies of the test projects. |
 | `asset_set_mirror` | Switch an asset between flipping and drawing every direction. Real views kept in `unmirrored/` are restored for free; other directions that stop being flipped are removed and listed to generate. |
 | `generate_character` | PixelLab: a persistent character in the asset's directions (optional `proportions`); with `references`, built from that image (`/create-character-v3`, or `/create-character-pro` in pro mode), so imported concept art becomes an animatable character. Other providers: `generate_image` of the primary direction, then `generate_rotation`. Writes to `raw/<animation='stand'>`. Takes `references` / `styleReferences` (§6.2). |
 | `generate_image` | One still into `raw/<anim>/<dir>`, with the facing added to the prompt. Takes `references` / `styleReferences` (§6.2), as does `generate_variations`. |
@@ -798,6 +824,7 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | `normalise_frames` | raw → frames, with a drift report, palette enforcement and a contact sheet. |
 | `contact_sheet` | `raw` or `frames` stage. |
 | `quantise_palette` / `palette_extract` | See §7. |
+| `pixelate` | Local. Painted frames to pixel art (`pixelSize`, `colours`, `remove`), stored on the asset, rebuilt by every normalise. See §7. |
 | `qa_walk_cycle` / `qa_report` | See §7. |
 | `clean_strays` | Remove detached specks from raw frames (`maxShare`, `dryRun`), then re-normalise. |
 | `preview_gif` | `exports/<id>/<id>_<anim>_<dir>.gif`, returned as `image/gif`. |
@@ -829,9 +856,7 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 
 ### Planned
 
-| Phase | Tools |
-| --- | --- |
-| 1 (left over) | `pixelate`, `asset_revert`, `style_guide_derive` |
+Nothing is planned beyond the ideas in §12.
 
 ---
 
@@ -845,7 +870,7 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
   2. Claude gives the user the URL and opens it in the built-in browser, then calls `job_wait`.
   3. The person submits. The server applies the result (promotes the candidate; sets status, notes, pivot, baseline and attachment points, re-normalising if the geometry changed), records provenance, and marks the row `done`.
   4. `job_wait { id }` returns the result and a contact sheet.
-- **API:** `GET /api/status | instances | balance | jobs | ledger | history | requests[/:id] | assets[/:id] | assets/:id/qa` (a mask request also carries the frame's `image` URL and, once done, the `mask` URL; a pose request carries `stills` and the skeleton's `motions`), `POST /api/requests/:id/preview` (a pose request: `{ direction, joints, motion }` → `{ frames, fps }`, the real retargeting on unsaved joints, so the client has no copy of it), `POST /api/requests/:id` (a pose is `{ poses: { <dir>: { <joint>: { x, y } } }, note? }`: every joint required; a mask is `{ mask: <PNG data URL>, note? }`: painted pixels are those with alpha > 127 and not black; saved opaque, white = change; refused if empty or the wrong size), `POST /api/requests/:id/cancel`, `PATCH /api/assets/:id`, `POST /api/assets/:id/normalise`, `GET /files/<path under art/>`.
+- **API:** `GET /api/status | instances | balance | jobs | ledger | history | style | requests[/:id] | assets[/:id] | assets/:id/qa` (a mask request also carries the frame's `image` URL and, once done, the `mask` URL; a pose request carries `stills` and the skeleton's `motions`), `POST /api/requests/:id/preview` (a pose request: `{ direction, joints, motion }` → `{ frames, fps }`, the real retargeting on unsaved joints, so the client has no copy of it), `POST /api/requests/:id` (a pose is `{ poses: { <dir>: { <joint>: { x, y } } }, note? }`: every joint required; a mask is `{ mask: <PNG data URL>, note? }`: painted pixels are those with alpha > 127 and not black; saved opaque, white = change; refused if empty or the wrong size), `POST /api/requests/:id/cancel`, `PATCH /api/assets/:id`, `PATCH /api/style` (`promptPrefix`, `negative`, `notes`, `palette.enforce`, `references`, which must exist under `art/style/`; provider settings stay with `style_guide_update`; returns the same view as `GET`: the guide, the palette's colours, references and other images in `art/style/` with URLs, and a sample prompt), `POST /api/assets/:id/normalise`, `GET /files/<path under art/>`.
 - **Client:** `web/app.js`, Preact + htm through an import map (`/vendor/*.mjs` served from `node_modules`), hash routing, polling for status.
 
 | Page | Purpose | Status |
@@ -855,9 +880,9 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | Gallery (`pick` request) | Candidate grid, keys 1–n, note, submit or "none of these" | Built |
 | Asset (also the `review` request) | Stage/animation/direction pickers, playback, onion skin, zoom, frame strip with contact ticks, click to place pivot/baseline/attachment points, fps/mode, save, re-normalise, QA, approve; candidate sets | Built |
 | Assets | Thumbnail grid, "changed since export" marks | Built |
-| Style guide | Palette, references, prompt prefix | Not yet (use `style_guide_update`) |
+| Style guide | Palette swatches and `enforce`, references (add from `art/style/`, remove, make first), prompt prefix, negatives, notes, a sample prompt, the rest read-only | Built (checked in a browser) |
 | Atlas preview | Reuses `preview.ts` | Not yet (open `exports/<id>/<id>.preview.html`) |
-| History | Provenance | API only (`/api/history`) |
+| History | The latest 200 provenance entries, or an asset's (`#/history/<id>`, linked from the asset page), filtered by operation and text; ids are what `asset_revert` takes | Built (checked in a browser) |
 | Mask painter (`mask` request) | The raw frame at an integer zoom with a mask overlay: brush (size), erase (or Alt), whole sprite, invert, all, clear; overlay opacity; note; submit | Built (checked in a browser) |
 | Skeleton editor (`pose` request) | Each direction's still with its skeleton: drag joints, arrow keys to nudge, swap left and right, reset, play a motion on the unsaved pose; edited directions marked; note; save | Built (checked in a browser with real rest poses). Bone lengths and a keyframe timeline, in the original plan, aren't: `skeleton_animate` covers motions. |
 
@@ -888,7 +913,7 @@ The painted `walk/w` in that run predates the rotation fix, so it faces the wron
 
 ### Phase 1 leftovers (not needed for the gate)
 
-`pixelate`, `asset_revert`, `style_guide_derive`; the Style guide, Atlas preview and History pages; per-frame attachment point keyframes.
+The Atlas preview page; per-frame attachment point keyframes.
 
 ### Phase 2
 

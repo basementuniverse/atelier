@@ -264,6 +264,11 @@ export class Project {
     return StyleGuide.parse(readJson(this.styleGuideFile));
   }
 
+  /** Whether an asset's frames are pixel art: the game's style, or a painted asset with pixelate on it */
+  isPixelArt(asset: Pick<AssetRecord, 'pixelate'>): boolean {
+    return this.styleGuide().render === 'pixel' || !!asset.pixelate;
+  }
+
   updateConfig(patch: unknown): ProjectConfig {
     const next = ProjectConfig.parse(deepMerge(this.config(), patch));
     writeJson(this.configFile, next);

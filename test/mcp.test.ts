@@ -9,8 +9,8 @@ import { startWebServer } from '../src/web/server.js';
 import { fakeLudo, fakeReplicate } from './fakes.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { blank, encode } from '../src/image/raw.js';
-import { fillRect } from './helpers.js';
+import { blank, encode, resize } from '../src/image/raw.js';
+import { figure, fillRect } from './helpers.js';
 
 async function connect(root: string, opts: ServerOptions = {}) {
   const server = createServer(root, opts);
@@ -36,6 +36,7 @@ describe('MCP server', () => {
         'asset_get',
         'asset_history',
         'asset_list',
+        'asset_revert',
         'asset_update',
         'contact_sheet',
         'export_asset',
@@ -47,6 +48,7 @@ describe('MCP server', () => {
         'normalise_frames',
         'project_init',
         'project_status',
+        'style_guide_derive',
         'style_guide_get',
         'style_guide_update',
         'usage_balance',
@@ -86,6 +88,7 @@ describe('MCP server', () => {
         'hit_flash',
         'silhouette',
         'palette_swap',
+        'pixelate',
         'collision_shape',
         'generate_tileset',
         'import_tileset',
@@ -217,6 +220,22 @@ describe('MCP server', () => {
     } finally {
       await running.close();
     }
+  });
+
+  it('measures reference images and hands them back to look at', async () => {
+    const root = tempDir();
+    const project = new Project(root);
+    project.init({ render: 'painted' });
+    const sprite = figure({ size: 32 });
+    for (let i = 0; i < 6; i++) fillRect(sprite, 1 + i * 5, 1 + i, 3, 2, [200 - i * 20, 40 + i * 30, 90]);
+    const big = await resize(sprite, 96, 96, 'nearest');
+    fs.writeFileSync(path.join(root, 'look.png'), await encode(big));
+    const client = await connect(root);
+    const r = (await client.callTool({ name: 'style_guide_derive', arguments: { files: ['look.png'] } })) as { content: { type: string; text?: string }[] };
+    expect(r.content[0].text).toMatch(/3 image px to each art pixel \(about 32×32 of art\)/);
+    expect(r.content[0].text).toMatch(/promptPrefix is empty/);
+    expect(r.content.filter(c => c.type === 'image')).toHaveLength(1);
+    expect(project.styleGuide()).toMatchObject({ render: 'pixel', references: ['refs/look.png'] });
   });
 
   it('initialises a project and creates an asset', async () => {

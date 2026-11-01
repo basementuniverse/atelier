@@ -8,13 +8,13 @@ These pages teach you to use Atelier, from your first character to a finished, e
 
 | # | Page | You'll learn to |
 | --- | --- | --- |
-| 1 | [Art direction](1-art-direction.md) | Set up a game's look: style guide, palette, reference images, mockups, budgets |
+| 1 | [Art direction](1-art-direction.md) | Set up a game's look: style guide (written for you from a reference image), palette, reference images, mockups, budgets |
 | 2 | [Characters](2-characters.md) | Generate a character in every direction, animate it, share motions, start from your own concept art |
 | 3 | [Props, items and scenes](3-props.md) | Make a matching set of props and icons, and cut props out of a mockup |
 | 4 | [Tilesets](4-tilesets.md) | Generate autotiling terrain, platform tiles and single tiles, or import a sheet |
-| 5 | [Finishing touches](5-finishing.md) | Add outlines, shadows, hit flashes, silhouettes, recolours, collision shapes and normal maps |
+| 5 | [Finishing touches](5-finishing.md) | Add outlines, shadows, hit flashes, silhouettes, recolours, collision shapes and normal maps, and turn painted art into pixel art |
 | 6 | [Review and export](6-review-export.md) | Normalise, QA, review in the web app, export and load the art in a game |
-| 7 | [Jobs, costs and fixing things](7-jobs-costs.md) | Handle slow jobs, budgets, balances and failures |
+| 7 | [Jobs, costs and fixing things](7-jobs-costs.md) | Handle slow jobs, budgets, balances and failures, and go back to an earlier generation |
 | 8 | [Skeletons](8-skeletons.md) | Share one walk between characters, write your own motions, fix joints by hand, and animate characters at runtime as cut-outs |
 | — | [Tool reference](reference.md) | Look up every tool by task, plus frame references and the CLI |
 
@@ -84,6 +84,6 @@ The prompts in these pages use `<angle brackets>` for the parts you fill in.
 
 Planned and **not built yet**, so don't expect these to work:
 
-- **Smaller gaps:** web app pages for the style guide and history; `style_guide_derive` (a style guide written from reference images); `asset_revert`; `pixelate`; chained tilesets that share a terrain.
+- **Smaller gaps:** an atlas preview page in the web app; chained tilesets that share a terrain.
 
 [SPEC.md](../SPEC.md) §10 and §12 have the full plan.

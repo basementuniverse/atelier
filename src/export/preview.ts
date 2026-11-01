@@ -40,7 +40,7 @@ export function previewHtml(project: Project, asset: AssetRecord, items: Content
   const scripts = [...PACKAGES, ...(cutout ? ['animation'] : [])].map(p => `<script src="${resolveScript(project, p, outDir)}"></script>`).join('\n    ');
   const p = config.export.processors;
   // pixel art is enlarged with hard edges; painted styles are smoothed
-  const smooth = project.styleGuide().render !== 'pixel';
+  const smooth = !project.isPixelArt(asset);
   const rendering = smooth ? 'auto' : 'pixelated';
 
   return `<!doctype html>
@@ -233,7 +233,7 @@ export function tilesetPreviewHtml(project: Project, asset: AssetRecord, items: 
   const local = items.map(item => (item.type === 'image' ? { ...item, args: [`./${asset.id}.png`] } : item));
   const scripts = [...PACKAGES.filter(p => p !== 'sprite'), 'tile-map'].map(p => `<script src="${resolveScript(project, p, outDir)}"></script>`).join('\n    ');
   const p = config.export.processors;
-  const smooth = project.styleGuide().render !== 'pixel';
+  const smooth = !project.isPixelArt(asset);
   const rendering = smooth ? 'auto' : 'pixelated';
   return `<!doctype html>
 <html lang="en">

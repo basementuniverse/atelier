@@ -489,6 +489,17 @@ export const NormalMapConfig = z.object({
 });
 export type NormalMapConfig = z.infer<typeof NormalMapConfig>;
 
+/** How pixelate turns this asset's normalised frames into pixel art (core/pixelate.ts) */
+export const PixelateConfig = z.object({
+  /** cell size in canvas px */
+  pixelSize: z.number().int().positive(),
+  /** size of the asset's own palette, when the style guide has none */
+  colours: z.number().int().min(2).max(256).optional(),
+  /** that palette, kept so frames made later match */
+  palette: z.array(Hex).optional(),
+});
+export type PixelateConfig = z.infer<typeof PixelateConfig>;
+
 /**
  * 'scene': a mockup or concept image to take apart (decompose_layers, extract_objects), not exported as a sprite.
  * 'tileset': a set of tiles for tile-map; the canvas is one tile, each animation is a tile (see `tileset`).
@@ -566,6 +577,7 @@ export const AssetRecord = z.object({
   rig: Rig.optional(),
   cutout: CutoutConfig.optional(),
   normalMap: NormalMapConfig.optional(),
+  pixelate: PixelateConfig.optional(),
   proxy: ProxyModel.optional(),
   /** kind 'tileset': its tiles' metadata */
   tileset: TilesetInfo.optional(),

@@ -28,7 +28,7 @@ export function derivedName(animation: string, variant: string) {
 }
 
 function effectContext(project: Project, asset: AssetRecord): EffectContext {
-  return { pixel: project.styleGuide().render === 'pixel', pivot: asset.pivot, baselineY: asset.baselineY };
+  return { pixel: project.isPixelArt(asset), pivot: asset.pivot, baselineY: asset.baselineY };
 }
 
 function hasEffects(asset: AssetRecord) {
@@ -429,7 +429,7 @@ export async function collisionPreview(project: Project, asset: AssetRecord, sha
   let frame: Rgba | undefined = anim && dir ? await decode(onDisk[anim][dir][0]) : undefined;
   if (frame && dir && asset.mirror[dir]) frame = flipAroundColumn(frame, asset.pivot.x);
   const base = frame
-    ? await sharp(await encode(frame)).resize(width * k, height * k, { kernel: project.styleGuide().render === 'pixel' ? 'nearest' : 'lanczos3' }).png().toBuffer()
+    ? await sharp(await encode(frame)).resize(width * k, height * k, { kernel: project.isPixelArt(asset) ? 'nearest' : 'lanczos3' }).png().toBuffer()
     : await sharp({ create: { width: width * k, height: height * k, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer();
   const style = 'fill="rgba(0,200,120,0.25)" stroke="#00c878" stroke-width="2"';
   const s =

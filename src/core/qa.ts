@@ -390,7 +390,7 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
           continue;
         }
         if (!tileset && (box.left === 0 || box.top === 0 || box.right === img.width - 1 || box.bottom === img.height - 1)) edge++;
-        if (style.render === 'pixel' && softAlphaRatio(img) > 0.02) soft++;
+        if (project.isPixelArt(asset) && softAlphaRatio(img) > 0.02) soft++;
         if (palette && offPaletteRatio(img, palette) > 0.01) off++;
         // tiles and scenes are meant to fill their frame
         if (!tileset && asset.kind !== 'scene' && hasBackdrop(img)) backdrop++;

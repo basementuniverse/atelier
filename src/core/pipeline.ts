@@ -67,7 +67,7 @@ export function mergeResults(assetId: string, results: OpResult[]): OpResult {
  * pixel art, stardew valley…, a steampunk dwarven battle mage" came back as a
  * gunslinger in a cowboy hat, twice).
  */
-export function buildPrompt(project: Project, asset: AssetRecord, extra?: string): string {
+export function buildPrompt(project: Project, asset: Pick<AssetRecord, 'description'>, extra?: string): string {
   const style = project.styleGuide();
   const subject = [asset.description, extra].map(s => s?.trim()).filter(Boolean).join(', ');
   const prefix = style.promptPrefix.trim();
@@ -422,11 +422,17 @@ const ROTATION_FALLBACK_ORDER = ['south', 'south-east', 'east', 'north-east', 'n
 
 /** Generic images: generate/edit/remove-background/rotation → raw or candidates */
 async function importImages(project: Project, provider: Provider, assetId: string, op: PendingOp, jobs: JobState[]): Promise<string[]> {
+  const results = await resultsOf(provider, op, jobs);
+  if (!results.length) return [`${op.id}: ${provider.name} returned no images`];
+  results.forEach((r, i) => saveSource(project, assetId, op.id, `${r.direction ?? 'image'}-${String(i + 1).padStart(2, '0')}.png`, r.png));
+  return placeImages(project, assetId, op, results);
+}
+
+/** A generation's images, where it aimed them. asset_revert replays this from sources/. */
+export async function placeImages(project: Project, assetId: string, op: PendingOp, results: Pick<ResultImage, 'png' | 'direction'>[]): Promise<string[]> {
   const warnings: string[] = [];
   const asset = project.asset(assetId);
   const target: JobTarget = op.target ?? { stage: 'raw' };
-  const results = await resultsOf(provider, op, jobs);
-  if (!results.length) return [`${op.id}: ${provider.name} returned no images`];
 
   // renders of one model share a scale: fitting each alone would lose it
   const stills = op.proxy?.step === 'stills';
@@ -435,10 +441,7 @@ async function importImages(project: Project, provider: Provider, assetId: strin
     ? await sharedFitScale(results.map(r => r.png), workingSize(project, asset), { kernel: style.resolution.downscaleKernel })
     : undefined;
   const fitted: Buffer[] = [];
-  for (let i = 0; i < results.length; i++) {
-    saveSource(project, assetId, op.id, `${results[i].direction ?? 'image'}-${String(i + 1).padStart(2, '0')}.png`, results[i].png);
-    fitted.push(await fitForAsset(project, asset, results[i].png, sharedScale));
-  }
+  for (const r of results) fitted.push(await fitForAsset(project, asset, r.png, sharedScale));
 
   if (target.stage === 'candidates') {
     const dir = project.candidatesDir(assetId, op.id);
@@ -505,8 +508,6 @@ async function importSheetAnimation(project: Project, provider: Provider, assetI
   const warnings: string[] = [];
   const asset = project.asset(assetId);
   const anim = op.animation ?? op.target?.animation ?? 'anim';
-  const style = project.styleGuide();
-  const ws = style.resolution.workingScale;
   for (const job of jobs) {
     const flags = provider.jobPayload(job) as { bad_loop?: unknown; out_of_frame?: unknown } | undefined;
     const label = op.jobs.find(j => j.jobId === job.id)?.direction ?? job.id;
@@ -520,24 +521,7 @@ async function importSheetAnimation(project: Project, provider: Provider, assetI
       continue;
     }
     saveSource(project, assetId, op.id, `${ours}-sheet.png`, r.png);
-    const cells = r.sheet
-      ? await sliceGrid(r.png, { columns: r.sheet.columns, rows: r.sheet.rows }, { count: r.sheet.count })
-      : [r.png];
-    // the character's still sets the scale, so a motion doesn't change its size
-    const still = op.fromAnimation ? project.listFrameFiles(assetId, 'raw', op.fromAnimation, ours)[0] : undefined;
-    const stillImage = still ? await decode(still) : undefined;
-    const box = stillImage ? alphaBBox(stillImage) : undefined;
-    // seen live: a walk came back as a black silhouette, with a good motion, and Ludo reported no failure
-    if (stillImage && brightness(await decode(cells[0])) < brightness(stillImage) / 4) {
-      warnings.push(`${anim} (${ours}) came back far darker than its still, probably a black silhouette. Run this direction again, from a clean still.`);
-    }
-    const frames = await fitSequence(cells, workingSize(project, asset), {
-      kernel: style.resolution.downscaleKernel,
-      pivotX: (asset.pivot.x + 0.5) * ws,
-      baselineY: Math.round((asset.baselineY + 1) * ws) - 1,
-      heightOf: box ? box.bottom - box.top + 1 : undefined,
-    });
-    project.writeFrames(assetId, 'raw', anim, ours, frames);
+    warnings.push(...(await placeSheet(project, asset, op, anim, ours, r.png, r.sheet)));
   }
   const counts = Object.values(project.framesOnDisk(assetId, 'raw')[anim] ?? {}).map(f => f.length);
   if (counts.length) ensureAnimation(project, assetId, anim, Math.max(...counts));
@@ -547,6 +531,30 @@ async function importSheetAnimation(project: Project, provider: Provider, assetI
     if (length) project.updateAsset(assetId, { animations: { [anim]: { fps: Math.max(1, Math.round(Math.max(...counts) / length)) } } });
   }
   await applyMirror(project, project.asset(assetId), 'raw', anim);
+  return warnings;
+}
+
+/** One direction's sprite sheet, cut up and fitted into raw/. asset_revert replays this from sources/. */
+export async function placeSheet(project: Project, asset: AssetRecord, op: PendingOp, anim: string, direction: string, png: Buffer, sheet?: ResultImage['sheet']): Promise<string[]> {
+  const warnings: string[] = [];
+  const style = project.styleGuide();
+  const ws = style.resolution.workingScale;
+  const cells = sheet ? await sliceGrid(png, { columns: sheet.columns, rows: sheet.rows }, { count: sheet.count }) : [png];
+  // the character's still sets the scale, so a motion doesn't change its size
+  const still = op.fromAnimation ? project.listFrameFiles(asset.id, 'raw', op.fromAnimation, direction)[0] : undefined;
+  const stillImage = still ? await decode(still) : undefined;
+  const box = stillImage ? alphaBBox(stillImage) : undefined;
+  // seen live: a walk came back as a black silhouette, with a good motion, and Ludo reported no failure
+  if (stillImage && brightness(await decode(cells[0])) < brightness(stillImage) / 4) {
+    warnings.push(`${anim} (${direction}) came back far darker than its still, probably a black silhouette. Run this direction again, from a clean still.`);
+  }
+  const frames = await fitSequence(cells, workingSize(project, asset), {
+    kernel: style.resolution.downscaleKernel,
+    pivotX: (asset.pivot.x + 0.5) * ws,
+    baselineY: Math.round((asset.baselineY + 1) * ws) - 1,
+    heightOf: box ? box.bottom - box.top + 1 : undefined,
+  });
+  project.writeFrames(asset.id, 'raw', anim, direction, frames);
   return warnings;
 }
 
@@ -665,11 +673,20 @@ async function importCharacterImages(
     if (!byDir.size) warnings.push(`ZIP contained no recognisable rotations (files: ${parsed.files.slice(0, 20).join(', ')})`);
   }
 
+  for (const [providerDir, buf] of byDir) {
+    if (fromProviderDirection(providerDir, asset.directions)) saveSource(project, assetId, op.id, `${providerDir}.png`, buf);
+  }
+  return [...warnings, ...(await placeCharacter(project, assetId, anim, byDir))];
+}
+
+/** A character's rotations, by provider direction, into raw/. asset_revert replays this from sources/. */
+export async function placeCharacter(project: Project, assetId: string, anim: string, byDir: Map<string, Buffer>): Promise<string[]> {
+  const warnings: string[] = [];
+  const asset = project.asset(assetId);
   const written: string[] = [];
   for (const [providerDir, buf] of byDir) {
     const ours = fromProviderDirection(providerDir, asset.directions);
     if (!ours) continue;
-    saveSource(project, assetId, op.id, `${providerDir}.png`, buf);
     // PixelLab draws every rotation: keep the real views of flipped directions for the mirror check
     if (ours in asset.mirror) {
       project.writeFrames(assetId, 'unmirrored', anim, ours, [buf]);

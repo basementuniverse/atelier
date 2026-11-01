@@ -11,7 +11,9 @@ import { cancelRequest, posePreview, submitRequest, type PoseStart } from '../co
 import { listCandidates } from '../core/generate.js';
 import { normaliseAsset } from '../core/ops.js';
 import { qaReport } from '../core/qa.js';
+import { buildPrompt } from '../core/pipeline.js';
 import { Vec2, SpriteMode } from '../core/schema.js';
+import { hex, readPaletteFile } from '../image/palette.js';
 import type { Providers } from '../providers/registry.js';
 import { listInstances, registerInstance, type Instance } from './registry.js';
 import { IMAGE_PROVIDERS } from '../providers/registry.js';
@@ -42,6 +44,9 @@ const MIME: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
   '.gif': 'image/gif',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
   '.hex': 'text/plain; charset=utf-8',
 };
@@ -86,6 +91,26 @@ const AssetPatch = z
   })
   .strict();
 
+/** What the Style guide page can change. Provider settings stay with style_guide_update. */
+const StylePatch = z
+  .object({
+    promptPrefix: z.string().optional(),
+    negative: z.array(z.string()).optional(),
+    notes: z.string().optional(),
+    palette: z.object({ enforce: z.enum(['quantise', 'warn', 'off']) }).strict().optional(),
+    references: z.array(z.string()).optional(),
+  })
+  .strict();
+
+/** Image files under art/style/, relative to it */
+function styleImages(dir: string, prefix = ''): string[] {
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => {
+    if (e.isDirectory()) return styleImages(path.join(dir, e.name), `${prefix}${e.name}/`);
+    return /\.(png|jpe?g|webp)$/i.test(e.name) ? [`${prefix}${e.name}`] : [];
+  });
+}
+
 export async function startWebServer(
   project: Project,
   providers: Providers,
@@ -123,6 +148,27 @@ export async function startWebServer(
     return undefined;
   };
 
+  /** The style guide as the Style guide page shows it: files turned into URLs, colours read from the palette file */
+  const styleView = () => {
+    const guide = project.styleGuide();
+    const paletteFile = guide.palette.file ? path.resolve(project.styleDir, guide.palette.file) : undefined;
+    const found = !!paletteFile && fs.existsSync(paletteFile);
+    // the palette's own strips are images too, but nothing to reference
+    const strips = [guide.providerStyle.pixellab.colorImage, guide.palette.file?.replace(/\.[^.]+$/, '.png')];
+    const image = (file: string) => {
+      const abs = path.resolve(project.styleDir, file);
+      return { file, url: fs.existsSync(abs) ? fileUrl(abs) : undefined };
+    };
+    return {
+      guide,
+      palette: { file: guide.palette.file, found, colours: found ? readPaletteFile(paletteFile).map(hex) : [] },
+      references: guide.references.map(image),
+      available: styleImages(project.styleDir).filter(f => !guide.references.includes(f) && !strips.includes(f)).map(image),
+      /** how a prompt reads with this guide */
+      prompt: buildPrompt(project, { description: '<the asset>' }),
+    };
+  };
+
   async function api(method: string, parts: string[], query: URLSearchParams, body: unknown): Promise<unknown> {
     const [resource, id, sub] = parts;
     if (resource === 'instances' && method === 'GET') return instances();
@@ -158,6 +204,16 @@ export async function startWebServer(
       return project.provenance(query.get('assetId') ?? undefined).slice(-200).reverse().map(e => ({ ...e, request: undefined }));
     }
 
+    if (resource === 'style' && method === 'GET') return styleView();
+    if (resource === 'style' && method === 'PATCH') {
+      const patch = StylePatch.parse(body);
+      for (const file of patch.references ?? []) {
+        if (!fs.existsSync(within(project.styleDir, file))) throw new HttpError(400, `No file art/style/${file}`);
+      }
+      project.updateStyleGuide(patch);
+      return styleView();
+    }
+
     if (resource === 'requests') {
       if (!id && method === 'GET') {
         const status = query.get('status') as 'pending' | 'done' | 'cancelled' | null;
@@ -189,6 +245,7 @@ export async function startWebServer(
           canvas: a.canvas,
           animations: Object.keys(a.animations),
           directions: a.directions,
+          pixel: project.isPixelArt(a),
           thumbnail: thumbnail(a.id),
           export: project.exportState(a.id),
         }));
@@ -197,7 +254,7 @@ export async function startWebServer(
       if (!sub && method === 'GET') {
         return {
           asset: project.asset(id),
-          render: project.styleGuide().render,
+          pixel: project.isPixelArt(project.asset(id)),
           export: project.exportState(id),
           frames: framesOf(id, 'frames'),
           raw: framesOf(id, 'raw'),

@@ -13,7 +13,7 @@ Prices change, so check each provider's site. As a rough guide:
 | OpenAI | USD, from token usage | About $0.013 per image at `quality: medium`, more at `quality: high` |
 | Replicate | USD per run | A layer split is about $0.03 + $0.01 per layer; a background removal about $0.02; depth for a normal map about $0.001 a frame |
 
-**Free:** normalising, QA, effects, palette work, collision shapes, bevel normal maps, cut-outs, contact sheets, GIFs, export, mirrored directions and everything in the web app.
+**Free:** normalising, QA, effects, palette work, `pixelate`, `asset_revert`, collision shapes, bevel normal maps, cut-outs, contact sheets, GIFs, export, mirrored directions and everything in the web app.
 
 **Watch out:** style references make PixelLab draw stills with its Pro image model, and OpenAI calls with input images cost more input tokens. Check `usage_report` after the first few calls of a new setup.
 
@@ -83,11 +83,25 @@ The full troubleshooting table is in [SETUP.md](../SETUP.md#troubleshooting).
 
 ## Undoing things
 
-There's no `asset_revert` yet (it's planned). Until then:
+**Go back to an earlier generation.** Every generation's images stay in `sources/`, so nothing you paid for is lost when a new one replaces it.
 
-- `raw/` frames are only replaced by a new generation, import, edit or `candidate_select`. Variations go to `candidates/` and never overwrite anything.
-- Effects and variants are recipes. Remove them with `remove: true` and re-normalise.
-- Commit `art/` often. Git is the undo for frames and records.
-- `asset_history` shows every operation, with the prompts used, so you can recreate a version.
+> Show me `**<hero>**`'s generations. / Put `**<hero>**`'s walk back to `**<gen_…>**`.
+
+`asset_revert` without a `genId` lists what can be restored. With one, it puts those images back in `raw/`, for free, with no call to a provider, and normalises them again. The ids are also on the web app's History page.
+
+- **It restores what that generation made,** not the whole asset: a still, a set of rotations, one animation, one edited frame or a tileset. An asset drawn on Ludo or OpenAI has separate generations for its first still and its rotations.
+- **Candidates need a number:** say which one of the set you want (`index`).
+- **Your current recipes still apply.** Effects, pixelate and the palette go on what comes back, and the frames are fitted to the asset's canvas as it is now.
+- **Local work on those frames goes.** `import_frames`, `clean_strays` and `animate_retime` aren't generations, so `sources/` doesn't hold their results. The result says when it undid one, and you can run it again.
+- **Reverting a PixelLab character** also makes it the one later animations are drawn from.
+- **Rest poses may need checking.** If skeleton joints sat on the replaced frames, the result says so.
+- **Layers, depth, joints and 3D models** aren't frames, so they aren't listed. They're kept anyway.
+
+**Everything else:**
+
+- `raw/` frames are only replaced by a new generation, import, edit, `candidate_select` or `asset_revert`. Variations go to `candidates/` and never overwrite anything.
+- Effects, variants, `pixelate` and normal maps are recipes. Remove them with `remove: true`.
+- Commit `art/` often. Git is the undo for imported frames and records, and `sources/` is gitignored, so it's only on your machine.
+- `asset_history` shows every operation, with the prompts used.
 
 Next: the [tool reference](reference.md).

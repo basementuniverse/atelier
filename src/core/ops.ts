@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Project, type FrameStage } from './project.js';
 import { refreshNormals } from './normals.js';
+import { pixelateFrames, pixelatePalette } from './pixelate.js';
 import type { AnimationSpec, AssetRecord, PixelLabProportions } from './schema.js';
 import { log, type ProviderName } from './env.js';
 import { ROUTES, type Providers } from '../providers/registry.js';
@@ -648,6 +649,7 @@ export async function normaliseAsset(
   const results: NormaliseResult[] = [];
   const enforce = style.palette.enforce;
   const palette = enforce !== 'off' ? stylePalette(project) : undefined;
+  const pixelColours = asset.pixelate ? await pixelatePalette(project, asset, stylePalette(project)) : undefined;
 
   for (const anim of animations) {
     const dirs = raw[anim];
@@ -673,15 +675,15 @@ export async function normaliseAsset(
           kernel: style.resolution.downscaleKernel,
         }
       );
-      let out = frames;
+      let out = asset.pixelate ? await pixelateFrames(frames, asset, asset.pixelate, pixelColours!) : frames;
       let paletteResult: NormaliseResult['palette'];
       if (palette && enforce === 'quantise') {
-        const q = await quantiseBuffers(frames, palette, style.render === 'pixel');
+        const q = await quantiseBuffers(out, palette, project.isPixelArt(asset));
         out = q.frames;
         paletteResult = { changed: q.changed };
       } else if (palette && enforce === 'warn') {
         let worst = 0;
-        for (const f of frames) worst = Math.max(worst, offPaletteRatio(await decode(f), palette));
+        for (const f of out) worst = Math.max(worst, offPaletteRatio(await decode(f), palette));
         paletteResult = { worstOffPalette: Math.round(worst * 1000) / 1000 };
         if (worst > 0.01) report.flags.push(`${Math.round(worst * 100)}% of pixels in the worst frame are off-palette`);
       }
@@ -805,7 +807,7 @@ export async function assetContactSheet(
     pivot: stage === 'frames' && asset.kind !== 'tileset' ? asset.pivot : undefined,
     baselineY: stage === 'frames' && asset.kind !== 'tileset' ? asset.baselineY : undefined,
     maxWidth: opts.maxWidth,
-    smooth: project.styleGuide().render !== 'pixel',
+    smooth: !project.isPixelArt(asset),
   });
 }
 
@@ -871,7 +873,7 @@ export async function quantiseAsset(
     source = `extracted (${colours.length} colours)`;
   }
   if (!colours.length) throw new Error('The palette is empty');
-  const binaryAlpha = opts.binaryAlpha ?? project.styleGuide().render === 'pixel';
+  const binaryAlpha = opts.binaryAlpha ?? project.isPixelArt(asset);
   let frames = 0,
     changed = 0;
   for (const set of sets) {
@@ -933,7 +935,7 @@ export async function previewGif(
       fps: spec?.fps ?? 10,
       scale: opts.scale ?? Math.max(1, Math.floor(256 / asset.canvas.width)),
       loop: (spec?.mode ?? 'repeat') === 'repeat',
-      smooth: project.styleGuide().render !== 'pixel',
+      smooth: !project.isPixelArt(asset),
     }
   );
   const dir = path.join(project.exportDir(), asset.id);

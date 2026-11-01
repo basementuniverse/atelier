@@ -163,7 +163,7 @@ async function normalSheet(project: Project, asset: AssetRecord): Promise<Buffer
       captions: ['frame', 'normals', 'light left', 'light right', 'light below'],
     });
   }
-  return contactSheet(rows, { title: `${asset.id}: normal map`, smooth: project.styleGuide().render !== 'pixel' });
+  return contactSheet(rows, { title: `${asset.id}: normal map`, smooth: !project.isPixelArt(asset) });
 }
 
 /** Set an asset's recipe and build its normals, or take them off */

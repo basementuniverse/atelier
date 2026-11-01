@@ -199,6 +199,14 @@ const glbDataUrl = (buf: Buffer) => `data:model/gltf-binary;base64,${buf.toStrin
 
 export type LudoDirectionalStyle = { id: string; label?: string; description?: string; family?: string; pixel?: boolean; version?: number };
 
+/** The grid of a sprite sheet in an animation job's payload (also read back from sources/ by asset_revert) */
+export function sheetLayout(item: Record<string, unknown>): { columns: number; rows: number; count: number } {
+  const count = Number(item.num_frames ?? 0);
+  const columns = Number(item.num_cols ?? 0) || Math.ceil(Math.sqrt(count || 1));
+  const rows = Number(item.num_rows ?? 0) || Math.ceil((count || 1) / columns);
+  return { columns, rows, count: count || columns * rows };
+}
+
 export class LudoClient implements Provider {
   readonly name = 'ludo' as const;
   readonly capabilities: readonly Capability[] = [
@@ -302,13 +310,7 @@ export class LudoClient implements Provider {
     for (const item of items as Record<string, unknown>[]) {
       if (!item || typeof item !== 'object') continue;
       if (typeof item.spritesheet_url === 'string') {
-        const count = Number(item.num_frames ?? 0);
-        const columns = Number(item.num_cols ?? 0) || Math.ceil(Math.sqrt(count || 1));
-        const rows = Number(item.num_rows ?? 0) || Math.ceil((count || 1) / columns);
-        out.push({
-          png: await download(item.spritesheet_url, this.fetchImpl, this.retryDelays),
-          sheet: { columns, rows, count: count || columns * rows },
-        });
+        out.push({ png: await download(item.spritesheet_url, this.fetchImpl, this.retryDelays), sheet: sheetLayout(item) });
       } else if (typeof item.url === 'string') {
         const rotation = typeof item.camera_rotation === 'number' ? item.camera_rotation : undefined;
         out.push({

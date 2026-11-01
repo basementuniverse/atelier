@@ -72,6 +72,8 @@ textarea { width: 100%; min-height: 64px; resize: vertical; }
 .thumb .img { aspect-ratio: 1; display: flex; align-items: center; justify-content: center; border-radius: 6px; overflow: hidden; }
 .thumb img, .pix { image-rendering: pixelated; }
 [data-render='painted'] :is(.thumb img, .pix, .stage canvas), [data-render='prerendered-3d'] :is(.thumb img, .pix, .stage canvas) { image-rendering: auto; }
+/* a pixelated asset in a painted game */
+[data-render] .crisp :is(img, canvas) { image-rendering: pixelated; }
 .stale { color: var(--warn); font-size: 12px; }
 .thumb img { max-width: 100%; max-height: 100%; width: 100%; object-fit: contain; }
 .checker { background-color: var(--cell); background-image: linear-gradient(45deg, var(--cell2) 25%, transparent 25%, transparent 75%, var(--cell2) 75%), linear-gradient(45deg, var(--cell2) 25%, transparent 25%, transparent 75%, var(--cell2) 75%); background-size: 16px 16px; background-position: 0 0, 8px 8px; }
@@ -97,6 +99,16 @@ textarea { width: 100%; min-height: 64px; resize: vertical; }
 .issues li.error { color: var(--bad); }
 .issues li.warn { color: var(--warn); }
 .error-box { color: var(--bad); white-space: pre-wrap; }
+.swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(28px, 1fr)); gap: 4px; }
+.swatch { aspect-ratio: 1; border-radius: 4px; border: 1px solid var(--line); }
+.refs { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+.ref { display: grid; gap: 4px; font-size: 12px; }
+.ref img { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 6px; display: block; }
+.ref .missing { aspect-ratio: 1; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--bad); }
+.ref .name { overflow-wrap: anywhere; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.history-table { display: block; overflow-x: auto; }
+.prompt-preview { background: var(--bg); border-radius: 6px; padding: 8px 10px; font-size: 13px; overflow-wrap: anywhere; }
 .notice { background: color-mix(in srgb, var(--ok) 12%, var(--panel)); border: 1px solid var(--ok); border-radius: var(--radius); padding: 12px 16px; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .seg button { border: 0; border-radius: 0; border-right: 1px solid var(--line); }

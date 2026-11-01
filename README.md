@@ -94,13 +94,13 @@ Without `npm link`: `"command": "node", "args": ["/home/gordon/Projects/atelier/
 
 **Taking a mockup apart:** `decompose_layers` splits a mockup or concept image into RGBA layers (Replicate's qwen-image-layered), creating a `scene` asset for it; name the objects in `description` to get one per layer. `extract_objects` then cuts each object out of the layers into its own prop asset (or into candidates for an existing asset), ready to normalise and export. `human_mask` has you paint the area of a frame that `edit_image` may change.
 
-`import_frames` brings in existing PNGs or slices a sprite sheet, so steps 5–7 work on art from anywhere. `edit_image`, `remove_background`, `quantise_palette`, `palette_extract`, `animate_retime` and `preview_gif` work on any asset.
+`import_frames` brings in existing PNGs or slices a sprite sheet, so steps 5–7 work on art from anywhere. `edit_image`, `remove_background`, `quantise_palette`, `palette_extract`, `pixelate`, `animate_retime` and `preview_gif` work on any asset, and `asset_revert` puts an earlier generation back from `sources/` for free.
 
 Long generations don't block. If a provider is still working when `timeoutSec` runs out, the job stays in the database, and `job_wait` (or `asset_collect`) picks it up later. Spend is capped per session by `budgets` in `art/atelier.json`; `usage_report` and the web app dashboard show it.
 
 ### The web app
 
-The MCP server serves a companion app on `http://127.0.0.1`, on a stable port per game (4870–4969; the page header switches between running games). It has a dashboard (spend, caps, balance bars, jobs, ledger), an inbox, a gallery for `human_pick`, an asset page for `human_review` (playback, onion skin, click to place pivot/baseline/attachment points, approve), and a mask painter for `human_mask`. Claude opens it in the built-in browser when it needs you. `atelier web` runs it without the MCP server.
+The MCP server serves a companion app on `http://127.0.0.1`, on a stable port per game (4870–4969; the page header switches between running games). It has a dashboard (spend, caps, balance bars, jobs, ledger), an inbox, a gallery for `human_pick`, an asset page for `human_review` (playback, onion skin, click to place pivot/baseline/attachment points, approve), a mask painter for `human_mask`, a style guide page (prompt, palette, references) and the history of every generation and operation. Claude opens it in the built-in browser when it needs you. `atelier web` runs it without the MCP server.
 
 ### Using an export in a game
 

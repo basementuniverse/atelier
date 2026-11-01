@@ -39,6 +39,22 @@ To remove one: "remove the outline from `hero`" (`remove: true`).
 - **`as: "variant"`** adds `walk-poisoned`-style animations to the same sheet. **`as: "bake"`** recolours this asset in place.
 - For pixel art, use exact palette colours so the result stays on the palette.
 
+## Recipe: painted art to pixel art
+
+> Pixelate `**<hero>**` with **<2>** px cells and **<24>** colours, and show me the sheet.
+
+`pixelate` turns painted frames into pixel art, for nothing. Every `pixelSize` × `pixelSize` cell of a frame becomes one flat colour with a hard edge, then the colours snap to the style guide's palette. Without a palette, the asset gets one of its own, shared by all its frames.
+
+- **`pixelSize`** is the cell size in canvas pixels. By default it aims for about 64 cells across: 1 for canvases up to 95 px, 2 for 128, 4 for 256. At 1, the pixels stay and only the colours and edges flatten.
+- **`colours`** is the size of the asset's own palette (default 32). It's ignored when the style guide has a palette.
+- **The canvas doesn't change,** so pivots, baselines, attachment points and collision shapes all still hold. A 2 px cell on a 64 px canvas looks like a 32 px sprite drawn at double size.
+- **It's a recipe too:** normalising applies it, before effects, so regenerating or re-normalising keeps the look. Your painted `raw/` frames aren't touched, and "take the pixelate off `hero`" (`remove: true`) brings them back.
+- **The palette stays put.** New frames snap to the colours the asset already has, so nothing flickers between animations. Pixelate again to take a new palette from all its frames.
+- **Effects come out hard-edged too:** give an outline a `width` of `pixelSize`, or it will be thinner than the cells.
+- **Paid depth doesn't carry over.** Depth is kept per frame, so pixelated frames count as new ones. `normal_map { method: 'depth' }` buys them again.
+
+Small painted sprites suit it best, and a sprite with strong shapes survives better than a detailed one. Check the contact sheet: at large cells, a face can reduce to a few blocks.
+
 ## Collision shapes
 
 > Give `**<hero>**` a feet collision box. Give `**<barrel>**` a circle with a 1 px inset. Give `**<rock>**` a polygon of at most 6 points.

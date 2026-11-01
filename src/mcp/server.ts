@@ -47,11 +47,15 @@ import { MOTION_TEMPLATE_NAMES, type MotionTemplate } from '../core/skeleton.js'
 import { collisionForExport, collisionPreview, computeCollision, paletteSwapAsset, setEffect } from '../core/effects.js';
 import { setCutout } from '../core/cutout.js';
 import { setNormalMap } from '../core/normals.js';
+import { DEFAULT_MAX_COLOURS, deriveStyle } from '../core/style.js';
+import { DEFAULT_COLOURS, setPixelate } from '../core/pixelate.js';
+import { listGenerations, revertAsset } from '../core/revert.js';
 import { exportAsset, exportProject } from '../export/export.js';
 import { IMAGE_PROVIDERS, Providers } from '../providers/registry.js';
 import { redactImages } from '../providers/images.js';
 import { startWebServer, type WebServer } from '../web/server.js';
 import { defaultPort, findServing, listInstances } from '../web/registry.js';
+import { fitWithin } from '../image/raw.js';
 import { contactSheet } from '../image/sheet.js';
 
 const VERSION = '0.2.0';
@@ -284,6 +288,37 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     ({ patch }) => run(() => [text(project.updateStyleGuide(patch))])
   );
 
+  server.registerTool(
+    'style_guide_derive',
+    {
+      title: 'Derive a style guide from images',
+      description:
+        "Start a style guide from reference images, free, in two halves. What can be measured is done here: a shared palette (written to art/style/ and applied, replacing the palette of the same name), whether the art is pixels or smooth and its pixel size, and the images added to references (copied to art/style/refs/ if they're elsewhere). render and resolution change only while no asset has frames, since frames already drawn depend on them. Words can't be measured: the images come back in the result, so look at them yourself and write promptPrefix (their style, not their content), negative and light with style_guide_update, then adjust render if they look pre-rendered rather than painted, projection and provider settings. Existing wording is never touched. Then generate a few variations of a simple prop so the user can judge the match. dryRun measures and writes nothing.",
+      inputSchema: {
+        files: z.array(z.string()).optional().describe("image paths relative to the project root (PNG, JPEG or WebP). Default: the style guide's references"),
+        maxColors: z.number().int().min(2).max(256).optional().describe(`palette size (default ${DEFAULT_MAX_COLOURS})`),
+        name: z.string().regex(/^[\w-]+$/).optional().describe("palette file name without extension (default 'palette')"),
+        dryRun: z.boolean().optional().describe('measure and report only'),
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await deriveStyle(project, args);
+        const lines = ['Measured:'];
+        for (const i of r.images) {
+          const look = i.pixelArt ? `pixel art${i.pixelSize > 1 ? `, ${i.pixelSize} image px to each art pixel (about ${Math.round(i.width / i.pixelSize)}×${Math.round(i.height / i.pixelSize)} of art)` : ', drawn at this size'}` : 'smooth, no pixel grid';
+          lines.push(`- ${i.file}: ${i.width}×${i.height}, ${i.colours} colours, ${look}`);
+        }
+        if (r.applied.length) lines.push('Applied:', ...r.applied.map(a => `- ${a}`));
+        if (r.notApplied.length) lines.push('Not applied:', ...r.notApplied.map(a => `- ${a}`));
+        if (r.colours.length) lines.push(`Palette: ${r.colours.join(' ')}`);
+        if (!args.dryRun) lines.push(`Now look at the images below and write the rest with style_guide_update: promptPrefix describing their style, not their content; negative; light. Check render if they look pre-rendered (it's ${project.styleGuide().render}), projection and provider settings. promptPrefix is ${project.styleGuide().promptPrefix ? 'already set: replace it only if it no longer fits' : 'empty'}.`);
+        const views: Content[] = [];
+        for (const i of r.images) views.push(image(await fitWithin(fs.readFileSync(i.path), 1024, i.pixelArt ? 'nearest' : 'lanczos3')));
+        return [text(lines.join('\n')), ...views];
+      })
+  );
+
   // ---------------------------------------------------------------------------
   // Assets
   // ---------------------------------------------------------------------------
@@ -421,6 +456,34 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       inputSchema: { id: z.string() },
     },
     ({ id }) => run(() => [text(project.provenance(id))])
+  );
+
+  server.registerTool(
+    'asset_revert',
+    {
+      title: 'Revert to a generation',
+      description:
+        "Put an earlier generation back, free, from what its sources/ folder kept: no provider is called, and nothing in sources/ changes. Without genId, lists the generations that can be restored, newest first. A generation restores only what it made (a still, the rotations, one animation, one edited frame, a tileset), through the same fitting as the original import, on the asset as it is now; animations with normalised frames are normalised again, keeping effects and pixelate. A set of candidates needs index. Local work on those frames after that generation (import_frames, clean_strays, animate_retime) is replaced, and the result says so. Reverting a PixelLab character makes it the one later animations are drawn from. Layers, depth, joints and 3D models aren't frames, so they aren't listed. Returns a contact sheet.",
+      inputSchema: {
+        assetId: z.string(),
+        genId: z.string().optional().describe('the generation to restore (gen_…, from this list, asset_history or the web app\'s History page). Leave it out to list them'),
+        index: z.number().int().positive().optional().describe('which candidate of a generate_variations set (1-based)'),
+      },
+    },
+    ({ assetId, genId, index }) =>
+      run(async () => {
+        if (!genId) {
+          const list = listGenerations(project, assetId);
+          if (!list.length) return [text(`"${assetId}" has no generations to restore.`)];
+          const short = (note = '') => (note.length > 80 ? `${note.slice(0, 77)}…` : note);
+          return [text(list.map(g => `${g.genId}  ${g.time.slice(0, 16).replace('T', ' ')}  ${g.op}: ${g.restores.join(', ')}${g.note ? `  (${short(g.note)})` : ''}`).join('\n'))];
+        }
+        const r = await revertAsset(project, { assetId, genId, index });
+        const lines = [`Restored from ${r.genId}: ${r.restored.join(', ')}.`];
+        if (r.renormalised.length) lines.push(`Normalised again: ${r.renormalised.join(', ')}.`);
+        if (r.warnings.length) lines.push('Warnings:', ...r.warnings.map(w => `- ${w}`));
+        return [text(lines.join('\n')), ...(await sheetFor(assetId, r.renormalised.length ? 'frames' : 'raw'))];
+      })
   );
 
   // ---------------------------------------------------------------------------
@@ -1469,6 +1532,29 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       run(async () => {
         const r = await extractPaletteTo(project, args);
         return [text(`${r.colours.length} colours → ${project.rel(r.hexFile)}, ${project.rel(r.pngFile)}${args.apply ? ' (applied to the style guide)' : ''}\n${r.colours.join(' ')}`)];
+      })
+  );
+
+  server.registerTool(
+    'pixelate',
+    {
+      title: 'Pixelate',
+      description:
+        "Turn an asset's painted frames into pixel art, locally and free: every pixelSize × pixelSize cell becomes one flat colour with hard edges, then colours snap to the style guide's palette, or, if it has none, to a palette of `colours` shared by all the asset's frames. Stored on the asset and applied by every normalise, before effects, so regenerating keeps the look; raw/ and sources/ are never touched, so remove: true brings the painted frames back. The canvas stays the same, so pivots, baselines and collision shapes still hold. Calling again takes a new palette from the raw frames. Outlines and shadows then come out hard-edged: give an outline a width of pixelSize. Returns a contact sheet.",
+      inputSchema: {
+        assetId: z.string(),
+        pixelSize: z.number().int().positive().optional().describe('cell size in canvas px (default: about 64 cells across the canvas, so 1 up to 95 px, 2 for 128). 1 keeps the canvas\'s pixels and only flattens colours and edges'),
+        colours: z.number().int().min(2).max(256).optional().describe(`size of the asset's own palette when the style guide has none (default ${DEFAULT_COLOURS})`),
+        remove: z.boolean().optional().describe('take it off and bring the painted frames back'),
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await setPixelate(project, args, id => normaliseAsset(project, { assetId: id }));
+        if (!r.recipe) return [text(`"${args.assetId}" is no longer pixelated.`), ...(await sheetFor(args.assetId, 'frames'))];
+        const colours = project.styleGuide().palette.file ? `the style guide's palette` : `${r.recipe.palette?.length ?? r.recipe.colours ?? DEFAULT_COLOURS} colours of its own`;
+        const when = r.normalised ? 'Frames rebuilt.' : 'There are no raw frames yet, so this applies from the first normalise.';
+        return [text(`"${args.assetId}": ${r.recipe.pixelSize} px cells, ${colours}. ${when}`), ...(await sheetFor(args.assetId, 'frames'))];
       })
   );
 
