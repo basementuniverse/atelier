@@ -452,6 +452,28 @@ export const Rig = z.object({
 });
 export type Rig = z.infer<typeof Rig>;
 
+/** How export_cutout cuts this character up; export_asset repeats it */
+export const CutoutConfig = z.object({
+  /** the skeleton's animations to bake (default: all of them) */
+  animations: z.array(z.string()).optional(),
+  /** default: every direction with a rest pose, and the flips of those */
+  directions: z.array(z.string()).optional(),
+  /** px of neighbouring pixels each part keeps around its joints, so a bent limb leaves no gap */
+  overlap: z.number().int().nonnegative().optional(),
+  /** stops per frame of the motion */
+  samples: z.number().int().min(1).max(8).default(2),
+});
+export type CutoutConfig = z.infer<typeof CutoutConfig>;
+
+/** How normal_map builds this asset's normals/ (image/normals.ts has the defaults) */
+export const NormalMapConfig = z.object({
+  strength: z.number().positive().optional(),
+  bevel: z.number().positive().optional(),
+  detail: z.number().min(0).max(1).optional(),
+  flipY: z.boolean().optional(),
+});
+export type NormalMapConfig = z.infer<typeof NormalMapConfig>;
+
 /**
  * 'scene': a mockup or concept image to take apart (decompose_layers, extract_objects), not exported as a sprite.
  * 'tileset': a set of tiles for tile-map; the canvas is one tile, each animation is a tile (see `tileset`).
@@ -505,6 +527,8 @@ export const AssetRecord = z.object({
   variants: z.record(z.string().regex(/^[a-z0-9][a-z0-9-_]*$/), Variant).default({}),
   collision: CollisionShape.optional(),
   rig: Rig.optional(),
+  cutout: CutoutConfig.optional(),
+  normalMap: NormalMapConfig.optional(),
   /** kind 'tileset': its tiles' metadata */
   tileset: TilesetInfo.optional(),
   /** palette_swap copies: the asset this one's raw frames come from */

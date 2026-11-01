@@ -58,3 +58,20 @@ To remove one: "remove the outline from `hero`" (`remove: true`).
 On export it becomes a fourth content item, `<id>-collision`, relative to the sprite's origin (the feet), and the preview page draws it over every animation. Read it in the game with `ContentManager.get('hero-collision')`.
 
 Next: [Review and export](6-review-export.md).
+
+## Normal maps
+
+A normal map says which way each pixel faces, so a game can light a sprite: a torch can move past a character and its edges catch the light. `normal_map` builds one for every frame, free.
+
+> Using Atelier, give `hero` normal maps and show me how it looks lit.
+
+You get a sheet with the frame, its normals, and the frame under three lights. Then tune it by eye:
+
+- **`bevel`** is how far in from the outline the shape keeps rounding, in pixels. About a quarter of the sprite's width looks round; the default of 6 suits a 64 px character.
+- **`strength`** is how pronounced the slopes are.
+- **`detail`** is how much the frame's brightness adds surface detail. Lower it for art with strong painted light, or that light gets read as shape.
+- **`flipY`** points green down, for a DirectX-style lighting setup.
+
+This suggests form, rather than measuring it: there's no 3D here, only the outline and the brightness. It's stored on the asset, like effects, so every `normalise_frames` rebuilds it. Effects aren't included, so an outline stays unlit.
+
+`export_asset` then writes `<id>-normals.png`, in exactly the same cells as the colour sheet, with `<id>-normals-sheet` and `<id>-normals-atlas` content items. The game's own lighting code reads it: `@basementuniverse/sprite` doesn't use normals.

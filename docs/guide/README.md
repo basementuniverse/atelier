@@ -2,7 +2,7 @@
 
 These pages teach you to use Atelier, from your first character to a finished, exported tileset. Read them in order the first time. After that, use them as recipes: each page opens with what it covers and gives prompts you can copy.
 
-> **Covers Phases 0–2 and the first half of Phase 3** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, export). Nothing here has been run against the live provider APIs yet, so your first runs may hit a response-format detail that needs fixing. SETUP.md §7 explains what to do then. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
+> **Covers Phases 0–3 and the start of Phase 4** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, cut-outs, normal maps, export). PixelLab, Ludo and OpenAI have been run live and the exports played in a real game. Replicate hasn't run a layer split yet, so `decompose_layers` may hit a response-format detail that needs fixing; SETUP.md §7 explains what to do then. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
 
 **Before you start:** install Atelier, add at least one API key and connect it to Claude, following [SETUP.md](../SETUP.md) steps 1–6.
 
@@ -12,10 +12,10 @@ These pages teach you to use Atelier, from your first character to a finished, e
 | 2 | [Characters](2-characters.md) | Generate a character in every direction, animate it, start from your own concept art |
 | 3 | [Props, items and scenes](3-props.md) | Make a matching set of props and icons, and cut props out of a mockup |
 | 4 | [Tilesets](4-tilesets.md) | Generate autotiling terrain, platform tiles and single tiles, or import a sheet |
-| 5 | [Finishing touches](5-finishing.md) | Add outlines, shadows, hit flashes, silhouettes, recolours and collision shapes |
+| 5 | [Finishing touches](5-finishing.md) | Add outlines, shadows, hit flashes, silhouettes, recolours, collision shapes and normal maps |
 | 6 | [Review and export](6-review-export.md) | Normalise, QA, review in the web app, export and load the art in a game |
 | 7 | [Jobs, costs and fixing things](7-jobs-costs.md) | Handle slow jobs, budgets, balances and failures |
-| 8 | [Skeletons](8-skeletons.md) | Share one walk between characters, write your own motions, and pose frames exactly |
+| 8 | [Skeletons](8-skeletons.md) | Share one walk between characters, write your own motions, fix joints by hand, and animate characters at runtime as cut-outs |
 | — | [Tool reference](reference.md) | Look up every tool by task, plus frame references and the CLI |
 
 ## How Atelier works, in two minutes
@@ -66,6 +66,8 @@ Effects, mirroring and the palette are reapplied every time you normalise, so yo
 | **Style guide** | `art/style/style-guide.json`: the game's look, applied to every prompt. |
 | **Skeleton** | `art/skeletons/<id>.json`: bones and motions shared by a game's characters. |
 | **Rest pose** | Where one character's joints are in a direction's still, kept on the asset. |
+| **Cut-out** | A character as separate parts on bones, moved by the game at runtime rather than played as frames. |
+| **Normal map** | An image the same shape as a frame whose colours say which way each pixel faces, so a game can light it. |
 
 ## Asking Claude well
 
@@ -82,8 +84,9 @@ The prompts in these pages use `<angle brackets>` for the parts you fill in.
 
 Planned and **not built yet**, so don't expect these to work:
 
-- **The rest of Phase 3:** a skeleton editor in the web app (`human_pose`), so you can drag joints when an estimate is wrong, and QA that flags frames that ignored their pose. Skeleton animation is PixelLab-only so far.
-- **Phase 4:** runtime cut-out animation through the `animation` package, normal maps, and 2D → 3D rotation.
-- **Smaller gaps:** web app pages for the style guide and history; `style_guide_derive` (a style guide written from reference images); `asset_revert`; `pixelate`; motion transfer from video; chained tilesets that share a terrain.
+- **Taking mockups apart for real:** `decompose_layers` is built, but the Replicate account needs credit before it can be tested. Until then, `extract_objects` works on any image with transparency, as long as the objects in it don't touch.
+- **The rest of Phase 4:** 2D → 3D rotation, for painted characters whose directions line up.
+- **Shared motions for painted characters:** `animate_transfer_motion`, using Ludo's presets. Skeleton animation is PixelLab-only.
+- **Smaller gaps:** web app pages for the style guide and history; `style_guide_derive` (a style guide written from reference images); `asset_revert`; `pixelate`; chained tilesets that share a terrain.
 
 [SPEC.md](../SPEC.md) §10 and §12 have the full plan.

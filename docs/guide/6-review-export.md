@@ -32,11 +32,13 @@ Run it again after anything that changes frames or geometry: regenerating, editi
 | Missing, empty or wrong-sized frames; directions with different frame counts | Regenerate or re-import that direction |
 | Content touching the canvas edge | Bigger canvas (`asset_update`), or a smaller `characterFill` / `scale` |
 | Detached specks | `clean_strays` |
+| A frame that fills its whole box: a background that was never removed | `remove_background`, or regenerate |
 | Soft alpha in pixel art | `quantise_palette`, or set `enforce: quantise` |
 | Off-palette colours | `quantise_palette` |
 | A flipped direction that doesn't look like a mirror image | `asset_set_mirror` → `generate` |
 | Walk problems: feet off the ground on contact frames, a jump at the loop seam, size wobble | Tick the contact frames in review; regenerate the animation |
 | Tile seams | Regenerate the tileset with a new `seed`, or edit the tile |
+| Skeleton animations: a frame whose limbs aren't where the skeleton put them | Redraw that direction with a new `seed` |
 
 **`qa_walk_cycle`** runs only the walk checks, for one animation. The first run records the foot-contact frames it detects.
 
@@ -82,6 +84,8 @@ With no Claude session running, `atelier web` in the game folder serves it on it
 | `<id>.png` | The sheet: one cell per frame, one row per animation × direction |
 | `<id>.content.json` | Content-manager items: `<id>-sheet` (image), `<id>-atlas` (texture-atlas), `<id>-sprite` (sprite), plus `<id>-collision` if it has a collision shape. Tilesets have `<id>-tilemap` and `<id>-autotile` instead of the sprite. |
 | `<id>.preview.html` | Open it from disk: every animation playing through the real `@basementuniverse` packages |
+| `<id>-normals.png` | With [`normal_map`](5-finishing.md#normal-maps): normals in the same cells as the sheet, plus `<id>-normals-sheet` and `<id>-normals-atlas` content items |
+| `<id>-cutout.png` | With [`export_cutout`](8-skeletons.md#recipe-animate-at-runtime-with-a-cut-out): the character's parts, plus `<id>-cutout-sheet`, `<id>-cutout-atlas` and `<id>-cutout` content items. `art/exports/cutout-runtime.js` plays them. |
 
 **`export_project`** exports every asset with normalised frames and writes `art/exports/content.json`, every item in one list. Add `onlyApproved: true` to include only approved assets.
 

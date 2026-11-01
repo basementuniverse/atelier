@@ -65,16 +65,20 @@ export type LudoClientOptions = {
   retryDelays?: number[];
 };
 
-/** Camera azimuth (Ludo rotateSprite) for each of our compass directions, seen from a south-facing source. */
+/**
+ * Camera azimuth (Ludo rotateSprite) for each of our compass directions, seen
+ * from a south-facing source. Seen live (1 Nov 2026): 90 turns the figure to face
+ * screen-right, which is east here.
+ */
 export const LUDO_CAMERA_ROTATION: Record<string, number> = {
   south: 0,
-  'south-west': 45,
-  west: 90,
-  'north-west': 135,
+  'south-west': -45,
+  west: -90,
+  'north-west': -135,
   north: 180,
-  'north-east': -135,
-  east: -90,
-  'south-east': -45,
+  'north-east': 135,
+  east: 90,
+  'south-east': 45,
 };
 
 const DIRECTION_ORDER = Object.keys(LUDO_CAMERA_ROTATION);

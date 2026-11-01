@@ -1,0 +1,27 @@
+{
+  "created": 1793526486,
+  "background": "transparent",
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAC0lEQVR4nGNgQAcAABIAAXfx+gAAAAAASUVORK5CYII=",
+      "generation_id": "93e58635-28ee-4525-954e-edb889cae0ed"
+    }
+  ],
+  "output_format": "png",
+  "quality": "medium",
+  "safety_identifier": null,
+  "size": "1024x1024",
+  "usage": {
+    "input_tokens": 54,
+    "input_tokens_details": {
+      "image_tokens": 0,
+      "text_tokens": 54
+    },
+    "output_tokens": 439,
+    "output_tokens_details": {
+      "image_tokens": 439,
+      "text_tokens": 0
+    },
+    "total_tokens": 493
+  }
+}

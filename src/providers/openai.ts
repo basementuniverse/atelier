@@ -184,10 +184,19 @@ export class OpenAIClient implements Provider {
     return out;
   }
 
+  /**
+   * `background: transparent` only allows transparency: asked for "a lantern",
+   * the model paints a dark backdrop behind it and keeps every pixel opaque
+   * (seen live, 1 Nov 2026). The prompt has to ask for a cut-out too.
+   */
+  static cutOutPrompt(req: ImageRequest, style: OpenAIStyleArgs): string {
+    return req.transparent !== false && style.background === 'transparent' ? `${req.prompt}. The subject alone, cut out on a fully transparent background: no backdrop, no scenery, no glow or shadow behind it.` : req.prompt;
+  }
+
   static generateBody(req: ImageRequest, style: OpenAIStyleArgs): Record<string, unknown> {
     return {
       model: style.model,
-      prompt: req.prompt,
+      prompt: OpenAIClient.cutOutPrompt(req, style),
       n: req.n ?? 1,
       size: pickSize(req.size.width, req.size.height),
       quality: style.quality,
@@ -200,10 +209,10 @@ export class OpenAIClient implements Provider {
    * The prompt for a generation with input images: subject references first,
    * then style references, so the prompt can say which is which.
    */
-  static referencePrompt(req: ImageRequest): string {
+  static referencePrompt(req: ImageRequest, style: OpenAIStyleArgs): string {
     const subjects = req.references?.length ?? 0;
     const styles = req.styleImages?.length ?? 0;
-    const parts = [req.prompt];
+    const parts = [OpenAIClient.cutOutPrompt(req, style)];
     if (subjects) parts.push(`${subjects === 1 ? 'The first input image shows' : `The first ${subjects} input images show`} the subject: keep its design.`);
     if (styles) {
       const which = subjects ? `The last ${styles === 1 ? 'input image is' : `${styles} input images are`}` : styles === 1 ? 'The input image is' : 'The input images are';
@@ -231,11 +240,14 @@ export class OpenAIClient implements Provider {
     const form = new FormData();
     const body: Record<string, unknown> = {
       model: this.style.editModel,
-      prompt: OpenAIClient.referencePrompt({
-        ...req,
-        references: req.references?.slice(0, 4),
-        styleImages: req.styleImages?.slice(0, 4),
-      }),
+      prompt: OpenAIClient.referencePrompt(
+        {
+          ...req,
+          references: req.references?.slice(0, 4),
+          styleImages: req.styleImages?.slice(0, 4),
+        },
+        this.style
+      ),
       n: req.n ?? 1,
       size: pickSize(req.size.width, req.size.height),
       quality: this.style.quality,

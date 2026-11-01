@@ -160,7 +160,7 @@ describe('style and subject references', () => {
     expect(edit.form!.getAll('image[]')).toHaveLength(2);
     expect(String(edit.form!.get('model'))).toBe('gpt-image-2.5-sunburst');
     expect(String(edit.form!.get('prompt'))).toMatch(/The first input image shows the subject.*The last input image is a style reference/);
-    expect(OpenAIClient.referencePrompt({ prompt: 'x', size: { width: 1, height: 1 }, styleImages: [Buffer.alloc(1), Buffer.alloc(1)] })).toMatch(
+    expect(OpenAIClient.referencePrompt({ prompt: 'x', size: { width: 1, height: 1 }, styleImages: [Buffer.alloc(1), Buffer.alloc(1)] }, { model: 'm', editModel: 'e', quality: 'low', background: 'opaque' })).toMatch(
       /The input images are a style reference/
     );
   });

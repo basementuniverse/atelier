@@ -35,12 +35,14 @@ import {
 import { budgetStatus } from '../core/costs.js';
 import { balances, formatBalances } from '../core/balance.js';
 import { formatIssues, qaReport, qaWalkCycle } from '../core/qa.js';
-import { cancelRequest, createMaskRequest, createPickRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
+import { cancelRequest, createMaskRequest, createPickRequest, createPoseRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
 import { decomposeLayers, extractObjects, layerSheet, listLayerSets } from '../core/layers.js';
 import { generateTileset, importTileSheet } from '../core/tiles.js';
-import { animateFromSkeleton, createSkeleton, estimateRest, renderGuides, setMotion } from '../core/rig.js';
+import { animateFromSkeleton, createSkeleton, estimateRest, renderGuides, restSheet, setMotion } from '../core/rig.js';
 import { MOTION_TEMPLATE_NAMES, type MotionTemplate } from '../core/skeleton.js';
 import { collisionForExport, collisionPreview, computeCollision, paletteSwapAsset, setEffect } from '../core/effects.js';
+import { setCutout } from '../core/cutout.js';
+import { setNormalMap } from '../core/normals.js';
 import { exportAsset, exportProject } from '../export/export.js';
 import { IMAGE_PROVIDERS, Providers } from '../providers/registry.js';
 import { redactImages } from '../providers/images.js';
@@ -987,6 +989,11 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
           if (req.status === 'done' && req.kind === 'mask' && typeof req.result?.mask === 'string') {
             out.push(text(`Pass mask "${req.result.mask}" to edit_image (white = the area to change).`));
             out.push(image(fs.readFileSync(path.resolve(project.root, req.result.mask))));
+          } else if (req.status === 'done' && req.kind === 'pose') {
+            const redraw = req.result?.redraw as string[];
+            if (redraw.length) out.push(text(`Frames drawn from the old joints: ${redraw.join(', ')}. Redraw them with animate_from_skeleton if the change matters.`));
+            const saved = req.result?.saved as string[];
+            out.push(...(saved.length ? [image(await restSheet(project, project.asset(req.assetId!), saved))] : []));
           } else if (req.status === 'done' && req.assetId) out.push(...(await sheetFor(req.assetId, req.kind === 'review' ? 'frames' : 'raw')));
           return out;
         }
@@ -1492,9 +1499,69 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
               `Sheet: ${project.rel(r.sheet)} (${r.size.width}×${r.size.height}, ${r.size.columns}×${r.size.rows} cells)`,
               `Content list: ${project.rel(r.content)}`,
               `Preview: ${r.preview}`,
+              ...(r.cutout ? [`Cut-out: ${project.rel(r.cutout.sheet)}`, ...r.cutout.notes] : []),
               ...r.warnings.map(w => `! ${w}`),
             ].join('\n')
           ),
+        ];
+      })
+  );
+
+  server.registerTool(
+    'normal_map',
+    {
+      title: 'Build normal maps',
+      description:
+        "Give an asset normal maps, so a game can light it: normals/ holds one per normalised frame, and export_asset writes <id>-normals.png in the same cells as the colour sheet, with <id>-normals-sheet and -atlas content items. Local and free: the height comes from a rounded bevel in from the outline plus the frame's brightness, so it suggests form rather than measuring it. Stored on the asset and rebuilt by every normalise, so regenerating keeps it. Built from the frames before effects. Returns a sheet: the frame, its normals, and the frame under three lights. Green points up (OpenGL) unless flipY.",
+      inputSchema: {
+        assetId: z.string(),
+        strength: z.number().positive().optional().describe('how pronounced the slopes are (default 2)'),
+        bevel: z.number().positive().optional().describe('px in from the outline the form keeps rounding (default 6; about a quarter of the sprite\'s width looks round)'),
+        detail: z.number().min(0).max(1).optional().describe('how much brightness adds surface detail (default 0.5; lower it for strongly lit art, whose painted light would otherwise be read as shape)'),
+        flipY: z.boolean().optional().describe('green points down (DirectX)'),
+        remove: z.boolean().optional().describe('take the normal maps off'),
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await setNormalMap(project, args);
+        if (!r.sheet) return [text(`"${args.assetId}" has no normal maps now. export_asset drops them from the content list.`)];
+        return [text(`${r.frames} normal map(s) in art/assets/${args.assetId}/normals/. export_asset adds them to the content list.`), image(r.sheet)];
+      })
+  );
+
+  server.registerTool(
+    'export_cutout',
+    {
+      title: 'Export a cut-out character',
+      description:
+        "Cut a character's still into parts on its bones and bake the skeleton's motions for every direction, so the game moves the parts at runtime instead of playing frames: smaller, smooth at any speed, and a motion can be changed without redrawing. Needs rest poses (skeleton_estimate or human_pose) and normalised stills. Writes <id>-cutout.png, adds <id>-cutout-sheet, -atlas and <id>-cutout to the asset's content list, copies exports/cutout-runtime.js (CutoutSprite plays it with MultiAnimation from @basementuniverse/animation), and shows the result in the preview page. Stored on the asset, so export_asset repeats it. Returns a sheet: the parts in colours, the rest pose, and the first motion. Works best on larger sprites and painted styles: rotating 1 px outlines breaks them up at small pixel-art sizes.",
+      inputSchema: {
+        assetId: z.string(),
+        animations: z.array(z.string()).optional().describe("the skeleton's animations to bake (default: all of them)"),
+        directions: z.array(z.string()).optional().describe('default: all of the asset\'s; flipped ones reuse their source'),
+        overlap: z.number().int().nonnegative().optional().describe('px each part keeps around its joints, so bent limbs leave no gap (default canvas height / 32)'),
+        samples: z.number().int().min(1).max(8).optional().describe('stops per frame of a motion (default 2)'),
+        remove: z.boolean().optional().describe('stop exporting a cut-out for this asset'),
+      },
+    },
+    args =>
+      run(async () => {
+        setCutout(project, args);
+        const r = await exportAsset(project, args.assetId);
+        if (!r.cutout) return [text(`"${args.assetId}" no longer exports a cut-out. Content list: ${project.rel(r.content)}`)];
+        return [
+          text(
+            [
+              `Parts: ${project.rel(r.cutout.sheet)}`,
+              `Content list: ${project.rel(r.content)} (+ ${args.assetId}-cutout-sheet, -cutout-atlas, -cutout)`,
+              `Runtime: ${project.rel(path.join(project.exportDir(), 'cutout-runtime.js'))}`,
+              `Preview: ${r.preview}`,
+              ...r.cutout.notes,
+              ...r.warnings.map(w => `! ${w}`),
+            ].join('\n')
+          ),
+          image(r.cutout.review),
         ];
       })
   );
@@ -1594,6 +1661,25 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       },
     },
     args => run(async () => humanReply(() => createMaskRequest(project, args), 'paint a mask'))
+  );
+
+  server.registerTool(
+    'human_pose',
+    {
+      title: 'Ask the user to place joints',
+      description:
+        "Ask the user to drag a character's joints into place on each direction's still, in the web app's skeleton editor, and try a motion on them. Use it when skeleton_estimate got a pose wrong (a joint off the body, left and right swapped) or when there's no estimate: a direction without a rest pose starts from a typical body fitted to the sprite. Saved poses have source \"human\". Returns straight away with the URL: show it to the user and open it in the built-in browser, then call job_wait for the result, which lists the skeleton animations to redraw.",
+      inputSchema: {
+        assetId: z.string(),
+        skeletonId: z.string().optional().describe("default: the asset's skeleton, else the only one"),
+        animation: z.string().optional().describe("the still, for directions with no rest pose yet; default the asset's default animation, else 'stand'"),
+        directions: z.array(z.string()).optional().describe('default: every direction that is drawn (mirrored ones are flips)'),
+        motion: z.string().optional().describe('the skeleton animation to offer first for trying the pose'),
+        title: z.string().optional(),
+        focus: z.string().optional().describe('what to fix, shown to the user'),
+      },
+    },
+    args => run(async () => humanReply(() => createPoseRequest(project, args), 'place the joints'))
   );
 
   server.registerTool(

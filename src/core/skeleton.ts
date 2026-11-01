@@ -145,7 +145,7 @@ function jointMap(skeleton: Skeleton): Map<string, EndRef> {
   return out;
 }
 
-type Point = { x: number; y: number };
+export type Point = { x: number; y: number };
 const mean = (points: Point[]): Point => ({
   x: points.reduce((t, p) => t + p.x, 0) / points.length,
   y: points.reduce((t, p) => t + p.y, 0) / points.length,
@@ -176,6 +176,20 @@ export function boneLengths(skeleton: Skeleton, rest: Joints, pitch: number): Re
     const start = restPoint(skeleton, map, rest, b.name, 'start');
     const end = restPoint(skeleton, map, rest, b.name, 'end');
     out[b.name] = start && end ? Math.hypot(end.x - start.x, (end.y - start.y) / squash) : 0;
+  }
+  return out;
+}
+
+export type BoneEnds = { start: Point; end: Point };
+
+/** Where each bone starts and ends for a set of joints, rest or posed. A bone with no joints near it is left out. */
+export function boneEnds(skeleton: Skeleton, joints: Joints): Record<string, BoneEnds> {
+  const map = jointMap(skeleton);
+  const out: Record<string, BoneEnds> = {};
+  for (const b of skeleton.bones) {
+    const start = restPoint(skeleton, map, joints, b.name, 'start');
+    const end = restPoint(skeleton, map, joints, b.name, 'end');
+    if (start && end) out[b.name] = { start, end };
   }
   return out;
 }

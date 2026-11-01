@@ -3,9 +3,12 @@ import path from 'node:path';
 import type { Project } from '../core/project.js';
 import type { AssetRecord } from '../core/schema.js';
 import { assembleGrid } from '../image/sheet.js';
+import { blank, encode } from '../image/raw.js';
 import { previewHtml, tilesetPreviewHtml } from './preview.js';
 import { autotileLookup, tileFrames, tileMapOptions, tilesetSheet } from '../core/tiles.js';
 import { collisionForExport } from '../core/effects.js';
+import { buildCutout } from '../core/cutout.js';
+import { ATELIER_ROOT } from '../core/env.js';
 
 /** One row of the sheet: an animation in one direction. */
 export type SheetRow = { animation: string; direction: string; files: string[] };
@@ -24,6 +27,8 @@ export type ExportResult = {
   items: ContentItem[];
   size: { columns: number; rows: number; width: number; height: number };
   warnings: string[];
+  /** with a cut-out: its review sheet and what's worth knowing about it */
+  cutout?: { sheet: string; review: Buffer; notes: string[] };
 };
 
 export const REPEAT_NAME_FORMAT = '{name}-{n}';
@@ -40,6 +45,11 @@ export function names(assetId: string) {
     collision: `${assetId}-collision`,
     tilemap: `${assetId}-tilemap`,
     autotile: `${assetId}-autotile`,
+    normalsSheet: `${assetId}-normals-sheet`,
+    normalsAtlas: `${assetId}-normals-atlas`,
+    cutoutSheet: `${assetId}-cutout-sheet`,
+    cutoutAtlas: `${assetId}-cutout-atlas`,
+    cutout: `${assetId}-cutout`,
   };
 }
 
@@ -129,6 +139,20 @@ export function buildSpriteOptions(asset: AssetRecord, rows: SheetRow[]) {
   };
 }
 
+/** The colour sheet's rows in normals: a variant animation uses its source's, and a missing frame is left empty */
+async function normalsGrid(project: Project, asset: AssetRecord, rows: SheetRow[]): Promise<Buffer> {
+  const empty = await encode(blank(asset.canvas.width, asset.canvas.height));
+  const normals = project.framesOnDisk(asset.id, 'normals');
+  const cells = rows.map(row => {
+    const source = asset.animations[row.animation]?.derived?.from ?? row.animation;
+    return row.files.map((_, i) => {
+      const file = normals[source]?.[row.direction]?.[i];
+      return file ? fs.readFileSync(file) : empty;
+    });
+  });
+  return (await assembleGrid(cells, asset.canvas)).png;
+}
+
 export async function exportAsset(project: Project, assetId: string): Promise<ExportResult> {
   const asset = project.asset(assetId);
   if (asset.kind === 'tileset') return exportTileset(project, asset);
@@ -166,6 +190,41 @@ export async function exportAsset(project: Project, assetId: string): Promise<Ex
   ];
   // plain JSON (no processor): the shape relative to the sprite's origin, for the game's own collision code
   if (asset.collision) items.push({ name: n.collision, type: 'json', args: [collisionForExport(asset, asset.collision)] });
+
+  let cutout: ExportResult['cutout'];
+  const outputs = [sheetFile];
+  const normalsFile = path.join(outDir, `${asset.id}-normals.png`);
+  if (asset.normalMap) {
+    // the same cells as the colour sheet, so a frame's normals are at the same place in the same atlas layout
+    const normals = await normalsGrid(project, asset, rows);
+    fs.writeFileSync(normalsFile, normals);
+    items.push(
+      { name: n.normalsSheet, type: 'image', args: [`${config.export.imageUrlPrefix.replace(/\/?$/, '/')}${asset.id}/${asset.id}-normals.png`] },
+      { name: n.normalsAtlas, type: 'json', args: [buildAtlasOptions(rows, grid.columns)], processors: [{ name: p.textureAtlas, args: [n.normalsSheet] }] }
+    );
+    outputs.push(normalsFile);
+  } else {
+    fs.rmSync(normalsFile, { force: true });
+  }
+  if (asset.cutout) {
+    const build = await buildCutout(project, asset, asset.cutout);
+    const cutoutFile = path.join(outDir, `${asset.id}-cutout.png`);
+    fs.writeFileSync(cutoutFile, build.sheet);
+    // the atlas before the rig, as for sprites; the rig itself is plain JSON for CutoutSprite
+    items.push(
+      { name: n.cutoutSheet, type: 'image', args: [`${config.export.imageUrlPrefix.replace(/\/?$/, '/')}${asset.id}/${asset.id}-cutout.png`] },
+      { name: n.cutoutAtlas, type: 'json', args: [build.atlas], processors: [{ name: p.textureAtlas, args: [n.cutoutSheet] }] },
+      { name: n.cutout, type: 'json', args: [build.rig] }
+    );
+    const runtime = ['cutout-runtime.js', 'cutout-runtime.d.ts'].map(file => path.join(project.exportDir(), file));
+    for (const file of runtime) fs.copyFileSync(path.join(ATELIER_ROOT, 'web', path.basename(file)), file);
+    outputs.push(cutoutFile, ...runtime);
+    warnings.push(...build.warnings);
+    cutout = { sheet: cutoutFile, review: build.review, notes: build.notes };
+  } else {
+    fs.rmSync(path.join(outDir, `${asset.id}-cutout.png`), { force: true });
+  }
+
   const contentFile = path.join(outDir, `${asset.id}.content.json`);
   fs.writeFileSync(contentFile, JSON.stringify(items, null, 2) + '\n');
 
@@ -175,7 +234,7 @@ export async function exportAsset(project: Project, assetId: string): Promise<Ex
   project.record({
     assetId: asset.id,
     op: 'export_asset',
-    outputs: [sheetFile, contentFile, previewFile].map(f => project.rel(f)),
+    outputs: [...outputs, contentFile, previewFile].map(f => project.rel(f)),
   });
 
   return {
@@ -190,6 +249,7 @@ export async function exportAsset(project: Project, assetId: string): Promise<Ex
       height: grid.rows * asset.canvas.height,
     },
     warnings,
+    cutout,
   };
 }
 

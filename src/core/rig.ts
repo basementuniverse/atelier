@@ -148,7 +148,7 @@ export function setMotion(project: Project, opts: MotionOptions) {
 // Rest poses
 // -----------------------------------------------------------------------------
 
-function stillOf(project: Project, asset: AssetRecord, animation: string, direction: string): string {
+export function stillOf(project: Project, asset: AssetRecord, animation: string, direction: string): string {
   const file = project.listFrameFiles(asset.id, 'raw', animation, direction)[0];
   if (!file) throw new Error(`No raw/${animation}/${direction} still. Generate the character's still poses first (generate_character, or generate_image + generate_rotation).`);
   return file;
@@ -265,7 +265,7 @@ export async function importEstimate(project: Project, provider: Provider, asset
 }
 
 /** Each direction's still with its rest skeleton on it */
-async function restSheet(project: Project, asset: AssetRecord, directions: string[]): Promise<Buffer> {
+export async function restSheet(project: Project, asset: AssetRecord, directions: string[]): Promise<Buffer> {
   const smooth = project.styleGuide().render !== 'pixel';
   const rows: ContactRow[] = [];
   for (const direction of directions) {

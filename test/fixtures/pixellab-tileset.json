@@ -1,0 +1,227 @@
+{
+ "usage": null,
+ "tileset": {
+  "total_tiles": 16,
+  "tile_size": {
+   "width": 16,
+   "height": 16
+  },
+  "terrain_types": [
+   "lower",
+   "upper"
+  ],
+  "tiles": [
+   {
+    "id": "13",
+    "name": "wang_13",
+    "image": {
+     "type": "base64",
+     "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAB8UlEQVR4nFVT2W4bMQwccek9fKUOgqZH8tJv7Vf2KUCdwA2MpvWx90rFULaCCljIFofScDh0/Y/vQVaP8MefkMUX2JIMaPdAvgHCCF+/xuNL3J9fIOtvQLeHSnULTB24h24fLwDgZkuEdgenS0ixhu8OKS6zKoKyEhL6P4BTcHf5B0t01T3CcIIr7oD8xpL5Os9dVqZHmCMG6t/g5l/tIowN0P+Fmz8YgKUkdn4CdAlohXB+gnMZBMMRqD5b0ECsm2tq4yu+A6Q0ZvCtYcguTJ61QEOYgHqLMPZRJIImAg//ieY0j9rMH4AwwPFPu4eybmSFHYTmVwI5MhhPUbTV43tXrJQhMVUms2a+ajS5riCZmYi82B7q3+zMDw0wNMZQQv2MMJ6sBN/8BvxoyQYStWSLXbzAGBm5TOxCMfVJs1hHqlz5JgJ0kUqw3pds6yaWyo6Vd1Cqz1aaDzxbtLTaXfkpaYLxHGtmG6lRdU+nIdRbyNUQ1vd2F4WjN2jnMEbVdRFbTA34XXSiLppcVW/jTj26Q6LOczIkOFm9fo4uHY5QGwz2my/nN5EiKUsZW8dhOr+8D9N10Jya0JphQCCt2cqGyhxI9duduY1iyvyjXWSfRxRz6sxcGtgFBoYjzJX8bTQUMsuSYWwuLjEnhWE5C/8ADjsln13T8CoAAAAASUVORK5CYII=",
+     "format": "png"
+    },
+    "corners": {
+     "NW": "upper",
+     "NE": "upper",
+     "SW": "lower",
+     "SE": "upper"
+    },
+    "pattern_4x4": {
+     "row_0": [
+      255,
+      255,
+      255,
+      255
+     ],
+     "row_1": [
+      255,
+      1,
+      1,
+      255
+     ],
+     "row_2": [
+      255,
+      0,
+      1,
+      255
+     ],
+     "row_3": [
+      255,
+      255,
+      255,
+      255
+     ]
+    },
+    "original_position": {
+     "row": 4,
+     "col": 2
+    },
+    "description": null,
+    "connections": null
+   },
+   {
+    "id": "10",
+    "name": "wang_10",
+    "image": {
+     "type": "base64",
+     "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAACLElEQVR4nG2SwW7TQBCGv9ldx06bQNqkSYsK4hFA3JDgxlsgngMhIW4VJ16C1+AG4jE4Idq0KXWUOIljexftbpoSwUjW2Ov9//nnn5HnLz45bA3KEMJkMDjAlmtEJ+FIxuchK2Owdc3fYWgcSAS6Xg99fYXNl6jFBKVTrGuwg0Egq5sqZLn8GQl1imH/IHzYdobyP5RBrXKsMgEcLl6PQ9aeUCfY/ilQYUkwLlFIZVETL1PvyLttySuT+Qpb3EBToq7nd79l9hslGnt74t9HQ1xR4owgtdt6EMLtFjGue0htWtsDT2TGl9imDNYEzOgUMRKMVbMC1VRbM43bgNXNBcFQLVs1yvtwfAJFCfkCSTQu0TSJ5sErFwmU711LBAcJNe7+EOqSxqQBLMsFblUh3g+p+Pz+B48O44hNmMJiEkfp8f0RKm3Br8vdvrsd7NGYb2+vsGuv8Zag14bewyj54hyV5+DH5xfLG+p71UKll3x/V2DZg2zTYmeI8aBtiP5nEl5+q1/w9WxKU/nCGWpvCK7GVXOMzXq4TgZ+dffTO7J8CVIF8JcP50ynlu7hEMQEMPUSSToYVc7Ab543cRaN8HuRPV3zJJtw9iZBki7dvQ25r7zOkXQQsmr6R7ub17goFfj4ukLZBU3VxMq+u+wYafXCt6vXKC+9PjjGjU5idWNov+zy+NldO9K+h6qLAI7W78e7SRuj59Po+mYL/xeiM5x/ykloQVSKs2XIfwBj3PZsQ1qwzQAAAABJRU5ErkJggg==",
+     "format": "png"
+    },
+    "corners": {
+     "NW": "upper",
+     "NE": "lower",
+     "SW": "upper",
+     "SE": "lower"
+    },
+    "pattern_4x4": {
+     "row_0": [
+      255,
+      255,
+      255,
+      255
+     ],
+     "row_1": [
+      255,
+      1,
+      0,
+      255
+     ],
+     "row_2": [
+      255,
+      1,
+      0,
+      255
+     ],
+     "row_3": [
+      255,
+      255,
+      255,
+      255
+     ]
+    },
+    "original_position": {
+     "row": 2,
+     "col": 6
+    },
+    "description": null,
+    "connections": null
+   },
+   {
+    "id": "4",
+    "name": "wang_4",
+    "image": {
+     "type": "base64",
+     "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAACRElEQVR4nFVTPW8TQRB9M7vO3fkSHMtfAUVIgOgipLQBJCqEEB0NFb+CClFQUiHR8EMQ/AAEEhJ9KChoYsUfOsc2/ortvV20s7ZjRpq7vb19M2/ezNLJw/eOAYAU1mYbdTjjNt/UacmbtYY1BqwonAOgZWENsBMD1TKQ9YHBDDTNPAJMCnnjugByAM4/es0QmTW0S1KQK8AmMfj8DMwaMJfy0+ZOUqisLUlYRch3S7CVww07DR0Bsym4lwFOhYMe7FkRYKMy3G4MGgxg5zPQsOu3rwLQoLdaKoDykKVSg8uXIFUA5gtQd0V5G7lhsGW20gjCZO2wsRI2rx+CdEC74V+o2WSD0btPUlmMvhO415Haty2w8Tq0JKDXAHS5+ac/P2+C7RQnv+5Bu6oImCdFwMzh4hg0GYHHY0BrmP2akMqjWiit0wItTt9Iw32QL18Z7z7dDewnw0C5VAeiHWHBvWboks9ePZA38/5tqIKC5SKePU5xfOc8ANOSuBpdSBvXYOmOlzxriy4sh5MGuFiGVRE+vIrw9MH8Slhrwjy4IKjvkikfiHOnC4YzcMsxUNiDy6346xc93D/+IwPmWSBKAu0kFRHJLMRttAcyZx+dD+DMImQoJLDTvpTV+j3Cy29Hsr/4MZJ74Gdlbb4ktrMLkC8hugZObwgTLt2E1Snqt4p4++hnyL5coValeHG9kJoUw806IBXDlyO+ZUfV+L9vWw0XK3RqBE1RFcjDYLh5Bs5XAkYVcCFMHMUOFPuxNtD9cLHW9g+9SvrTYDcRPgAAAABJRU5ErkJggg==",
+     "format": "png"
+    },
+    "corners": {
+     "NW": "lower",
+     "NE": "upper",
+     "SW": "lower",
+     "SE": "lower"
+    },
+    "pattern_4x4": {
+     "row_0": [
+      255,
+      255,
+      255,
+      255
+     ],
+     "row_1": [
+      255,
+      0,
+      1,
+      255
+     ],
+     "row_2": [
+      255,
+      0,
+      0,
+      255
+     ],
+     "row_3": [
+      255,
+      255,
+      255,
+      255
+     ]
+    },
+    "original_position": {
+     "row": 4,
+     "col": 1
+    },
+    "description": null,
+    "connections": null
+   },
+   {
+    "id": "12",
+    "name": "wang_12",
+    "image": {
+     "type": "base64",
+     "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAACHklEQVR4nFWTTW7UQBCFvy63x3YmhgkalCgIFmy5AEhhjTgH10DiBhwEcQDOgcSGBQtIUEBDMolnxh67f1B3O8mkNt0qv/fqVVVbnbz+6NkJp0uYH+C2Ka0yyBbn8eKMQTK1C0c7QEaiq6dIs4Zli2wWIBp0iZ0fobTCG49lFBzVNeWMIOKqEvl3igSS6XDhDOJ2wP09jfcsK3BFjTk4is6iA8YI5HvhTDomJW72GLk8B2+Rbgmb9C041KwvR0aS3G3F5ykXyL6aYnVB1lxEly4UcAbt/a0JlDL4bkCFKsqgttwNrV2D6m6HeVNQ128L6iphmrbA2jzefZeI/Vrg69VdZ1lO+apGT/tUtP/2Pu7r00/h5f6WZ4d1Qg4d4ja8+fzinuBNfHn3O2KU/f4hCtghLGiMvLwVcLKXct3q/pDL/dSCr5/jN2dxLaqYgzf4fomqjlHtn6BGxoDN5yg9SW5Mnwo8OEbjLEoKvNtCVhBeiprM4oR9dQjtBaGI9FcweQj9FSrfh2kJ/SWCZJGs9p5EJwwN5LMI9sMKmR5HUnyV3QLcAHoKZgV5veMg2iWK+esfaf/1U1zzK4l4gxvaNHl3llwODTrYCErKG5AyLB5lws51sqsn+O0i9i3Vo4QJHClxwwU69t7bpBhETAemBclx2+soEL6pfCwQMJODeEpeoVV5lJKhd8nxZoW34fdqIyCCJYOuwbvl+GTvXu9/kfMHipiFxi8AAAAASUVORK5CYII=",
+     "format": "png"
+    },
+    "corners": {
+     "NW": "upper",
+     "NE": "upper",
+     "SW": "lower",
+     "SE": "lower"
+    },
+    "pattern_4x4": {
+     "row_0": [
+      255,
+      255,
+      255,
+      255
+     ],
+     "row_1": [
+      255,
+      1,
+      1,
+      255
+     ],
+     "row_2": [
+      255,
+      0,
+      0,
+      255
+     ],
+     "row_3": [
+      255,
+      255,
+      255,
+      255
+     ]
+    },
+    "original_position": {
+     "row": 3,
+     "col": 5
+    },
+    "description": null,
+    "connections": null
+   }
+  ]
+ },
+ "metadata": {
+  "edge_types": [
+   "lower",
+   "upper"
+  ],
+  "terrain_prompts": {
+   "lower": "deep indigo ocean water with slow horizontal currents and gentle swelling ripples, flat solid blues with no gradients or shadows",
+   "upper": "pale golden sandy beach with fine granular texture and wind-swept ripple lines, flat solid yellows with no gradients or shadows"
+  },
+  "terrain_ids": {
+   "lower": "1d21f580-444b-4514-afdc-cdd61a671be4",
+   "upper": "b660b576-5637-4cb3-a62c-c273de9be1c5"
+  },
+  "transition_size": 0,
+  "view": "high top-down",
+  "generation_parameters": {
+   "tile_strength": 1,
+   "tileset_adherence": 100,
+   "text_guidance_scale": 8,
+   "tileset_adherence_freedom": 500
+  },
+  "created_at": "2026-11-01T09:49:04.634344+00:00"
+ }
+}

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Project, type FrameStage } from './project.js';
+import { refreshNormals } from './normals.js';
 import type { AnimationSpec, AssetRecord, PixelLabProportions } from './schema.js';
 import { log, type ProviderName } from './env.js';
 import { ROUTES, type Providers } from '../providers/registry.js';
@@ -586,6 +587,7 @@ export async function normaliseAsset(
   for (const d of fx.derived) {
     results.push({ animation: d.animation, direction: d.direction, frames: d.frames, derived: { from: d.from, variant: d.variant }, effects: fx.warnings[`${d.animation}/${d.direction}`] });
   }
+  await refreshNormals(project, asset.id, animations);
   project.record({ assetId: asset.id, op: 'normalise_frames', note: animations.join(', ') });
   return results;
 }

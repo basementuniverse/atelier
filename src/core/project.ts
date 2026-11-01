@@ -22,7 +22,7 @@ export type FrameStage = 'raw' | 'frames';
  * has some), for walk QA and collision shapes. 'guides' holds the skeleton
  * drawn per frame (skeleton_render_guides).
  */
-export type FrameStore = FrameStage | 'unmirrored' | 'base' | 'guides';
+export type FrameStore = FrameStage | 'unmirrored' | 'base' | 'guides' | 'normals';
 
 export type ProvenanceEntry = {
   id: string;
@@ -421,6 +421,11 @@ export class Project {
   // ---------------------------------------------------------------------------
 
   /** Animations present on disk for a stage → directions → frame files */
+  /** A frame store's folder under the asset */
+  storeDir(id: string, store: FrameStore): string {
+    return path.join(this.assetDir(id), store);
+  }
+
   framesOnDisk(id: string, stage: FrameStore): Record<string, Record<string, string[]>> {
     const base = path.join(this.assetDir(id), stage);
     const out: Record<string, Record<string, string[]>> = {};

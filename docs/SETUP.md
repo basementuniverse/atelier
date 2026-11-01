@@ -215,9 +215,9 @@ The MCP server also serves a small web app on `127.0.0.1`. Each game gets its ow
 - With no MCP server running, `atelier web` (in the game folder) serves it on its own. If the game's web app is already running, `atelier web` just prints its URL.
 - To pin the port or turn the web app off, set `web.port` / `web.enabled` in `art/atelier.json`. Games set up before 29 Oct 2026 have `"port": 4870` in that file; delete the line to get the per-game port.
 
-## 7. First runs: the Phase 1 gate
+## 7. First runs
 
-The gate is one pixel character and one painted character, both exported and playing in a game without hand-editing any JSON. These are also the first live calls to each provider, so expect to fix a response-shape detail or two (SPEC.md §9 lists the known unknowns).
+These walk through what Atelier does, one provider at a time. PixelLab, Ludo and OpenAI have been run live; `decompose_layers` hasn't, so a response-shape detail may need fixing there (SPEC.md §9.4 lists the unknowns).
 
 ### 7a. Pixel character (PixelLab)
 
@@ -243,6 +243,8 @@ In a game with `render: painted`, the same request routes to Ludo:
 3. Normalise, QA, review and export as above.
 
 ### 7c. Taking a mockup apart (Phase 2, needs Replicate)
+
+This needs credit on the Replicate account. Without it, `decompose_layers` stops with `HTTP 402` and charges nothing. It's the last step of the Phase 2 gate, so keep `sources/<genId>/` from the first run.
 
 Put a mockup or concept image of a scene in the game, e.g. `art/style/refs/tavern.png`, and ask Claude something like:
 
@@ -284,6 +286,15 @@ Check the joints are on the body and that left (blue) and right (orange) aren't 
 > Show me the walk on both with `skeleton_render_guides`. If it looks right, animate both with `animate_from_skeleton`, normalise, run `qa_report`, and lay the skeletons over the frames (`over: raw`) so we can see how closely PixelLab followed them.
 
 Keep the `sources/<genId>/` folders: their responses settle the open questions in SPEC.md §9.1.
+
+### 7g. Cut-outs and normal maps (Phase 4, free)
+
+Both work on any character that's already normalised, and cost nothing:
+
+> Using Atelier: give `hero` normal maps and show me it lit. Then export it as a cut-out with the walk and idle, and show me the parts.
+
+- `normal_map` returns the frame under three lights, and `export_asset` then adds `hero-normals.png`.
+- `export_cutout` needs rest poses (7f). It returns the parts in colours and the walk, and adds a second canvas to the preview page. Install `@basementuniverse/animation` in the game. [The guide](guide/8-skeletons.md#recipe-animate-at-runtime-with-a-cut-out) has the game code.
 
 ## 8. Use the export in the game
 
@@ -344,6 +355,8 @@ Then restart the MCP server: restart Claude Code, or toggle the server in Deskto
 | Preview page is blank | Open the browser console. If the scripts didn't load, install the packages in the game or set `ATELIER_GAME_COMPONENTS`. |
 | Server won't start from Desktop | Use the absolute-path config in step 6. |
 | "may not be symmetric" | The character looks one-sided, but its east-facing directions are flips. Ask Claude to `asset_set_mirror` it to `generate` if that matters. |
+| A prop has a dark box behind it, or QA says frames "fill their whole box" | The provider drew a backdrop. Ask Claude to `remove_background`, or regenerate. |
+| Painted `w` characters face east | Generated before the rotation fix of 1 Nov 2026. Run `generate_rotation` again, and redraw their animations. |
 | "detached specks" in QA | Small loose pixels (e.g. a sliver under the feet). Ask Claude to run `clean_strays`; check nothing intended (a sparkle) went too. |
 | "changed since export" on an asset | It was edited after its last export. Export it again. |
 | Garbled MCP output | Something wrote to stdout. Atelier logs only to stderr; check any local changes. |

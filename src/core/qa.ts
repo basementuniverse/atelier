@@ -9,7 +9,7 @@ import { tileSeams } from './tiles.js';
 import { visibleStrays } from '../image/strays.js';
 import { DEFAULT_STAND_ANIMATION } from './pipeline.js';
 import { cameraPitch } from './rig.js';
-import { motionJoints, swayOf } from './skeleton.js';
+import { motionJoints, swayOf, type Joints } from './skeleton.js';
 
 /**
  * Deterministic checks on normalised frames. Nothing here calls a provider:
@@ -56,6 +56,28 @@ function requestedSway(project: Project, asset: AssetRecord, animation: string, 
   const motion = skeleton.animations[spec.skeleton.animation];
   if (!motion) return 0;
   return swayOf(motionJoints(skeleton, motion, rest.joints, { pitch: cameraPitch(project), direction }, spec.frames));
+}
+
+/**
+ * The sprite is a filled rectangle: a backdrop nobody took off. Seen live: a
+ * prop that came back with a dark painted backdrop passed every other check.
+ * Each corner of the content's box has to be solid, as well as nearly all of it.
+ */
+export function hasBackdrop(img: Rgba): boolean {
+  const box = alphaBBox(img);
+  if (!box) return false;
+  const solid = (x: number, y: number) => img.data[(y * img.width + x) * 4 + 3] > 64;
+  const inset = 2;
+  const corners = [
+    [box.left + inset, box.top + inset],
+    [box.right - inset, box.top + inset],
+    [box.left + inset, box.bottom - inset],
+    [box.right - inset, box.bottom - inset],
+  ];
+  if (!corners.every(([x, y]) => solid(x, y))) return false;
+  let filled = 0;
+  for (let y = box.top; y <= box.bottom; y++) for (let x = box.left; x <= box.right; x++) if (solid(x, y)) filled++;
+  return filled / ((box.right - box.left + 1) * (box.bottom - box.top + 1)) > 0.95;
 }
 
 const median = (xs: number[]) => {
@@ -227,12 +249,80 @@ export async function qaWalkCycle(
   return reports;
 }
 
+/** The bones that move most in a motion, by their joints */
+const LIMBS = ['LEFT', 'RIGHT'].flatMap(side => [
+  [`${side} SHOULDER`, `${side} ELBOW`],
+  [`${side} ELBOW`, `${side} ARM`],
+  [`${side} HIP`, `${side} KNEE`],
+  [`${side} KNEE`, `${side} LEG`],
+]);
+
+/**
+ * Below this share a frame has left its pose. In the live gate every one of 56
+ * frames scored 1.00 against its own skeleton; against another frame's it fell
+ * to 0.86-0.93 wherever the two poses really differ. Joints alone can't tell:
+ * they stay on the sprite 83-100% of the time for the wrong pose.
+ */
+export const FOLLOW_WARN = 0.97;
+
+/** The share of a pose's limbs, sampled a pixel apart, that lie on visible pixels of a frame */
+export function limbCoverage(img: Rgba, pose: Joints, pad = 0): number {
+  const visible = (x: number, y: number) => {
+    const [px, py] = [Math.floor(x + pad), Math.floor(y + pad)];
+    return px >= 0 && py >= 0 && px < img.width && py < img.height && img.data[(py * img.width + px) * 4 + 3] > 64;
+  };
+  let on = 0;
+  let total = 0;
+  for (const [from, to] of LIMBS) {
+    const [a, b] = [pose[from], pose[to]];
+    if (!a || !b) continue;
+    const steps = Math.max(2, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y)));
+    for (let i = 0; i <= steps; i++) {
+      total++;
+      if (visible(a.x + ((b.x - a.x) * i) / steps, a.y + ((b.y - a.y) * i) / steps)) on++;
+    }
+  }
+  return total ? on / total : 1;
+}
+
+export type SkeletonFollowReport = {
+  animation: string;
+  direction: string;
+  /** per frame: the share of the requested limbs that lie on the sprite */
+  coverage: number[];
+  issues: QaIssue[];
+};
+
+/** Whether frames drawn from a skeleton follow it: raw frames, because that's where the joints are */
+export async function qaSkeletonFollow(project: Project, asset: AssetRecord, animation: string): Promise<SkeletonFollowReport[]> {
+  const spec = asset.animations[animation];
+  if (!spec?.skeleton || !project.hasSkeleton(spec.skeleton.id)) return [];
+  const skeleton = project.skeleton(spec.skeleton.id);
+  const motion = skeleton.animations[spec.skeleton.animation];
+  if (!motion) return [];
+  const reports: SkeletonFollowReport[] = [];
+  for (const [direction, rest] of Object.entries(asset.rig?.rest ?? {})) {
+    const files = project.listFrameFiles(asset.id, 'raw', animation, direction);
+    if (!files.length || files.length !== spec.frames) continue;
+    const poses = motionJoints(skeleton, motion, rest.joints, { pitch: cameraPitch(project), direction }, spec.frames);
+    const coverage: number[] = [];
+    for (const [i, file] of files.entries()) coverage.push(round(limbCoverage(await decode(file), poses[i], spec.skeleton.pad)));
+    const off = coverage.flatMap((c, i) => (c < FOLLOW_WARN ? [i] : []));
+    const issues: QaIssue[] = off.length
+      ? [{ level: 'warn', where: `${animation}/${direction}`, message: `frame(s) ${off.join(', ')} left their pose: only ${Math.round(Math.min(...coverage) * 100)}% of the requested limbs are on the sprite (skeleton_render_guides over: raw shows it; redraw with a new seed)` }]
+      : [];
+    reports.push({ animation, direction, coverage, issues });
+  }
+  return reports;
+}
+
 export type QaReport = {
   assetId: string;
   status: 'pass' | 'warn' | 'fail';
   stage: FrameStage;
   issues: QaIssue[];
   walk: WalkCycleReport[];
+  skeleton: SkeletonFollowReport[];
 };
 
 function stylePalette(project: Project): RGB[] | undefined {
@@ -256,7 +346,7 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
     issues.push({ level: 'error', where: asset.id, message: 'no normalised frames: run normalise_frames (checking raw frames instead)' });
   }
   if (!Object.keys(onDisk).length) {
-    return { assetId, status: 'fail', stage, issues: [{ level: 'error', where: asset.id, message: 'no frames at all' }], walk: [] };
+    return { assetId, status: 'fail', stage, issues: [{ level: 'error', where: asset.id, message: 'no frames at all' }], walk: [], skeleton: [] };
   }
 
   const palette = style.palette.enforce !== 'off' ? stylePalette(project) : undefined;
@@ -281,7 +371,8 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
         off = 0,
         edge = 0,
         empty = 0,
-        wrongSize = 0;
+        wrongSize = 0,
+        backdrop = 0;
       const strayFrames: number[] = [];
       let strayPx = 0;
       for (const [i, f] of files.entries()) {
@@ -301,6 +392,8 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
         if (!tileset && (box.left === 0 || box.top === 0 || box.right === img.width - 1 || box.bottom === img.height - 1)) edge++;
         if (style.render === 'pixel' && softAlphaRatio(img) > 0.02) soft++;
         if (palette && offPaletteRatio(img, palette) > 0.01) off++;
+        // tiles and scenes are meant to fill their frame
+        if (!tileset && asset.kind !== 'scene' && hasBackdrop(img)) backdrop++;
       }
       if (empty) issues.push({ level: 'error', where, message: `${empty} empty frame(s)` });
       if (strayFrames.length) {
@@ -308,6 +401,7 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
       }
       if (wrongSize) issues.push({ level: 'error', where, message: `${wrongSize} frame(s) not ${asset.canvas.width}×${asset.canvas.height}` });
       if (edge) issues.push({ level: 'warn', where, message: `${edge} frame(s) touch the canvas edge (content may be cut off)` });
+      if (backdrop) issues.push({ level: 'warn', where, message: `${backdrop} frame(s) fill their whole box: that looks like a background, not a cut-out sprite; remove_background takes it off` });
       if (soft) issues.push({ level: 'warn', where, message: `${soft} frame(s) have soft (semi-transparent) edges; quantise_palette snaps alpha` });
       if (off) issues.push({ level: style.palette.enforce === 'quantise' ? 'error' : 'warn', where, message: `${off} frame(s) use colours outside the palette; run quantise_palette` });
     }
@@ -332,6 +426,14 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
     }
   }
 
+  const skeleton: SkeletonFollowReport[] = [];
+  for (const anim of Object.keys(asset.animations)) {
+    for (const r of await qaSkeletonFollow(project, asset, anim)) {
+      skeleton.push(r);
+      issues.push(...r.issues);
+    }
+  }
+
   if (Object.keys(asset.mirror).length && !tileset) {
     const pose = project.framesOnDisk(asset.id, 'raw')[DEFAULT_STAND_ANIMATION] ? DEFAULT_STAND_ANIMATION : asset.defaultAnimation;
     for (const c of pose ? await mirrorChecks(project, asset, pose) : []) {
@@ -348,7 +450,7 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
   }
 
   const status = issues.some(i => i.level === 'error') ? 'fail' : issues.some(i => i.level === 'warn') ? 'warn' : 'pass';
-  return { assetId, status, stage, issues, walk };
+  return { assetId, status, stage, issues, walk, skeleton };
 }
 
 export function formatIssues(issues: QaIssue[]): string {

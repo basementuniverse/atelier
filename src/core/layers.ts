@@ -255,7 +255,7 @@ export async function extractObjects(project: Project, opts: ExtractOptions): Pr
     objects.forEach((o, i) => {
       const label = `${src.label} #${i + 1}`;
       if (o.background && !opts.includeBackground) {
-        skipped.push({ label, reason: `background (covers ${o.bbox.right - o.bbox.left + 1}×${o.bbox.bottom - o.bbox.top + 1} of ${img.width}×${img.height})` });
+        skipped.push({ label, reason: `background (covers ${o.bbox.right - o.bbox.left + 1}×${o.bbox.bottom - o.bbox.top + 1} of ${img.width}×${img.height}; raise maxShare if it's an object)` });
         return;
       }
       found.push({ label, source: src.label, crop: cropObject(img, o), obj: { label, source: ref || src.label, bbox: o.bbox, area: o.area } });

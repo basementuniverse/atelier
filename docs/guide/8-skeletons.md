@@ -1,10 +1,10 @@
 # Skeletons
 
-**Covers:** sharing one animation between characters, previewing motion for free, writing your own motions, and checking what came back.
+**Covers:** sharing one animation between characters, previewing motion for free, writing your own motions, checking what came back, fixing joints by hand, and animating a character at runtime as a cut-out.
 
 **Why use one:** `animate_from_prompt` asks a model to imagine a walk, so two characters walk differently, and a frame can come back in any pose. A skeleton says exactly where every joint goes on every frame. That gives you the same timing and stride across a cast, contact frames that land where QA expects them, and poses you can check *before* paying.
 
-**Status:** this needs PixelLab, and has been run live on two characters, where it worked well: both passed QA on one shared walk. PixelLab calls the endpoint a beta. There's no joint editor in the web app yet, so if an estimate is wrong, re-estimate or use `method: fit`.
+**Status:** drawing frames from a skeleton needs PixelLab, and has been run live on two characters, where it worked well: both passed QA on one shared walk. PixelLab calls the endpoint a beta. Cut-outs are free and local, and have played in a real game.
 
 ## How it works
 
@@ -44,6 +44,66 @@ The walk's contact frames are set for you, so `qa_report` knows which frames sho
 **"Almost duplicates" warnings:** PixelLab can leave a small step undrawn, so a frame holds. Redo that direction with a new `seed`. If it holds in the same place again, the motion's step there is too small: widen it with `skeleton_animate`, and redraw every direction so they stay one motion.
 
 **An estimate fails:** PixelLab's skeleton service has been seen returning an HTTP 500 now and then, at no charge. Claude is told which directions to run again.
+
+`qa_report` makes this check for you: it warns, with frame numbers, when a frame's limbs aren't where the skeleton put them. A warning like that usually means a new seed will fix it.
+
+## Recipe: fix joints by hand
+
+An estimate is usually right. When it isn't, or when you skipped it, ask for the skeleton editor:
+
+> Using Atelier, the `goblin`'s arms look swapped facing north. Open `human_pose` for it.
+
+Claude gives you a link. In the editor:
+
+- **Drag a joint** onto the body. Blue is the character's left, orange its right.
+- **Click a joint and use the arrow keys** to nudge it a pixel.
+- **Swap left and right** fixes a whole direction in one click.
+- **Play on this pose** tries a motion on your unsaved joints, so you can see the result before saving.
+- A dot beside a direction means you've changed it. **Reset** puts it back.
+
+Directions with no rest pose start from a typical body fitted to the sprite, so this works without `skeleton_estimate` and costs nothing. Frames already drawn don't change by themselves: Claude tells you which ones were drawn from the old joints, so you can redraw those that matter.
+
+## Recipe: animate at runtime with a cut-out
+
+A cut-out splits a character's still into parts on its bones, and the game moves the parts. It's free, needs no frames from a provider, and plays smoothly at any speed. Change a motion and you only export again.
+
+> Using Atelier, export `knight` as a cut-out with the walk and idle, and show me the parts.
+
+`export_cutout` needs rest poses and normalised stills. It returns a sheet with the parts in colours, the rest pose, and the walk, adds three items to the content list, and copies `exports/cutout-runtime.js`. `export_asset` repeats it from then on. Open the preview page to see every motion playing through the real `animation` package.
+
+In the game:
+
+```ts
+import ContentManager from '@basementuniverse/content-manager';
+import { MultiAnimation } from '@basementuniverse/animation';
+import { CutoutSprite } from './art/exports/cutout-runtime.js';
+
+const knight = new CutoutSprite(ContentManager.get('knight-cutout'), name => ContentManager.get(name), MultiAnimation);
+knight.direction = 'w';
+knight.play('walk');
+
+// each frame
+knight.update(dt);
+knight.draw(context, { x: 100, y: 100 }, 2);
+```
+
+Set `knight.direction` at any time and the walk carries on from the same point. `knight.play()` with no name goes back to the rest pose.
+
+**Frames or cut-out?**
+
+| | Frames (`animate_from_skeleton`) | Cut-out (`export_cutout`) |
+| --- | --- | --- |
+| Costs | Generations per direction | Nothing |
+| Looks | Redrawn each frame, so cloth and hair move | One drawing, bent at the joints |
+| Best for | Pixel art, small sprites | Painted art, large sprites, many motions |
+
+**What to expect:**
+
+- **Check the sheet.** Limbs rotate as flat pieces. On small pixel art, 1 px outlines break up when rotated, so judge it at your game's scale. A side view at 64 px is the hardest case.
+- **Coats and capes** go with the legs, because nothing tells the cut they're cloth.
+- **A wrong cut is often a wrong joint.** Fix it with `human_pose`, then export again.
+- **A limb hidden behind the body** borrows the other side's, a shade darker, so a side view still has two arms. Claude tells you when this happens.
+- **Effects aren't on the parts.** Outlines and shadows stay on the frames, so draw a ground shadow in the game.
 
 ## Recipe: write your own motion
 

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Project } from '../core/project.js';
 import type { AssetRecord } from '../core/schema.js';
+import { ATELIER_ROOT } from '../core/env.js';
 import type { ContentItem } from './export.js';
 
 const PACKAGES = ['content-manager', 'texture-atlas', 'sprite'] as const;
@@ -31,11 +32,12 @@ export function resolveScript(project: Project, pkg: string, fromDir: string): s
  */
 export function previewHtml(project: Project, asset: AssetRecord, items: ContentItem[], outDir: string): string {
   const config = project.config();
-  // Same content list, but the sheet is loaded from next to this file
+  // Same content list, but the sheets are loaded from next to this file
   const local = items.map(item =>
-    item.type === 'image' ? { ...item, args: [`./${asset.id}.png`] } : item
+    item.type === 'image' ? { ...item, args: [`./${String(item.args[0]).split('/').pop()}`] } : item
   );
-  const scripts = PACKAGES.map(p => `<script src="${resolveScript(project, p, outDir)}"></script>`).join('\n    ');
+  const cutout = items.some(i => i.name === `${asset.id}-cutout`);
+  const scripts = [...PACKAGES, ...(cutout ? ['animation'] : [])].map(p => `<script src="${resolveScript(project, p, outDir)}"></script>`).join('\n    ');
   const p = config.export.processors;
   // pixel art is enlarged with hard edges; painted styles are smoothed
   const smooth = project.styleGuide().render !== 'pixel';
@@ -52,6 +54,7 @@ export function previewHtml(project: Project, asset: AssetRecord, items: Content
       @media (prefers-color-scheme: dark) { :root { --bg: #18181a; --fg: #ececea; --muted: #9a9a96; --cell: #26262a; } }
       body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, sans-serif; }
       h1 { font-size: 18px; margin: 0 0 4px; }
+      h2 { font-size: 15px; margin: 16px 0 4px; }
       .meta { color: var(--muted); margin-bottom: 12px; }
       .controls { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
       canvas { image-rendering: ${rendering}; background: var(--cell); border-radius: 6px; max-width: 100%; }
@@ -71,11 +74,13 @@ export function previewHtml(project: Project, asset: AssetRecord, items: Content
     </div>
     <div id="error"></div>
     <canvas id="stage"></canvas>
+    ${cutout ? '<h2>Cut-out</h2><div class="meta">parts on bones, played by MultiAnimation through cutout-runtime.js</div><canvas id="cutout"></canvas>' : ''}
     <div><img class="sheet" src="./${asset.id}.png" alt="sheet" /></div>
+    ${cutout ? `<script>${fs.readFileSync(path.join(ATELIER_ROOT, 'web', 'cutout-runtime.js'), 'utf8').replace('export class', 'class').replace(/<\/script/g, '<\\/script')}\nwindow.CutoutSprite = CutoutSprite;</script>` : ''}
     <script>
       const CONTENT = ${JSON.stringify(local)};
       const ASSET = ${JSON.stringify({ id: asset.id, canvas: asset.canvas, pivot: asset.pivot, baselineY: asset.baselineY })};
-      const result = (window.__atelierPreview = { ok: false, sprites: 0, error: null });
+      const result = (window.__atelierPreview = { ok: false, sprites: 0, cutouts: 0, error: null });
 
       (async () => {
         try {
@@ -116,6 +121,47 @@ export function previewHtml(project: Project, asset: AssetRecord, items: Content
           // loaded like the game would: <id>-collision, relative to the sprite's origin
           const collision = CM.get(${JSON.stringify(`${asset.id}-collision`)});
           const labelW = 120, gap = 12, rowLabel = 18;
+          // the character again, moved by the game's own Animation package
+          const rig = CM.get(${JSON.stringify(`${asset.id}-cutout`)});
+          const cutouts = [];
+          if (rig) {
+            const MultiAnimation = window.BasementUniverseAnimation.MultiAnimation;
+            for (const animation of Object.keys(rig.animations)) {
+              for (const direction of Object.keys(rig.directions)) {
+                const sprite = new CutoutSprite(rig, name => CM.get(name), MultiAnimation);
+                sprite.direction = direction;
+                sprite.play(animation);
+                cutouts.push({ animation, direction, sprite });
+              }
+            }
+            result.cutouts = cutouts.length;
+          }
+          const cutoutCanvas = document.getElementById('cutout');
+
+          function drawCutouts(dt, s) {
+            const cc = cutoutCanvas.getContext('2d');
+            const cw = ASSET.canvas.width * s, ch = ASSET.canvas.height * s;
+            const anims = Object.keys(rig.animations), dirs = Object.keys(rig.directions);
+            cutoutCanvas.width = labelW + dirs.length * (cw + gap);
+            cutoutCanvas.height = rowLabel + anims.length * (ch + gap);
+            cc.imageSmoothingEnabled = ${smooth};
+            cc.fillStyle = getComputedStyle(document.body).color;
+            cc.font = '12px system-ui, sans-serif';
+            dirs.forEach((d, i) => cc.fillText(d, labelW + i * (cw + gap), 12));
+            anims.forEach((a, j) => cc.fillText(a, 4, rowLabel + j * (ch + gap) + 14));
+            for (const cell of cutouts) {
+              const x = labelW + dirs.indexOf(cell.direction) * (cw + gap);
+              const y = rowLabel + anims.indexOf(cell.animation) * (ch + gap);
+              if (playing.checked) cell.sprite.update(dt);
+              cc.strokeStyle = 'rgba(128,128,128,0.35)';
+              cc.strokeRect(x + 0.5, y + 0.5, cw - 1, ch - 1);
+              cell.sprite.draw(cc, { x: x + ASSET.pivot.x * s, y: y + ASSET.pivot.y * s }, s);
+              if (guides.checked) {
+                cc.fillStyle = 'rgba(229,72,77,0.8)';
+                cc.fillRect(x, y + (ASSET.baselineY + 1) * s, cw, 1);
+              }
+            }
+          }
 
           let last = performance.now();
           function frame(now) {
@@ -160,6 +206,7 @@ export function previewHtml(project: Project, asset: AssetRecord, items: Content
               }
               ctx.fillStyle = getComputedStyle(document.body).color;
             }
+            if (rig) drawCutouts(dt, s);
             requestAnimationFrame(frame);
           }
           requestAnimationFrame(frame);

@@ -66,7 +66,7 @@ export function fakeLudo(
     }
     if (path === '/assets/sprite/rotate') {
       return queue('rotateSprite', [
-        { url: serve(`rot-${n}.png`, await figurePng({ size: 64, canvas: size, facing: body.camera_rotation > 0 ? 'left' : 'right' })), camera_rotation: body.camera_rotation },
+        { url: serve(`rot-${n}.png`, await figurePng({ size: 64, canvas: size, facing: body.camera_rotation < 0 ? 'left' : 'right' })), camera_rotation: body.camera_rotation },
       ]);
     }
     if (path === '/assets/sprite/animate' || path === '/assets/sprite/animate-keyframes') {

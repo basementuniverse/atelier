@@ -80,7 +80,7 @@ describe('Ludo pipeline (mocked API)', () => {
     expect(r.pending).toEqual([]);
     const rotations = calls.filter(c => c.url.endsWith('/assets/sprite/rotate')).map(c => c.body.camera_rotation).sort((a, b) => a - b);
     // s is drawn; sw, w, nw, n are rotated; ne, e, se are mirrored
-    expect(rotations).toEqual([45, 90, 135, 180]);
+    expect(rotations).toEqual([-135, -90, -45, 180]);
     expect(Object.keys(project.framesOnDisk('hero', 'raw').stand).sort()).toEqual(['e', 'n', 'ne', 'nw', 's', 'se', 'sw', 'w']);
     expect(project.provenance('hero').map(e => e.op)).toEqual(['generate_image', 'generate_rotation']);
   });

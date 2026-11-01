@@ -79,7 +79,7 @@ export type LedgerEntry = {
   note?: string;
 };
 
-export type HumanKind = 'pick' | 'review' | 'mask';
+export type HumanKind = 'pick' | 'review' | 'mask' | 'pose';
 export type HumanStatus = 'pending' | 'done' | 'cancelled';
 
 export type HumanRequest = {

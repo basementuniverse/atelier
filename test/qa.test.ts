@@ -4,7 +4,7 @@ import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { Project } from '../src/core/project.js';
 import { cleanStrays, extractPaletteTo, importFrames, normaliseAsset, previewGif, quantiseAsset, retimeAnimation } from '../src/core/ops.js';
-import { qaReport, qaWalkCycle } from '../src/core/qa.js';
+import { hasBackdrop, qaReport, qaWalkCycle } from '../src/core/qa.js';
 import { extractPalette, offPaletteRatio, quantise, readPaletteFile, type RGB } from '../src/image/palette.js';
 import { blank, decode, encode } from '../src/image/raw.js';
 import { figure, figurePng, fillRect, tempDir, walkFrames } from './helpers.js';
@@ -165,5 +165,21 @@ describe('stray fragments', () => {
     expect(r.renormalised).toEqual(['walk']);
     expect((await qaReport(project, 'hero')).issues.filter(i => /specks/.test(i.message))).toEqual([]);
     expect(project.provenance('hero').map(e => e.op)).toContain('clean_strays');
+  });
+
+  it('catches a backdrop nobody took off (seen live: a dark panel behind a lantern passed every other check)', async () => {
+    const panel = blank(32, 32);
+    fillRect(panel, 3, 3, 26, 27, [30, 28, 34]);
+    expect(hasBackdrop(panel)).toBe(true);
+    // nearly opaque still counts: the live one was alpha 240 all over
+    for (let i = 3; i < panel.data.length; i += 4) if (panel.data[i]) panel.data[i] = 240;
+    expect(hasBackdrop(panel)).toBe(true);
+    expect(hasBackdrop(figure({ size: 32 }))).toBe(false);
+    expect(hasBackdrop(blank(32, 32))).toBe(false);
+
+    const project = await walkingAsset([await encode(panel), await encode(panel)]);
+    expect((await qaReport(project, 'hero')).issues.map(i => i.message).join()).toMatch(/2 frame\(s\) fill their whole box/);
+    project.updateAsset('hero', { kind: 'scene' });
+    expect((await qaReport(project, 'hero')).issues.map(i => i.message).join()).not.toMatch(/fill their whole box/);
   });
 });

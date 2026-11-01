@@ -24,9 +24,11 @@ import {
 } from '../src/core/skeleton.js';
 import { animateFromSkeleton, cameraPitch, createSkeleton, estimateRest, renderGuides, resolveSkeleton, setMotion } from '../src/core/rig.js';
 import { normaliseAsset } from '../src/core/ops.js';
+import { exportAsset } from '../src/export/export.js';
 import { collectPending } from '../src/core/pipeline.js';
 import { budgetStatus } from '../src/core/costs.js';
-import { qaReport, qaWalkCycle } from '../src/core/qa.js';
+import { FOLLOW_WARN, limbCoverage, qaReport, qaSkeletonFollow, qaWalkCycle } from '../src/core/qa.js';
+import { createPoseRequest, posePreview, submitRequest } from '../src/core/human.js';
 import { PixelLabClient, skeletonGenerations } from '../src/providers/pixellab.js';
 import { Providers } from '../src/providers/registry.js';
 import { blank, decode, encode, imageSize } from '../src/image/raw.js';
@@ -828,3 +830,157 @@ describe('MCP tools', () => {
     expect(r.isError).toBe(true);
   });
 });
+
+describe('skeleton QA', () => {
+  /** A frame with a pose's limbs drawn on it, 3 px wide */
+  function drawLimbs(pose: Joints, pad = 0) {
+    const img = blank(64 + pad * 2, 64 + pad * 2);
+    for (const side of ['LEFT', 'RIGHT']) {
+      for (const [a, b] of [['SHOULDER', 'ELBOW'], ['ELBOW', 'ARM'], ['HIP', 'KNEE'], ['KNEE', 'LEG']]) {
+        const [from, to] = [pose[`${side} ${a}`], pose[`${side} ${b}`]];
+        for (let t = 0; t <= 1; t += 0.02) {
+          fillRect(img, Math.floor(from.x + (to.x - from.x) * t) + pad - 1, Math.floor(from.y + (to.y - from.y) * t) + pad - 1, 3, 3, [90, 60, 40]);
+        }
+      }
+    }
+    return img;
+  }
+
+  async function drawn(frames: (pose: Joints, i: number, poses: Joints[]) => Joints, pad = 0) {
+    const project = new Project(tempDir());
+    project.init({ name: 'follow' });
+    project.createAsset({ id: 'hero', kind: 'character', description: 'd', canvas: { width: 64, height: 64 }, directions: ['w'] });
+    createSkeleton(project);
+    const rest = body(20);
+    project.updateAsset('hero', {
+      rig: { skeleton: 'humanoid', rest: { w: { animation: 'stand', size: { width: 64, height: 64 }, joints: rest, source: 'estimate' } } },
+      animations: { walk: { frames: 8, fps: 10, skeleton: { id: 'humanoid', animation: 'walk', pad } } },
+    });
+    const skeleton = project.skeleton('humanoid');
+    const poses = motionJoints(skeleton, skeleton.animations.walk, rest, { pitch: cameraPitch(project), direction: 'w' });
+    project.writeFrames('hero', 'raw', 'walk', 'w', await Promise.all(poses.map((p, i) => encode(drawLimbs(frames(p, i, poses), pad)))));
+    return project;
+  }
+
+  it('counts the limbs on the sprite, not the joints', () => {
+    const pose = body(20);
+    expect(limbCoverage(drawLimbs(pose), pose)).toBe(1);
+    expect(limbCoverage(blank(64, 64), pose)).toBe(0);
+    // the arms are off the sprite, though the elbows and hands of the other pose are near it
+    const moved = { ...pose, 'LEFT ARM': { x: 60, y: 10 }, 'RIGHT ARM': { x: 4, y: 10 } };
+    const share = limbCoverage(drawLimbs(pose), moved);
+    expect(share).toBeLessThan(0.8);
+    expect(share).toBeGreaterThan(0.4);
+  });
+
+  it('passes frames that follow their skeletons, in a margin too', async () => {
+    for (const pad of [0, 6]) {
+      const project = await drawn(p => p, pad);
+      const [report] = await qaSkeletonFollow(project, project.asset('hero'), 'walk');
+      expect(report.direction).toBe('w');
+      expect(report.coverage).toEqual(Array(8).fill(1));
+      expect(report.issues).toEqual([]);
+    }
+  });
+
+  it('flags a frame that ignored its pose, with the frame number', async () => {
+    const project = await drawn((p, i, poses) => (i === 2 ? poses[6] : p));
+    const report = await qaReport(project, 'hero');
+    const [follow] = report.skeleton;
+    expect(follow.coverage[2]).toBeLessThan(FOLLOW_WARN);
+    expect(follow.coverage.filter((_, i) => i !== 2)).toEqual(Array(7).fill(1));
+    expect(follow.issues[0].message).toMatch(/^frame\(s\) 2 left their pose/);
+    expect(report.issues.map(i => i.message).join()).toMatch(/left their pose/);
+  });
+
+  it('skips what it cannot compare', async () => {
+    const project = await drawn(p => p);
+    const asset = project.asset('hero');
+    expect(await qaSkeletonFollow(project, asset, 'stand')).toEqual([]);
+    project.updateAsset('hero', { animations: { walk: { frames: 6 } } });
+    expect(await qaSkeletonFollow(project, project.asset('hero'), 'walk')).toEqual([]);
+  });
+});
+
+describe('human_pose', () => {
+  async function posable() {
+    const project = new Project(tempDir());
+    project.init({ name: 'poses' });
+    project.createAsset({ id: 'hero', kind: 'character', description: 'd', canvas: { width: 64, height: 64 }, directions: ['s', 'w', 'n', 'e'], mirror: { e: 'w' } });
+    for (const d of ['s', 'w', 'n']) project.writeFrames('hero', 'raw', 'stand', d, [await figurePng({ size: 64 })]);
+    createSkeleton(project);
+    project.updateAsset('hero', { rig: { skeleton: 'humanoid', rest: { s: { animation: 'stand', size: { width: 64, height: 64 }, joints: body(20), source: 'estimate' } } } });
+    return project;
+  }
+  const drawn = (joints: Joints) => Object.fromEntries(Object.entries(joints).map(([k, j]) => [k, { x: j.x, y: j.y }]));
+
+  it('starts from the saved pose, or a typical body where there is none', async () => {
+    const project = await posable();
+    const req = await createPoseRequest(project, { assetId: 'hero', motion: 'walk' });
+    const poses = req.payload.poses as Record<string, { source: string; joints: Joints; image: string }>;
+    expect(Object.keys(poses)).toEqual(['s', 'w', 'n']); // e is a flip
+    expect(poses.s).toMatchObject({ source: 'estimate', image: 'art/assets/hero/raw/stand/s/0001.png' });
+    expect(poses.s.joints).toEqual(body(20));
+    expect(poses.w.source).toBe('new');
+    expect(Object.keys(poses.w.joints).sort()).toEqual([...JOINTS].sort());
+    await expect(createPoseRequest(project, { assetId: 'hero', motion: 'moonwalk' })).rejects.toThrow(/no animation/);
+    await expect(createPoseRequest(project, { assetId: 'hero', directions: ['up'] })).rejects.toThrow(/belong/);
+  });
+
+  it('previews a motion on joints that are not saved, through the real retargeting', async () => {
+    const project = await posable();
+    const req = await createPoseRequest(project, { assetId: 'hero', directions: ['s'] });
+    const joints = body(24);
+    const preview = posePreview(project, req, { direction: 's', joints: drawn(joints), motion: 'walk' });
+    const motion = project.skeleton('humanoid').animations.walk;
+    expect(preview.frames).toHaveLength(8);
+    expect(preview.fps).toBe(10);
+    expect(preview.frames[3]['LEFT KNEE'].y).toBeCloseTo(motionJoints(project.skeleton('humanoid'), motion, joints, { pitch: cameraPitch(project), direction: 's' })[3]['LEFT KNEE'].y);
+  });
+
+  it('saves what changed as human, keeps draw order, and leaves the rest alone', async () => {
+    const project = await posable();
+    project.updateAsset('hero', { rig: { rest: { s: { joints: { 'LEFT KNEE': { z: -3 } } } } } });
+    await normaliseAndExport(project);
+    const req = await createPoseRequest(project, { assetId: 'hero' });
+    const poses = req.payload.poses as Record<string, { joints: Joints }>;
+    const s = drawn(poses.s.joints);
+    s['LEFT KNEE'] = { x: 30, y: 44 };
+    const done = await submitRequest(project, req.id, { poses: { s, w: drawn(poses.w.joints) } });
+    expect(done.result).toMatchObject({ changed: ['s'], saved: ['s', 'w'], redraw: [] });
+    const rig = project.asset('hero').rig!;
+    expect(rig.rest.s.source).toBe('human');
+    expect(rig.rest.s.joints['LEFT KNEE']).toEqual({ x: 30, y: 44, z: -3 });
+    // accepted as it was: kept, but it isn't anyone's reading of the sprite
+    expect(rig.rest.w.source).toBe('fit');
+    expect(rig.rest.n).toBeUndefined();
+    expect(project.provenance('hero').at(-1)).toMatchObject({ op: 'human_pose', affectsExport: false });
+    expect(project.exportState('hero')).toMatchObject({ stale: false });
+  });
+
+  it('refuses a pose with joints missing, or a direction it did not ask about', async () => {
+    const project = await posable();
+    const req = await createPoseRequest(project, { assetId: 'hero', directions: ['s'] });
+    const s = drawn((req.payload.poses as Record<string, { joints: Joints }>).s.joints);
+    await expect(submitRequest(project, req.id, { poses: { n: s } })).rejects.toThrow(/doesn't cover/);
+    delete s.NECK;
+    await expect(submitRequest(project, req.id, { poses: { s } })).rejects.toThrow(/no NECK/);
+    expect(project.db().request(req.id)!.status).toBe('pending');
+  });
+
+  it('names the frames drawn from the old joints', async () => {
+    const project = await posable();
+    project.updateAsset('hero', { animations: { walk: { frames: 8, fps: 10, skeleton: { id: 'humanoid', animation: 'walk', pad: 0 } } } });
+    project.writeFrames('hero', 'raw', 'walk', 's', [await figurePng({ size: 64 })]);
+    const req = await createPoseRequest(project, { assetId: 'hero', directions: ['s'] });
+    const s = drawn((req.payload.poses as Record<string, { joints: Joints }>).s.joints);
+    s.NECK.x += 2;
+    const done = await submitRequest(project, req.id, { poses: { s } });
+    expect(done.result).toMatchObject({ redraw: ['walk/s'] });
+  });
+});
+
+async function normaliseAndExport(project: Project) {
+  await normaliseAsset(project, { assetId: 'hero', animation: 'stand' });
+  await exportAsset(project, 'hero');
+}

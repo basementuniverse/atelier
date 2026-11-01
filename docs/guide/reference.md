@@ -89,6 +89,7 @@ See [Skeletons](8-skeletons.md). `skeleton_estimate` and `animate_from_skeleton`
 | `hit_flash` | `<anim>-hit` variants | `colour`, `strength`, `animations` |
 | `silhouette` | `<anim>-silhouette` variants | `colour`, `opacity` |
 | `palette_swap` | A recolour (new asset, bake or variant) | `map`, `tolerance`, `hue`, `saturation`, `lightness`, `as`, `newId` |
+| `normal_map` | Normal maps for every frame, rebuilt by each normalise | `strength`, `bevel`, `detail`, `flipY`, `remove` |
 | `collision_shape` | A stored collision shape | `shape` (`feet` \| `box` \| `circle` \| `polygon`), `inset`, `set` |
 
 All effect tools take `remove: true` to undo.
@@ -100,6 +101,7 @@ All effect tools take `remove: true` to undo.
 | `human_pick` | The gallery | Choose a candidate |
 | `human_review` | The asset page | Approve, request changes or reject; adjust pivot, contacts and points |
 | `human_mask` | The mask painter | Paint the area an edit may change |
+| `human_pose` | The skeleton editor | Drag joints on each direction's still; try a motion on them |
 
 ## Jobs and money
 
@@ -116,6 +118,7 @@ All effect tools take `remove: true` to undo.
 | Tool | Does |
 | --- | --- |
 | `export_asset` | Sheet, content list and preview page for one asset |
+| `export_cutout` | A character as parts on bones, with motions baked for `CutoutSprite` (`animations`, `directions`, `overlap`, `samples`, `remove`); `export_asset` repeats it |
 | `export_project` | Every asset, plus a combined `exports/content.json` (`onlyApproved`) |
 
 ## Frame references

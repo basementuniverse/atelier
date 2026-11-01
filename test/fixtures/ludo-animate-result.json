@@ -1,0 +1,11 @@
+{
+  "spritesheet_url": "https://storage.googleapis.com/ludo-assets/api/33e568bd0d113b40cd7deb7a05fe908e.webp",
+  "video_url": "https://storage.googleapis.com/ludo-assets/api/d46795119ed5f32712f9f88ccbec1648.mp4",
+  "num_frames": 16,
+  "num_cols": 4,
+  "num_rows": 4,
+  "duration": 2.25,
+  "loop": true,
+  "out_of_frame": false,
+  "bad_loop": true
+}

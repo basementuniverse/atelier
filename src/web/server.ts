@@ -7,7 +7,7 @@ import type { Project } from '../core/project.js';
 import { ATELIER_ROOT, keyStatus, log } from '../core/env.js';
 import { balances } from '../core/balance.js';
 import { budgetStatus } from '../core/costs.js';
-import { cancelRequest, submitRequest } from '../core/human.js';
+import { cancelRequest, posePreview, submitRequest, type PoseStart } from '../core/human.js';
 import { listCandidates } from '../core/generate.js';
 import { normaliseAsset } from '../core/ops.js';
 import { qaReport } from '../core/qa.js';
@@ -169,9 +169,14 @@ export async function startWebServer(
         const candidates = req.kind === 'pick' ? (req.payload.candidates as string[]).map(rel => fileUrl(path.join(project.root, rel))) : undefined;
         const image = req.kind === 'mask' ? fileUrl(path.join(project.root, String(req.payload.image))) : undefined;
         const mask = req.kind === 'mask' && typeof req.result?.mask === 'string' ? fileUrl(path.join(project.root, req.result.mask)) : undefined;
+        if (req.kind === 'pose') {
+          const stills = Object.fromEntries(Object.entries(req.payload.poses as Record<string, PoseStart>).map(([d, p]) => [d, fileUrl(path.join(project.root, p.image))]));
+          return { ...req, stills, motions: Object.keys(project.skeleton(String(req.payload.skeleton)).animations) };
+        }
         return { ...req, candidates, image, mask };
       }
       if (!sub && method === 'POST') return submitRequest(project, id, body);
+      if (sub === 'preview' && method === 'POST' && req.kind === 'pose') return posePreview(project, req, body);
       if (sub === 'cancel' && method === 'POST') return { cancelled: cancelRequest(project, id) };
     }
 

@@ -2,7 +2,7 @@
 
 A local MCP server for producing 2D game art with AI. It owns everything that makes the art belong to *your* game: the style guide, the asset records, frame normalisation, QA and export to the `@basementuniverse` packages. Image generation is delegated to providers: PixelLab for pixel art, Ludo for painted and pre-rendered styles, and OpenAI as a fallback. Atelier routes each call by the style guide's `render` and records every call's cost.
 
-> **Status: Phases 0–2 built, Phase 3 under way, none of it fully run live.** Phase 0 built PixelLab characters and animations, local import, normalisation, contact sheets, export and preview. Phase 1 added:
+> **Status: Phases 0, 1 and 3 complete, Phase 2 built with one gate step left (a real Replicate layer split), Phase 4 started.** PixelLab, Ludo and OpenAI have run live, and exports have played in a real game. Phase 0 built PixelLab characters and animations, local import, normalisation, contact sheets, export and preview. Phase 1 added:
 >
 > - Ludo and OpenAI adapters, and routing between providers;
 > - a SQLite job queue, budgets and a cost ledger;
@@ -18,7 +18,9 @@ A local MCP server for producing 2D game art with AI. It owns everything that ma
 > - collision shapes;
 > - tilesets with `tile-map` export.
 >
-> Phase 3 has passed its gate live: shared skeletons with walk, run and idle templates, and `animate_from_skeleton` (PixelLab). The joint editor and the rest of skeleton QA are still to come.
+> Phase 3 added shared skeletons with walk, run and idle templates, `animate_from_skeleton` (PixelLab), a skeleton editor in the web app, and QA of how closely frames follow their skeleton.
+>
+> Phase 4 so far adds cut-out characters, moved at runtime through `@basementuniverse/animation`, and normal maps. 2D → 3D rotation is next.
 
 **Documentation:**
 

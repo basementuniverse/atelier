@@ -28,7 +28,16 @@ describe('OpenAI provider', () => {
   it('builds generation bodies from the style guide', () => {
     expect(
       OpenAIClient.generateBody({ prompt: 'chest', size: { width: 96, height: 64 }, n: 2 }, { model: 'gpt-image-2.5-flare', editModel: 'x', quality: 'low', background: 'transparent' })
-    ).toEqual({ model: 'gpt-image-2.5-flare', prompt: 'chest', n: 2, size: '1536x1024', quality: 'low', background: 'transparent', output_format: 'png' });
+    ).toEqual({ model: 'gpt-image-2.5-flare', prompt: expect.stringMatching(/^chest\. The subject alone, cut out on a fully transparent background/), n: 2, size: '1536x1024', quality: 'low', background: 'transparent', output_format: 'png' });
+  });
+
+  it('asks for a cut-out in words, because the parameter alone leaves a painted backdrop (seen live)', () => {
+    const style = { model: 'm', editModel: 'x', quality: 'low', background: 'transparent' } as const;
+    const req = { prompt: 'a lantern', size: { width: 64, height: 64 } };
+    expect(OpenAIClient.generateBody(req, style).prompt).toMatch(/no backdrop/);
+    // a scene or a tile wants its background
+    expect(OpenAIClient.generateBody({ ...req, transparent: false }, style)).toMatchObject({ prompt: 'a lantern', background: 'opaque' });
+    expect(OpenAIClient.generateBody(req, { ...style, background: 'auto' }).prompt).toBe('a lantern');
   });
 
   it('generates a prop (routed as the only configured provider) and records USD', async () => {
@@ -39,7 +48,7 @@ describe('OpenAI provider', () => {
     expect(calls[0].url).toBe('https://api.openai.com/v1/images/generations');
     expect(calls[0].headers?.Authorization).toBe('Bearer test-openai');
     expect(calls[0].body).toMatchObject({ model: 'gpt-image-2.5-flare', quality: 'high', background: 'transparent', size: '1536x1024' });
-    expect(calls[0].body.prompt).toBe('a wooden treasure chest. Style: storybook watercolour');
+    expect(calls[0].body.prompt).toMatch(/^a wooden treasure chest\. Style: storybook watercolour\. The subject alone/);
     const img = await decode(project.listFrameFiles('chest', 'raw', 'stand', 'default')[0]);
     expect([img.width, img.height]).toEqual([48, 32]);
     const [entry] = project.db().ledger();

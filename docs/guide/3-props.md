@@ -68,7 +68,7 @@ Paint or generate a whole scene, then cut every object out of it as a separate p
 
    > Show me which objects `extract_objects` would cut from `tavern` (dry run).
 
-   Pieces close together stay together (a candle and its flame). Specks are dropped. Anything covering most of the image is treated as background and skipped.
+   Pieces close together stay together (a candle and its flame). Specks are dropped. Anything covering most of the image is treated as background and skipped; raise `maxShare` if that was really an object.
 4. **Cut them out with names**, in the order the dry run listed them (reading order):
 
    > Extract them as props named **<bar, stool, stool-2, barrel, mug, candle>**, at scale **<0.5>**.

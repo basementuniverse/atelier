@@ -5,8 +5,11 @@ import { affectsExport, changedPaths, newId } from './project.js';
 import type { HumanRequest } from './db.js';
 import { listCandidates, primaryDirection, selectCandidate } from './generate.js';
 import { DEFAULT_STAND_ANIMATION, normaliseAsset } from './ops.js';
-import { Vec2 } from './schema.js';
-import { blank, decode, encode, imageSize } from '../image/raw.js';
+import { directionsToGenerate } from './directions.js';
+import { cameraPitch, resolveSkeleton, stillOf } from './rig.js';
+import { JOINTS, fitRest, motionJoints, type Joints } from './skeleton.js';
+import { Vec2, type RestPose } from './schema.js';
+import { alphaBBox, blank, decode, encode, imageSize } from '../image/raw.js';
 import { z } from 'zod';
 
 /**
@@ -34,6 +37,20 @@ export const MaskResult = z.object({
   /** PNG as a data URL, the size of the frame: painted (opaque, light) pixels = area to change */
   mask: z.string().regex(/^data:image\/png;base64,/, 'a PNG data URL'),
   note: z.string().optional(),
+});
+
+const Point = z.object({ x: z.number(), y: z.number() });
+
+export const PoseResult = z.object({
+  /** direction → joint label → position in the still's pixels */
+  poses: z.record(z.string(), z.record(z.string(), Point)),
+  note: z.string().optional(),
+});
+
+const PosePreview = z.object({
+  direction: z.string(),
+  joints: z.record(z.string(), Point),
+  motion: z.string(),
 });
 
 export function requestUrl(baseUrl: string, req: { id: string }): string {
@@ -100,6 +117,90 @@ export async function createMaskRequest(
   });
 }
 
+/** What a pose request hands the editor for one direction: the still, and joints to start from */
+export type PoseStart = { image: string; animation: string; size: { width: number; height: number }; joints: Joints; source: RestPose['source'] | 'new' };
+
+/**
+ * Ask the user to place a character's joints on each direction's still. A
+ * direction with no rest pose yet starts from a typical body fitted to the
+ * sprite, so the request works before any skeleton_estimate.
+ */
+export async function createPoseRequest(
+  project: Project,
+  opts: { assetId: string; skeletonId?: string; animation?: string; directions?: string[]; motion?: string; title?: string; focus?: string }
+): Promise<HumanRequest> {
+  const asset = project.asset(opts.assetId);
+  const skeleton = resolveSkeleton(project, asset, opts.skeletonId);
+  const directions = directionsToGenerate(asset, opts.directions);
+  if (!directions.length) throw new Error(`None of those directions belong to "${asset.id}" (${asset.directions.join(', ')}).`);
+  if (opts.motion && !skeleton.animations[opts.motion]) throw new Error(`Skeleton "${skeleton.id}" has no animation "${opts.motion}"`);
+  const pitch = cameraPitch(project);
+  const poses: Record<string, PoseStart> = {};
+  for (const direction of directions) {
+    const rest = asset.rig?.rest[direction];
+    const animation = rest?.animation ?? opts.animation ?? asset.defaultAnimation ?? DEFAULT_STAND_ANIMATION;
+    const file = stillOf(project, asset, animation, direction);
+    if (rest) {
+      poses[direction] = { image: project.rel(file), animation, size: rest.size, joints: rest.joints, source: rest.source };
+      continue;
+    }
+    const box = alphaBBox(await decode(file));
+    if (!box) throw new Error(`${project.rel(file)} is empty.`);
+    poses[direction] = { image: project.rel(file), animation, size: await imageSize(file), joints: fitRest(box, direction, pitch), source: 'new' };
+  }
+  return project.db().addRequest({
+    id: newId('hum'),
+    kind: 'pose',
+    assetId: asset.id,
+    title: opts.title ?? `Place the joints of ${asset.id}`,
+    payload: { skeleton: skeleton.id, poses, motion: opts.motion, focus: opts.focus },
+  });
+}
+
+/** A motion played on joints that haven't been saved yet: what the editor shows while dragging */
+export function posePreview(project: Project, req: HumanRequest, input: unknown): { frames: Joints[]; fps: number } {
+  const { direction, joints, motion: name } = PosePreview.parse(input);
+  const skeleton = project.skeleton(String(req.payload.skeleton));
+  const motion = skeleton.animations[name];
+  if (!motion) throw new Error(`Skeleton "${skeleton.id}" has no animation "${name}"`);
+  return { frames: motionJoints(skeleton, motion, joints, { pitch: cameraPitch(project), direction }), fps: motion.frames / motion.duration };
+}
+
+/** Save the poses that changed (and any that were new), as `source: human` */
+function applyPoses(project: Project, req: HumanRequest, input: unknown): Record<string, unknown> {
+  const r = PoseResult.parse(input);
+  const starts = req.payload.poses as Record<string, PoseStart>;
+  const assetId = req.assetId!;
+  const moved = (a: Joints, b: Record<string, { x: number; y: number }>) => JOINTS.some(j => Math.abs(a[j]?.x - b[j].x) > 0.01 || Math.abs(a[j]?.y - b[j].y) > 0.01);
+  const rest: Record<string, RestPose> = {};
+  const changed: string[] = [];
+  for (const [direction, joints] of Object.entries(r.poses)) {
+    const start = starts[direction];
+    if (!start) throw new Error(`This request doesn't cover direction "${direction}"`);
+    const missing = JOINTS.filter(j => !joints[j]);
+    if (missing.length) throw new Error(`The ${direction} pose has no ${missing.join(', ')}`);
+    const touched = moved(start.joints, joints);
+    if (touched) changed.push(direction);
+    else if (start.source !== 'new') continue;
+    rest[direction] = {
+      animation: start.animation,
+      size: start.size,
+      // the provider's draw order stays with the joint
+      joints: Object.fromEntries(JOINTS.map(j => [j, { ...start.joints[j], x: joints[j].x, y: joints[j].y }])),
+      source: touched ? 'human' : 'fit',
+    };
+  }
+  project.editAsset(assetId, { rig: { skeleton: String(req.payload.skeleton), rest } }, 'human_pose');
+  const asset = project.asset(assetId);
+  // a rig change leaves sprite sheets alone, but cut-out parts are cut along the joints
+  if (asset.cutout && changed.length) project.record({ assetId, op: 'human_pose', note: 'the cut-out follows these joints' });
+  // frames drawn from the old joints don't move by themselves
+  const redraw = Object.entries(asset.animations).flatMap(([name, spec]) =>
+    spec.skeleton ? changed.filter(d => project.listFrameFiles(assetId, 'raw', name, d).length).map(d => `${name}/${d}`) : []
+  );
+  return { skeleton: req.payload.skeleton, changed, saved: Object.keys(rest), redraw, note: r.note };
+}
+
 /** A painted mask as an opaque black/white PNG (white = change), with the share of the frame it covers */
 export async function normaliseMask(png: Buffer, size: { width: number; height: number }): Promise<{ png: Buffer; coverage: number }> {
   const img = await decode(png);
@@ -153,6 +254,8 @@ export async function submitRequest(project: Project, id: string, input: unknown
       affectsExport: false,
     });
     result = { mask: project.rel(file), coverage: Math.round(mask.coverage * 1000) / 1000, animation: p.animation, direction: p.direction, frame: p.frame, note: r.note };
+  } else if (req.kind === 'pose') {
+    result = applyPoses(project, req, input);
   } else {
     const r = ReviewResult.parse(input);
     const asset = project.asset(req.assetId!);
