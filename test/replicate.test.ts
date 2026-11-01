@@ -32,7 +32,7 @@ function setup(opts: Parameters<typeof fakeReplicate>[0] = {}, render: 'painted'
 
 describe('Replicate client', () => {
   it('maps the layered request onto the model input', () => {
-    const input = ReplicateClient.layersInput({ image: Buffer.from('x'), layers: 5, seed: 7 }, { layersModel: 'qwen/qwen-image-layered', mattingModel: 'bria/remove-background', goFast: true });
+    const input = ReplicateClient.layersInput({ image: Buffer.from('x'), layers: 5, seed: 7 }, { layersModel: 'qwen/qwen-image-layered', mattingModel: 'bria/remove-background', depthModel: 'x', goFast: true });
     expect(input).toMatchObject({ num_layers: 5, description: 'auto', go_fast: true, seed: 7, output_format: 'png' });
     expect(String(input.image)).toMatch(/^data:image\/png;base64,/);
   });
@@ -57,6 +57,23 @@ describe('Replicate client', () => {
     expect(calls[0].body.version).toBe('a'.repeat(64));
     expect(calls[0].headers?.Authorization).toBe('Bearer test-replicate');
     expect(sub.jobs).toEqual([{ jobId: 'rep1' }]);
+  });
+
+  it('waits out a rate limit on create, which started nothing', async () => {
+    const { fetchImpl, calls } = fakeReplicate();
+    let throttled = 2;
+    const limited = (async (input: string | URL, init?: RequestInit) => {
+      if (init?.method === 'POST' && throttled-- > 0) return new Response('{"detail":"Request was throttled.","status":429,"retry_after":0}', { status: 429 });
+      return fetchImpl(input, init);
+    }) as typeof fetch;
+    const client = new ReplicateClient({ apiKey: 'x', fetch: limited, pollInterval: 1, retryDelays: [1] });
+    const sub = await client.predict('bria/remove-background', { image: `data:image/png;base64,${(await figurePng({ size: 8 })).toString('base64')}` });
+    expect(sub.jobs).toEqual([{ jobId: 'rep1' }]);
+    expect(calls.filter(c => c.method === 'POST')).toHaveLength(1);
+
+    throttled = 99;
+    const giveUp = new ReplicateClient({ apiKey: 'x', fetch: limited, pollInterval: 1, retryDelays: [1], createRetries: 1 });
+    await expect(giveUp.predict('bria/remove-background', { image: 'x' })).rejects.toThrow(/HTTP 429/);
   });
 
   it('explains HTTP errors', async () => {
@@ -97,11 +114,19 @@ describe('decompose_layers (mocked Replicate)', () => {
   it('brings layers back to the source size when the model works at another', async () => {
     const { project, providers } = setup({ layerScale: 2 });
     const r = await decomposeLayers(project, providers, { assetId: 'tavern', image: await mockup(project), layers: 3, timeoutSec: 5 });
-    expect(r.warnings.join('\n')).toMatch(/resized to the source's 96×64/);
+    expect(r.warnings.join('\n')).toMatch(/came back at 192×128; scaled up to the source's 96×64\./);
     const [set] = listLayerSets(project, 'tavern');
     expect(set.layers).toHaveLength(3);
     const img = await decode(path.resolve(project.root, set.layers[2].file));
     expect([img.width, img.height]).toEqual([96, 64]);
+  });
+
+  it('gives half-size layers the source\'s detail back', async () => {
+    const { project, providers } = setup({ layerScale: 0.5 });
+    const r = await decomposeLayers(project, providers, { assetId: 'tavern', image: await mockup(project, 192, 128), timeoutSec: 5 });
+    expect(r.warnings.join('\n')).toMatch(/came back at 96×64; scaled up to the source's 192×128, with the source's detail put back where they match it \(\d+% of solid pixels\)/);
+    const [set] = listLayerSets(project, 'tavern');
+    expect(set).toMatchObject({ source: { width: 192, height: 128 }, returned: { width: 96, height: 64 } });
   });
 
   it('reports a failed prediction and expired outputs', async () => {
@@ -184,6 +209,42 @@ describe('extract_objects', () => {
     expect((await decode(set.files[0])).width).toBe(24);
     const picked = await selectCandidate(project, { assetId: 'barrel', genId: set.genId, index: 2 });
     expect(picked.direction).toBe('default');
+  });
+
+  it('skips faint objects: shadows, glows and ghosts of other layers', async () => {
+    const layers = async (w: number, h: number) => {
+      const crate = blank(w, h);
+      fillRect(crate, 4, 4, 12, 12, [150, 100, 50]);
+      const shadow = blank(w, h);
+      fillRect(shadow, 30, 10, 30, 20, [10, 10, 10]);
+      for (let i = 3; i < shadow.data.length; i += 4) if (shadow.data[i]) shadow.data[i] = 90;
+      return Promise.all([crate, shadow].map(encode));
+    };
+    const { project, providers } = setup({ layers });
+    await decomposeLayers(project, providers, { assetId: 'tavern', image: await mockup(project), layers: 2, timeoutSec: 5 });
+    const r = await extractObjects(project, { assetId: 'tavern', dryRun: true });
+    expect(r.objects.map(o => o.label)).toEqual(['layer 1 #1']);
+    expect(r.skipped).toEqual([{ label: 'layer 2 #1', reason: expect.stringMatching(/^faint \(0% solid/) }]);
+    const kept = await extractObjects(project, { assetId: 'tavern', dryRun: true, minSolid: 0 });
+    expect(kept.objects).toHaveLength(2);
+  });
+
+  it('keeps the copy closest to the source of an object on two layers', async () => {
+    // qwen drew the stool twice, one copy darker than the mockup
+    const layers = async (w: number, h: number) => {
+      const dark = blank(w, h);
+      fillRect(dark, 4, h - 20, 12, 12, [60, 40, 20]);
+      const lit = blank(w, h);
+      fillRect(lit, 4, h - 20, 13, 12, [150, 100, 50]);
+      const other = blank(w, h);
+      fillRect(other, 40, 4, 10, 10, [0, 0, 200]);
+      return Promise.all([dark, lit, other].map(encode));
+    };
+    const { project, providers } = setup({ layers });
+    await decomposeLayers(project, providers, { assetId: 'tavern', image: await mockup(project), layers: 3, timeoutSec: 5 });
+    const r = await extractObjects(project, { assetId: 'tavern', dryRun: true });
+    expect(r.objects.map(o => o.label)).toEqual(['layer 2 #1', 'layer 3 #1']);
+    expect(r.skipped).toEqual([{ label: 'layer 1 #1', reason: 'the same object as layer 2 #1, further from the source' }]);
   });
 
   it('cuts objects from any image with transparency, without layers', async () => {

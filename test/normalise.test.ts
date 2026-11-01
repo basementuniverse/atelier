@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { normaliseFrames } from '../src/image/normalise.js';
-import { alphaBBox, decode, flipAroundColumn } from '../src/image/raw.js';
-import { figure, figurePng, walkFrames } from './helpers.js';
+import { fitSequence } from '../src/image/fit.js';
+import { alphaBBox, blank, decode, encode, flipAroundColumn } from '../src/image/raw.js';
+import { figure, figurePng, fillRect, walkFrames } from './helpers.js';
 
 const canvas = { width: 48, height: 48 };
 const pivot = { x: 24, y: 44 };
@@ -68,5 +69,35 @@ describe('flipAroundColumn', () => {
     const after = alphaBBox(flipped)!;
     expect(after.bottom).toBe(before.bottom);
     expect((after.left + after.right) / 2).toBeCloseTo(48 - (before.left + before.right) / 2, 0);
+  });
+});
+
+describe('fitSequence', () => {
+  const box = async (w: number, h: number, top: number, height: number) => {
+    const img = blank(w, h);
+    fillRect(img, 40, top, 20, height, [200, 0, 0]);
+    return encode(img);
+  };
+  const size = { width: 32, height: 32 };
+
+  it('moves every frame the same way, so the motion stays', async () => {
+    const out = await fitSequence([await box(100, 100, 20, 60), await box(100, 100, 30, 60)], size, { kernel: 'lanczos3', pivotX: 16, baselineY: 29 });
+    const [a, b] = await Promise.all(out.map(async f => alphaBBox(await decode(f))!));
+    expect(b.top - a.top).toBeGreaterThanOrEqual(3); // 10 of 100 px, at about a third
+    expect(b.bottom).toBe(29); // the lowest frame stands on the baseline
+    expect(a.bottom).toBeLessThan(b.bottom);
+  });
+
+  it('takes its scale from a height, as far as the frames fit', async () => {
+    const tall = [await box(100, 100, 20, 60)];
+    const scaled = alphaBBox(await decode((await fitSequence(tall, size, { kernel: 'lanczos3', heightOf: 15 }))[0]))!;
+    expect(scaled.bottom - scaled.top + 1).toBeLessThanOrEqual(17);
+    const capped = alphaBBox(await decode((await fitSequence(tall, size, { kernel: 'lanczos3', heightOf: 500 }))[0]))!;
+    expect(capped.bottom - capped.top + 1).toBeLessThanOrEqual(30);
+  });
+
+  it('leaves frames of the right size alone', async () => {
+    const frames = [await box(32, 32, 2, 10)];
+    expect(await fitSequence(frames, size, { kernel: 'lanczos3' })).toBe(frames);
   });
 });

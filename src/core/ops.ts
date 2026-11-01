@@ -5,6 +5,9 @@ import { refreshNormals } from './normals.js';
 import type { AnimationSpec, AssetRecord, PixelLabProportions } from './schema.js';
 import { log, type ProviderName } from './env.js';
 import { ROUTES, type Providers } from '../providers/registry.js';
+import { LUDO_VIEW, type LudoViewPerspective } from '../providers/ludo.js';
+import type { MotionPreset } from '../providers/provider.js';
+import { largestSource, perspectiveFor } from './proxy.js';
 import { directionsToGenerate, fromProviderDirection, generatedDirections, toProviderDirection } from './directions.js';
 import {
   DEFAULT_STAND_ANIMATION,
@@ -197,6 +200,114 @@ export async function animateFromPrompt(project: Project, providers: Providers, 
   if (chosen === 'pixellab') return animatePixelLab(project, providers, asset, opts);
   if (chosen === 'ludo') return animateWithImageProvider(project, providers, asset, opts);
   throw new Error(`${chosen} can't animate. Use pixellab (characters) or ludo (any still).`);
+}
+
+export type TransferMotionOptions = {
+  assetId: string;
+  animation: string;
+  /** a preset id from motion_presets */
+  preset?: string;
+  /** or the URL of a clip to copy */
+  video?: string;
+  directions?: string[];
+  frames?: number;
+  /** seconds; default the preset's own length, so its timing is kept */
+  duration?: number;
+  /** the still pose to start from (default 'stand') */
+  fromAnimation?: string;
+  fps?: number;
+  mode?: AnimationSpec['mode'];
+  prompt?: string;
+  model?: string;
+  perspective?: LudoViewPerspective;
+  timeoutSec?: number;
+};
+
+/** Ludo's durations go in half seconds from 1 to 5 */
+const ludoDuration = (seconds: number) => Math.max(1, Math.min(5, Math.round(seconds * 2) / 2));
+
+/** The named motions, narrowed by words that must all appear. Free. */
+export async function findMotionPresets(project: Project, providers: Providers, search?: string): Promise<MotionPreset[]> {
+  const presets = await providers.choose(project, 'transfer-motion').motionPresets!();
+  const words = (search ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  return presets.filter(p => words.every(w => `${p.id} ${p.name} ${p.category} ${p.description ?? ''}`.toLowerCase().includes(w)));
+}
+
+/**
+ * The painted route for shared motions: one named motion on any character, per
+ * direction, from that direction's still. The image isn't the sheet's first
+ * frame, unlike animate_from_prompt, so frames come back larger than the canvas,
+ * and are fitted as a set to the size of the still.
+ */
+export async function animateTransferMotion(project: Project, providers: Providers, opts: TransferMotionOptions): Promise<OpResult> {
+  const asset = project.asset(opts.assetId);
+  const provider = providers.choose(project, 'transfer-motion');
+  if (!opts.preset === !opts.video) throw new Error('Give a preset (see motion_presets) or a video URL, not both.');
+  const presets = opts.preset ? await provider.motionPresets!() : [];
+  const preset = presets.find(p => p.id === opts.preset);
+  if (opts.preset && !preset) {
+    const close = presets.filter(p => p.id.includes(opts.preset!.split('_')[0])).slice(0, 8).map(p => p.id);
+    throw new Error(`No preset "${opts.preset}".${close.length ? ` Close: ${close.join(', ')}.` : ''} motion_presets lists them.`);
+  }
+  const from = opts.fromAnimation ?? DEFAULT_STAND_ANIMATION;
+  const dirs = directionsToGenerate(asset, opts.directions);
+  const warnings: string[] = [];
+  const sources: { dir: string; providerDir: string; view: string; image: Buffer }[] = [];
+  for (const d of dirs) {
+    const file = project.listFrameFiles(asset.id, 'raw', from, d)[0];
+    if (!file) throw new Error(`No raw/${from}/${d} pose to start from. Generate the still poses first (generate_character, or generate_image + generate_rotation).`);
+    const providerDir = toProviderDirection(d) ?? d;
+    // a motion can only be as sharp as its picture, and the frames are scaled down again
+    const image = await largestSource(project, asset, fs.readFileSync(file), warnings, 'Import a larger picture of the character as this still.');
+    sources.push({ dir: d, providerDir, view: LUDO_VIEW[providerDir], image });
+  }
+  const style = project.styleGuide();
+  const mode = opts.mode ?? asset.animations[opts.animation]?.mode ?? 'repeat';
+  const duration = opts.duration ?? (preset ? ludoDuration(preset.duration) : undefined);
+  const frames = opts.frames ?? 16;
+  project.updateAsset(asset.id, {
+    animations: {
+      [opts.animation]: {
+        frames: asset.animations[opts.animation]?.frames ?? frames,
+        fps: opts.fps ?? asset.animations[opts.animation]?.fps ?? 12,
+        mode,
+        action: opts.preset ? `preset:${opts.preset}` : `video:${opts.video}`,
+      },
+    },
+  });
+  const r = await runOp(project, providers, {
+    asset,
+    provider,
+    op: 'animate_transfer_motion',
+    kind: 'animation',
+    timeoutSec: opts.timeoutSec ?? 300,
+    note: `${opts.animation}: ${opts.preset ?? opts.video} (${dirs.join(', ')})`,
+    target: { stage: 'raw', animation: opts.animation, sheet: true },
+    extra: { animation: opts.animation, fromAnimation: from, fpsFromResult: opts.fps === undefined },
+    submit: () =>
+      submitEach(
+        sources,
+        async s => {
+          const sub = await provider.transferMotion!({
+            image: s.image,
+            preset: opts.preset,
+            direction: opts.preset ? s.view : undefined,
+            perspective: opts.preset ? (opts.perspective ?? perspectiveFor(project)) : undefined,
+            video: opts.video,
+            frames,
+            duration,
+            loop: mode === 'repeat',
+            pixel: style.render === 'pixel',
+            prompt: opts.prompt,
+            model: opts.model,
+          });
+          sub.jobs = sub.jobs.map(j => ({ ...j, direction: s.providerDir }));
+          return sub;
+        },
+        s => s.dir
+      ),
+  });
+  return { ...r, warnings: [...warnings, ...r.warnings] };
 }
 
 async function animatePixelLab(project: Project, providers: Providers, asset: AssetRecord, opts: AnimateOptions): Promise<OpResult> {
@@ -522,6 +633,10 @@ export type NormaliseResult = {
   effects?: string[];
 };
 
+/** A warning for frames that changed under a paid depth recipe */
+export const depthWarning = (missing: number) =>
+  `${missing} frame(s) have no depth, so their normals use the bevel for now. normal_map pays for those frames and keeps the rest.`;
+
 export async function normaliseAsset(
   project: Project,
   opts: { assetId: string; animation?: string; align?: 'set' | 'frame'; tolerance?: number }
@@ -587,7 +702,8 @@ export async function normaliseAsset(
   for (const d of fx.derived) {
     results.push({ animation: d.animation, direction: d.direction, frames: d.frames, derived: { from: d.from, variant: d.variant }, effects: fx.warnings[`${d.animation}/${d.direction}`] });
   }
-  await refreshNormals(project, asset.id, animations);
+  const normals = await refreshNormals(project, asset.id, animations);
+  if (normals.missing && results[0]) (results[0].effects ??= []).push(depthWarning(normals.missing));
   project.record({ assetId: asset.id, op: 'normalise_frames', note: animations.join(', ') });
   return results;
 }

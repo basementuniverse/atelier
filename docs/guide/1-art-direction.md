@@ -125,7 +125,7 @@ What each kind of image needs:
 
 - **Use the game's camera:** "three-quarter top-down view", "side view".
 - **Ask for a plain, flat background with no text** for anything you'll build a sprite from.
-- **For mockups, spread the objects out:** "objects clearly separated, not overlapping, even lighting". Overlaps and cast shadows make extraction harder.
+- **For mockups, keep the objects distinct:** clear shapes and even lighting help. Objects can touch or overlap, because `decompose_layers` paints in what's hidden, but you have to [name them](3-props.md#recipe-props-from-a-mockup).
 - **Draw at about game scale, or note the scale:** if a mockup's crate is 128 px and the game's is 32 px, you'll pass `scale: 0.25` when extracting.
 - **PixelLab's licence forbids** feeding PixelLab output into training another model (a LoRA, a trained Scenario style). Using it as a reference image in a prompt is fine.
 

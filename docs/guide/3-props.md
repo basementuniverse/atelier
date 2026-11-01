@@ -56,25 +56,34 @@ A flickering torch, a spinning coin or a bubbling cauldron: generate the still, 
 
 ## Recipe: props from a mockup
 
-Paint or generate a whole scene, then cut every object out of it as a separate prop. This needs a Replicate key (SETUP §4d), and costs about $0.03 plus $0.01 per layer.
+Paint or generate a whole scene, then cut every object out of it as a separate prop. This needs a Replicate key (SETUP §4d), and costs about $0.03 plus $0.01 per layer. It takes about 30 seconds, and objects that touch come apart, which a background removal can't do. The model even paints in what they hid: a stool that stood in front of a table comes out with all four legs.
 
 1. **Make the mockup.** See [Art direction](1-art-direction.md#reference-images-and-mockups-made-elsewhere) for tips: the game's camera angle, objects spread out, even lighting, no text. Save it as e.g. `art/style/refs/tavern.png`.
 2. **Split it into layers:**
 
-   > Using Atelier, decompose `art/style/refs/tavern.png` into **<6>** layers as a scene asset `tavern`, and show me the layers.
+   > Using Atelier, decompose `art/style/refs/tavern.png` into **<8>** layers as a scene asset `tavern`, described as "**<a wooden table, a round stool, a tall barrel, an iron-bound chest, stone floor and timber walls>**", and show me the layers.
 
-   `decompose_layers` creates the `tavern` scene asset and uses Replicate's layer model to split the image into full-size transparent layers, usually background, large furniture and small items. Use 4 layers for simple scenes and up to 8 for busy ones.
+   `decompose_layers` creates the `tavern` scene asset and uses Replicate's layer model to split the image into full-size transparent layers. **The description decides the split, so list everything you want apart, plus the background,** and ask for a layer or two more than you listed. Without one, objects that touch stay on one layer, and you get layers of faint ghosts instead.
+
+   Look at the sheet. If two things are still joined, run it again with another `seed`: seeds differ a lot, about $0.11 a try, and the same seed always gives the same split. Layers come in no fixed order. The model works at about 640×640 whatever you send, but Atelier puts the mockup's fine detail back. If it warns that fewer layers came back than you asked for, Replicate's safety filter dropped some, usually with nothing lost; check every object is there.
 3. **See what would be cut, without cutting:**
 
    > Show me which objects `extract_objects` would cut from `tavern` (dry run).
 
-   Pieces close together stay together (a candle and its flame). Specks are dropped. Anything covering most of the image is treated as background and skipped; raise `maxShare` if that was really an object.
+   Pieces close together stay together (a candle and its flame). Specks are dropped. Each skipped thing is listed with its reason:
+
+   - covering most of the image is **background**; raise `maxShare` if that was really an object;
+   - mostly see-through is **faint**: a shadow, a glow or the ghost of another layer; `minSolid: 0` keeps them;
+   - on two layers is **the same object**: the copy closest to your mockup is kept.
+
+   With several splits, name the one you want: `sources` takes `layers:<genId>/<n>`, and the default is the latest.
 4. **Cut them out with names**, in the order the dry run listed them (reading order):
 
    > Extract them as props named **<bar, stool, stool-2, barrel, mug, candle>**, at scale **<0.5>**.
 
    Each object becomes a single-direction prop asset, with a canvas of the object plus 2 px of padding, standing on its baseline.
 5. **Normalise, QA and export** them as usual. They'll match each other, because they came from one image.
+6. **Keep the room.** The background layer is a clean plate, with the objects painted out. To use it in the game, import it as its own asset: `import_frames` takes `art/assets/tavern/layers/<genId>/01.png` or whichever layer it was.
 
 **Options for `extract_objects`:**
 
@@ -83,8 +92,9 @@ Paint or generate a whole scene, then cut every object out of it as a separate p
 | `scale` | The mockup was drawn bigger or smaller than the game (128 px crates for a 32 px game: `0.25`) |
 | `mergeDistance` | Separate objects were merged (lower it) or one object was split (raise it) |
 | `minArea` | Small real objects were dropped as specks (lower it) |
+| `minSolid` | You want a shadow or a glow as a prop of its own (`0`) |
 | `maxShare` / `includeBackground` | You want the floor or wall layer too |
-| `sources` | Only some layers: `["layers:2", "layers:3"]` |
+| `sources` | Only some layers, or a split that isn't the latest: `["layers:2", "layers:<genId>/3"]` |
 | `into: "candidates"` + `targetAssetId` | You want a mockup object as a new look for an *existing* asset (then `candidate_select`) |
 | `prefix` | Automatic names (`tavern-obj-01`, …) instead of `names` |
 

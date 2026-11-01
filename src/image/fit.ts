@@ -28,6 +28,43 @@ export async function sharedFitScale(pngs: Buffer[], size: { width: number; heig
 }
 
 /**
+ * Frames of one motion onto a canvas, by one transform: fitting each alone would
+ * pulse in size and lose the bob and sway. Their shared content box stands
+ * bottom-centre. `heightOf` scales the set so its median frame is that tall (the
+ * character's still), as far as the box fits. Frames already at the right size
+ * are returned untouched.
+ */
+export async function fitSequence(pngs: Buffer[], size: { width: number; height: number }, opts: FitOptions & { heightOf?: number }): Promise<Buffer[]> {
+  const images = await Promise.all(pngs.map(png => decode(png)));
+  if (images.every(i => i.width === size.width && i.height === size.height)) return pngs;
+  const boxes = images.flatMap(img => alphaBBox(img) ?? []);
+  if (!boxes.length) return Promise.all(images.map(() => encode(blank(size.width, size.height))));
+  const box = {
+    left: Math.min(...boxes.map(b => b.left)),
+    top: Math.min(...boxes.map(b => b.top)),
+    right: Math.max(...boxes.map(b => b.right)),
+    bottom: Math.max(...boxes.map(b => b.bottom)),
+  };
+  const fill = opts.fill ?? 0.9;
+  const fits = Math.min((size.width * fill) / (box.right - box.left + 1), (size.height * fill) / (box.bottom - box.top + 1));
+  const heights = boxes.map(b => b.bottom - b.top + 1).sort((a, b) => a - b);
+  const wanted = opts.heightOf ? opts.heightOf / heights[Math.floor(heights.length / 2)] : fits;
+  let scale = opts.scale ?? Math.min(fits, wanted);
+  if (opts.scale === undefined && scale > 1 && opts.kernel === 'nearest') scale = Math.max(1, Math.floor(scale));
+  const pivotX = opts.pivotX ?? size.width / 2;
+  const baselineY = opts.baselineY ?? size.height - 1 - Math.round(size.height * 0.05);
+  const dx = Math.round(pivotX - ((box.left + box.right + 1) / 2) * scale);
+  const dy = baselineY + 1 - Math.round((box.bottom + 1) * scale);
+  return Promise.all(
+    images.map(async img => {
+      const out = blank(size.width, size.height);
+      blit(await resize(img, Math.max(1, Math.round(img.width * scale)), Math.max(1, Math.round(img.height * scale)), opts.kernel), out, dx, dy, 0);
+      return encode(out);
+    })
+  );
+}
+
+/**
  * Bring a provider image of any size onto a canvas of the size we asked for:
  * trim to the opaque content, scale it to fit (down, or up by whole steps for
  * nearest-neighbour), and stand it bottom-centre. Images already at the right

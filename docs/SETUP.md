@@ -112,10 +112,10 @@ Atelier then shows the prepaid amount minus the OpenAI spend it recorded for tha
 
 ### 4d. Replicate (taking mockups apart; background removal fallback)
 
-Replicate runs the models Atelier uses to split a mockup into layers (`qwen/qwen-image-layered`) and, when no other provider is set up for it, to remove backgrounds (`bria/remove-background`). It's pay as you go, billed by the run.
+Replicate runs the models Atelier uses to split a mockup into layers (`qwen/qwen-image-layered`), to measure depth for normal maps (`chenxwh/depth-anything-v2`) and, when no other provider is set up for it, to remove backgrounds (`bria/remove-background`). It's pay as you go, billed by the run.
 
 1. Go to <https://replicate.com> and sign in (GitHub or email).
-2. **Add billing.** Go to *Account → Billing* and add a payment method or prepaid credit. A layer split costs about $0.07 (4 layers); a background removal about $0.02.
+2. **Add billing.** Go to *Account → Billing* and add a payment method or prepaid credit. A layer split costs about $0.07 (4 layers); a background removal about $0.02; depth about $0.001 a frame. Under $5 of credit, Replicate allows only 6 runs a minute. Atelier waits for it, but anything done frame by frame goes slowly, so $5 or more is worth it.
 3. **Create a token.** Go to <https://replicate.com/account/api-tokens> → **Create token** → name it `atelier` → copy it.
 4. In `.env`: `REPLICATE_API_TOKEN=r8_...`
 
@@ -244,14 +244,14 @@ In a game with `render: painted`, the same request routes to Ludo:
 
 ### 7c. Taking a mockup apart (Phase 2, needs Replicate)
 
-This needs credit on the Replicate account. Without it, `decompose_layers` stops with `HTTP 402` and charges nothing. It's the last step of the Phase 2 gate, so keep `sources/<genId>/` from the first run.
+This needs credit on the Replicate account. Without it, `decompose_layers` stops with `HTTP 402` and charges nothing.
 
 Put a mockup or concept image of a scene in the game, e.g. `art/style/refs/tavern.png`, and ask Claude something like:
 
-> Using Atelier: decompose `art/style/refs/tavern.png` into layers as a scene asset `tavern`, show me what objects it would extract, then extract them as props with sensible names, normalise and export them.
+> Using Atelier: decompose `art/style/refs/tavern.png` into 8 layers as a scene asset `tavern`, described as "a wooden table, a round stool, a tall barrel, stone floor and timber walls", show me what objects it would extract, then extract them as props with sensible names, normalise and export them.
 
-1. `decompose_layers` creates the `tavern` scene asset and splits the image into layers (4 by default, up to 8), returning a sheet of them. Background, furniture and small props usually land on different layers.
-2. `extract_objects` with `dryRun` lists the objects it would cut out of the layers; anything covering most of the image is skipped as background. Pieces close together (a lamp and its flame) stay one object. Claude then extracts them for real, naming each one. Every object becomes a single-direction prop asset standing on its baseline.
+1. `decompose_layers` creates the `tavern` scene asset and splits the image into layers (4 by default, up to 8), returning a sheet of them. The description decides the split: list everything you want apart. If two things stay joined, try another seed.
+2. `extract_objects` with `dryRun` lists the objects it would cut out of the layers, and what it skipped and why: backgrounds, faint shadows and glows, and a second copy of an object. Pieces close together (a lamp and its flame) stay one object. Claude then extracts them for real, naming each one. Every object becomes a single-direction prop asset standing on its baseline.
 3. Normalise and export as usual. If the mockup was drawn bigger than the game, pass `scale` (e.g. 0.5) when extracting.
 
 To fix part of a frame, ask Claude to have you paint a mask: `human_mask` opens the mask painter, and the saved mask goes to `edit_image`.

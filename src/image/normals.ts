@@ -1,9 +1,12 @@
 import { blank, type Rgba } from './raw.js';
 
 /**
- * Normal maps from a sprite alone: no 3D, no model. The height of each pixel is
- * a rounded bevel in from the outline, which gives the form, plus its brightness,
- * which gives the surface detail. The normal is that height's slope.
+ * Normal maps from a sprite. The height of each pixel is a rounded bevel in from
+ * the outline, which gives the form, plus its brightness, which gives the surface
+ * detail. The normal is that height's slope. A depth image, where there is one,
+ * measures the form instead of suggesting it: the part nearest the camera stands
+ * `relief` px proud, and the bevel eases it back down to nothing at the outline,
+ * or the edge of the sprite would read as a cliff.
  */
 
 export type NormalOptions = {
@@ -13,11 +16,16 @@ export type NormalOptions = {
   bevel: number;
   /** how much brightness adds to the height, 0 to 1 */
   detail: number;
+  /** with a depth image: how far the nearest point stands out, in px */
+  relief?: number;
   /** green up (OpenGL, the default) or down (DirectX) */
   flipY: boolean;
 };
 
 export const NORMAL_DEFAULTS: NormalOptions = { strength: 2, bevel: 6, detail: 0.5, flipY: false };
+
+/** Defaults with a depth image, by the sprite's longer side: depth carries the form, so brightness can do less */
+export const depthDefaults = (size: number): Pick<NormalOptions, 'bevel' | 'detail' | 'relief'> => ({ bevel: Math.max(2, Math.round(size / 8)), detail: 0.25, relief: size / 2 });
 
 /** Distance in px from each pixel to the nearest transparent one, by two chamfer passes */
 function edgeDistance(img: Rgba): Float32Array {
@@ -41,23 +49,37 @@ function edgeDistance(img: Rgba): Float32Array {
   return d;
 }
 
+/** The nearest and furthest depth under the sprite: a model's depth is only relative, within one image */
+function depthRange(distance: Float32Array, depth: Rgba): { low: number; span: number } {
+  let low = 255;
+  let high = 0;
+  for (let i = 0; i < distance.length; i++) {
+    if (!distance[i]) continue;
+    low = Math.min(low, depth.data[i * 4]);
+    high = Math.max(high, depth.data[i * 4]);
+  }
+  return { low, span: Math.max(1, high - low) };
+}
+
 /** Each pixel's height: a quarter-circle profile up from the outline, in px, plus brightness */
-export function heightField(img: Rgba, opts: Pick<NormalOptions, 'bevel' | 'detail'>): Float32Array {
+export function heightField(img: Rgba, opts: Pick<NormalOptions, 'bevel' | 'detail' | 'relief'>, depth?: Rgba): Float32Array {
   const distance = edgeDistance(img);
   const out = new Float32Array(img.width * img.height);
+  const range = depth && depthRange(distance, depth);
   for (let i = 0; i < out.length; i++) {
     if (!distance[i]) continue;
     const t = Math.min(1, distance[i] / Math.max(1, opts.bevel));
     const [r, g, b] = [img.data[i * 4], img.data[i * 4 + 1], img.data[i * 4 + 2]];
-    out[i] = Math.sqrt(1 - (1 - t) ** 2) * opts.bevel + (opts.detail * (0.299 * r + 0.587 * g + 0.114 * b) * opts.bevel) / 255;
+    const near = depth && range ? (depth.data[i * 4] - range.low) / range.span : 0;
+    out[i] = Math.sqrt(1 - (1 - t) ** 2) * (opts.bevel + near * (opts.relief ?? 0)) + (opts.detail * (0.299 * r + 0.587 * g + 0.114 * b) * opts.bevel) / 255;
   }
   return out;
 }
 
-/** The normal map of a frame: transparent where the frame is, flat (128, 128, 255) under it */
-export function normalMap(img: Rgba, opts: NormalOptions = NORMAL_DEFAULTS): Rgba {
+/** The normal map of a frame: transparent where the frame is, flat (128, 128, 255) under it. `depth` is the frame's size, light = near. */
+export function normalMap(img: Rgba, opts: NormalOptions = NORMAL_DEFAULTS, depth?: Rgba): Rgba {
   const { width, height, data } = img;
-  const h = heightField(img, opts);
+  const h = heightField(img, opts, depth);
   const out = blank(width, height);
   // past the edge is the height of the pixel itself, or the outline would read as a cliff of its own
   const at = (x: number, y: number, own: number) => {

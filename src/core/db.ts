@@ -10,13 +10,13 @@ import type { ProviderName } from './env.js';
  * art/.atelier/atelier.db (gitignored). Uses node:sqlite, so no native build.
  */
 
-export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers' | 'tileset' | 'skeleton' | 'proxy';
+export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers' | 'tileset' | 'skeleton' | 'proxy' | 'depth';
 export type JobStatus = 'pending' | 'done' | 'failed' | 'cancelled';
 
 /** Where a job's images go when it finishes */
 export type JobTarget = {
-  /** raw frames, candidates/<genId>/ for picking later, or layers/<genId>/ (full-size, unfitted) */
-  stage: 'raw' | 'candidates' | 'layers';
+  /** raw frames, candidates/<genId>/ for picking later, layers/<genId>/ (full-size, unfitted) or depth/ */
+  stage: 'raw' | 'candidates' | 'layers' | 'depth';
   animation?: string;
   direction?: string;
   /** replace one frame (0-based) instead of the whole direction */
@@ -36,6 +36,10 @@ export type PendingOp = {
   jobs: { jobId: string; direction?: string }[];
   characterId?: string;
   animationGroupId?: string;
+  /** transfer motion: the animation whose still sets the frames' scale */
+  fromAnimation?: string;
+  /** transfer motion: take the fps from the length that comes back, which can be far from the one asked for */
+  fpsFromResult?: boolean;
   frameCount?: number;
   keepFirstFrame?: boolean;
   request: unknown;
@@ -45,8 +49,12 @@ export type PendingOp = {
   /** tileset: PixelLab's tileset id (GET /tilesets/{id} holds the tiles) and the terrain names to give them */
   tilesetId?: string;
   terrains?: string[];
-  /** layers: the image that was decomposed (project-relative) and its size, which every layer is brought to */
+  /** layers: the image that was decomposed (a project-relative path or frame reference) and its size, which every layer is brought to */
   source?: { file: string; width: number; height: number };
+  /** layers: how many were asked for */
+  layerCount?: number;
+  /** depth: the hash of the frame it was asked for, and that frame's size */
+  depth?: { hash: string; width: number; height: number };
   /** proxy: which step of the chain this is, and what it was built from (see core/proxy.ts) */
   proxy?: {
     step: 'image' | 'model' | 'stills';

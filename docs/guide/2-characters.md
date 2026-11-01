@@ -65,6 +65,22 @@ So for painted art, try the default first. The proxy suits `prerendered-3d` game
 - **Camera:** `perspective` defaults by the game's projection. `high` is nearly overhead.
 - **`proxy.redraw`** redraws the image as a 3D render first (0.5 credits). It's off because it put the character in an A-pose, arms out.
 
+## Recipe: the same motion on every painted character (Ludo)
+
+Ludo has 641 named motions: walks, runs, idles, sword combos, spells, zombie gaits. Each one goes on any character, so a whole cast can share a walk. This is the painted partner of [skeletons](8-skeletons.md), which are PixelLab-only.
+
+> Using Atelier, show me the walking motion presets.
+
+`motion_presets` is free. Ask with words ("sword idle", "run"), because the full list is long.
+
+> Animate `**<hero>**` with the preset `**<walk_heavy>**` as `walk`, then normalise it, run QA and show me the sheet.
+
+- **Cost:** about 2 credits a second, per direction that isn't flipped: 6 credits for a 3 s walk. It takes a minute or two per direction.
+- **Frames and length are Ludo's call.** Keep what comes back. Atelier sets `fps` from the length Ludo returns, which can be well under what you asked for, so pass `fps` if you have a pace in mind.
+- **Start from clean stills.** The motion is drawn from each direction's still. A blurry or blocky still has come back as a solid black silhouette, and Atelier warns when that happens: redo the still, then run that direction again with `directions`.
+- **`prompt`** adds a note: "keep the cape still".
+- **To copy a clip,** pass `video` with a URL instead of `preset`. It uses the `hydra` model, at 3 credits a second.
+
 ## Recipe: choose the look first
 
 Rather than accepting the first design, compare several:

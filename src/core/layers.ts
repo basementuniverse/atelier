@@ -10,7 +10,7 @@ import { readFrameRef } from './references.js';
 import type { Providers } from '../providers/registry.js';
 import { ReplicateClient } from '../providers/replicate.js';
 import { blank, blit, decode, encode, imageSize, resize, type Rgba } from '../image/raw.js';
-import { cropObject, findObjects, type FindObjectsOptions } from '../image/objects.js';
+import { cropObject, findObjects, type FindObjectsOptions, type FoundObject } from '../image/objects.js';
 import { contactSheet, type ContactRow } from '../image/sheet.js';
 
 /**
@@ -70,7 +70,7 @@ export async function ensureSceneAsset(project: Project, opts: { assetId: string
 }
 
 /** The image a layer or object operation works on: a frame reference, "layers:<genId>/<n>", or a path */
-function resolveImage(project: Project, asset: AssetRecord, ref?: string): { png: Buffer; file: string; label: string } {
+function resolveImage(project: Project, asset: AssetRecord, ref?: string): { png: Buffer; file: string; label: string; origin?: string } {
   if (ref?.startsWith('layers:')) {
     const m = ref.match(/^layers:(?:([^/]+)\/)?(\d+)$/);
     if (!m) throw new Error(`Layer references look like "layers:<genId>/<n>" or "layers:<n>" (latest set): ${ref}`);
@@ -80,7 +80,7 @@ function resolveImage(project: Project, asset: AssetRecord, ref?: string): { png
     const layer = set.layers.find(l => l.index === Number(m[2]));
     if (!layer) throw new Error(`Layer ${m[2]} doesn't exist (1–${set.layers.length})`);
     const file = path.resolve(project.root, layer.file);
-    return { png: fs.readFileSync(file), file: project.rel(file), label: `layer ${layer.index}` };
+    return { png: fs.readFileSync(file), file: project.rel(file), label: `layer ${layer.index}`, origin: set.source?.file };
   }
   if (ref) {
     const png = readFrameRef(project, asset, ref);
@@ -110,7 +110,10 @@ export type DecomposeOptions = {
   image?: string;
   /** 2–8, default 4 */
   layers?: number;
-  /** what the image shows (default: the asset description; the model captions it if empty) */
+  /**
+   * What the image shows (default: the asset description; the model captions it
+   * if empty). This decides the split: list every object to get one per layer.
+   */
   description?: string;
   seed?: number;
   provider?: ProviderName;
@@ -139,7 +142,7 @@ export async function decomposeLayers(project: Project, providers: Providers, op
     timeoutSec: opts.timeoutSec ?? 300,
     estimate: provider instanceof ReplicateClient ? provider.estimate(provider.style.layersModel, ReplicateClient.layersInput(req, provider.style), layers) : undefined,
     note: `${source.label} → ${layers} layers`,
-    extra: { source: { file: source.file, width: size.width, height: size.height } },
+    extra: { source: { file: source.file, width: size.width, height: size.height }, layerCount: layers },
     submit: () => provider.decomposeLayers!(req),
   });
 }
@@ -177,6 +180,8 @@ export type ExtractOptions = FindObjectsOptions & {
   scale?: number;
   /** keep objects that cover most of the image (default false) */
   includeBackground?: boolean;
+  /** objects with a smaller share of solid pixels are glows, shadows or ghosts of other layers (default 0.25; 0 keeps them) */
+  minSolid?: number;
   /** list what would be extracted, without writing anything */
   dryRun?: boolean;
 };
@@ -233,6 +238,28 @@ async function propFrame(project: Project, crop: Rgba, padding: number, scale: n
   return { canvas, baselineY, pivot, png: await encode(work) };
 }
 
+/** Share of two objects' pixels that they have in common */
+function overlap(a: FoundObject, b: FoundObject): number {
+  const seen = new Set(a.pixels);
+  const both = b.pixels.reduce((n, p) => n + (seen.has(p) ? 1 : 0), 0);
+  return both / (a.pixels.length + b.pixels.length - both);
+}
+
+/** Mean colour difference from the source over an object's solid pixels: how faithful this copy of it is */
+function distanceFrom(source: Rgba, layer: Rgba, obj: FoundObject): number {
+  let sum = 0;
+  let n = 0;
+  for (const p of obj.pixels) {
+    if (layer.data[p * 4 + 3] < 200) continue;
+    n++;
+    for (let c = 0; c < 3; c++) sum += Math.abs(layer.data[p * 4 + c] - source.data[p * 4 + c]);
+  }
+  return n ? sum / n / 3 : Infinity;
+}
+
+/** Two objects with this much of their pixels in common are the same thing, drawn on two layers */
+const SAME_OBJECT = 0.6;
+
 export async function extractObjects(project: Project, opts: ExtractOptions): Promise<ExtractResult> {
   const asset = project.asset(opts.assetId);
   const into = opts.into ?? 'assets';
@@ -245,11 +272,15 @@ export async function extractObjects(project: Project, opts: ExtractOptions): Pr
     sources = latest ? latest.layers.map(l => `layers:${latest.genId}/${l.index}`) : [''];
   }
 
-  const found: { label: string; source: string; crop: Rgba; obj: ExtractedObject }[] = [];
+  const found: { label: string; source: string; crop: Rgba; found: FoundObject; distance: number; obj: ExtractedObject }[] = [];
   const skipped: ExtractResult['skipped'] = [];
+  const minSolid = opts.minSolid ?? 0.25;
+  const origins = new Map<string, Rgba>();
   for (const ref of sources) {
     const src = resolveImage(project, asset, ref || undefined);
     const img = await decode(src.png);
+    if (src.origin && !origins.has(src.origin)) origins.set(src.origin, await decode(readFrameRef(project, asset, src.origin)));
+    const origin = src.origin ? origins.get(src.origin) : undefined;
     const objects = findObjects(img, opts);
     if (!objects.length) skipped.push({ label: src.label, reason: 'no objects' });
     objects.forEach((o, i) => {
@@ -258,8 +289,24 @@ export async function extractObjects(project: Project, opts: ExtractOptions): Pr
         skipped.push({ label, reason: `background (covers ${o.bbox.right - o.bbox.left + 1}×${o.bbox.bottom - o.bbox.top + 1} of ${img.width}×${img.height}; raise maxShare if it's an object)` });
         return;
       }
-      found.push({ label, source: src.label, crop: cropObject(img, o), obj: { label, source: ref || src.label, bbox: o.bbox, area: o.area } });
+      if (o.solid < minSolid) {
+        skipped.push({ label, reason: `faint (${Math.round(o.solid * 100)}% solid: a glow, a shadow or a ghost of another layer; lower minSolid to keep it)` });
+        return;
+      }
+      const distance = origin && origin.width === img.width && origin.height === img.height ? distanceFrom(origin, img, o) : Infinity;
+      found.push({ label, source: src.label, crop: cropObject(img, o), found: o, distance, obj: { label, source: ref || src.label, bbox: o.bbox, area: o.area } });
     });
+  }
+  // the model can draw one object on two layers: keep the copy closest to the source, or else the first
+  for (let i = 0; i < found.length; i++) {
+    for (let j = i + 1; j < found.length; j++) {
+      if (found[i].source === found[j].source || overlap(found[i].found, found[j].found) < SAME_OBJECT) continue;
+      const drop = found[j].distance < found[i].distance ? i : j;
+      skipped.push({ label: found[drop].label, reason: `the same object as ${found[drop === i ? j : i].label}, further from the source` });
+      found.splice(drop, 1);
+      i--;
+      break;
+    }
   }
 
   const smooth = project.styleGuide().render !== 'pixel';

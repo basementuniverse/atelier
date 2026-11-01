@@ -8,6 +8,9 @@ import { setNormalMap } from '../src/core/normals.js';
 import { exportAsset } from '../src/export/export.js';
 import { heightField, litFrame, normalMap, NORMAL_DEFAULTS } from '../src/image/normals.js';
 import { blank, decode, flipHorizontal, type Rgba } from '../src/image/raw.js';
+import { Providers } from '../src/providers/registry.js';
+import { BudgetError, budgetStatus } from '../src/core/costs.js';
+import { fakeReplicate } from './fakes.js';
 import { figurePng, tempDir } from './helpers.js';
 
 function disc(size = 33, radius = 14): Rgba {
@@ -158,5 +161,111 @@ describe('normal_map', () => {
     project.init({ name: 'none' });
     project.createAsset({ id: 'hero', kind: 'character', description: 'd', canvas: { width: 32, height: 32 }, directions: ['s'] });
     await expect(setNormalMap(project, { assetId: 'hero' })).rejects.toThrow(/normalise_frames/);
+  });
+});
+
+describe('normal maps from depth', () => {
+  function setup() {
+    const project = new Project(tempDir());
+    project.init({ name: 'test', render: 'painted' });
+    project.createAsset({ id: 'hero', kind: 'character', description: 'a hero', canvas: { width: 64, height: 64 }, directions: '4' });
+    const rep = fakeReplicate();
+    return { project, ...rep, providers: Providers.of({ replicate: rep.client }) };
+  }
+  async function frames(project: Project) {
+    for (const direction of ['s', 'w', 'n']) {
+      const file = path.join(project.root, `${direction}.png`);
+      fs.writeFileSync(file, await figurePng({ size: 64, colour: [100 + ['s', 'w', 'n'].indexOf(direction) * 40, 60, 60] }));
+      await importFrames(project, { assetId: 'hero', animation: 'stand', direction, files: [path.relative(project.root, file)] });
+    }
+    await normaliseAsset(project, { assetId: 'hero' });
+  }
+  const predictions = (calls: { method: string; url: string }[]) => calls.filter(c => c.method === 'POST' && c.url.endsWith('/predictions'));
+
+  it('uses a depth image as the form, and stays flat where the depth is', () => {
+    const img = disc(33, 14);
+    const dome = blank(33, 33);
+    const ramp = blank(33, 33);
+    for (let y = 0; y < 33; y++) {
+      for (let x = 0; x < 33; x++) {
+        const v = Math.round(255 * Math.max(0, 1 - Math.hypot(x - 16, y - 16) / 14));
+        dome.data.set([v, v, v, 255], (y * 33 + x) * 4);
+        ramp.data.set([x * 7, x * 7, x * 7, 255], (y * 33 + x) * 4);
+      }
+    }
+    const opts = { ...NORMAL_DEFAULTS, bevel: 2, detail: 0, relief: 16 };
+    expect(px(normalMap(img, opts), 10, 16)[0]).toBe(128); // the bevel has stopped rounding here
+    expect(px(normalMap(img, opts, dome), 10, 16)[0]).toBeLessThan(100); // a dome still falls away to the left
+    expect(px(normalMap(img, opts, ramp), 16, 16)[0]).toBeLessThan(100); // a surface rising to the right faces left
+  });
+
+  it('asks once per drawn frame, sends a grey-backed enlargement, and flips the rest', async () => {
+    const { project, providers, calls } = setup();
+    await frames(project);
+    const r = await setNormalMap(project, { assetId: 'hero', method: 'depth', timeoutSec: 5 }, providers);
+
+    expect(project.asset('hero').normalMap).toMatchObject({ method: 'depth' });
+    expect(predictions(calls)).toHaveLength(3); // s, w, n; e is a flip of w
+    const sent = await decode(Buffer.from(String(predictions(calls)[0].body.input.image).split(',')[1], 'base64'));
+    expect(sent.width).toBeGreaterThanOrEqual(518);
+    expect(px(sent, 0, 0)).toEqual([128, 128, 128, 255]);
+    expect(predictions(calls)[0].body.input.model_size).toBe('Large');
+    expect(r).toMatchObject({ frames: 4, missing: 0 });
+    expect(r.op?.done).toHaveLength(3);
+    expect(fs.readdirSync(project.storeDir('hero', 'depth'))).toHaveLength(3);
+    expect(project.listFrameFiles('hero', 'normals', 'stand', 'e')).toHaveLength(1);
+
+    const cost = budgetStatus(project).session.usd;
+    expect(cost).toBeCloseTo(3 * 4.2 * 0.00115, 5); // predict_time × the per-second price
+  });
+
+  it('never pays twice, and normalising stays free', async () => {
+    const { project, providers, calls } = setup();
+    await frames(project);
+    await setNormalMap(project, { assetId: 'hero', method: 'depth', timeoutSec: 5 }, providers);
+    const before = fs.readFileSync(project.listFrameFiles('hero', 'normals', 'stand', 's')[0]);
+
+    await normaliseAsset(project, { assetId: 'hero' });
+    expect(fs.readFileSync(project.listFrameFiles('hero', 'normals', 'stand', 's')[0]).equals(before)).toBe(true);
+    await setNormalMap(project, { assetId: 'hero', strength: 3, timeoutSec: 5 }, providers);
+    expect(predictions(calls)).toHaveLength(3);
+  });
+
+  it('falls back to the bevel for a changed frame, says so, and pays only for it', async () => {
+    const { project, providers, calls } = setup();
+    await frames(project);
+    await setNormalMap(project, { assetId: 'hero', method: 'depth', timeoutSec: 5 }, providers);
+
+    const file = path.join(project.root, 'new.png');
+    fs.writeFileSync(file, await figurePng({ size: 64, colour: [40, 160, 60] }));
+    await importFrames(project, { assetId: 'hero', animation: 'stand', direction: 's', files: ['new.png'] });
+    const results = await normaliseAsset(project, { assetId: 'hero' });
+    expect(results[0].effects?.join('\n')).toMatch(/1 frame\(s\) have no depth/);
+    expect(project.listFrameFiles('hero', 'normals', 'stand', 's')).toHaveLength(1);
+
+    await setNormalMap(project, { assetId: 'hero', timeoutSec: 5 }, providers);
+    expect(predictions(calls)).toHaveLength(4);
+  });
+
+  it('keeps what it paid for when the budget runs out, and carries on', async () => {
+    const { project, providers, calls } = setup();
+    await frames(project);
+    project.updateConfig({ budgets: { perSessionUsd: 0.008 } });
+    await expect(setNormalMap(project, { assetId: 'hero', method: 'depth', timeoutSec: 5 }, providers)).rejects.toThrow(BudgetError);
+    const paid = fs.readdirSync(project.storeDir('hero', 'depth')).length;
+    expect(paid).toBeGreaterThan(0);
+    expect(predictions(calls)).toHaveLength(paid);
+    project.updateConfig({ budgets: { perSessionUsd: 5 } });
+    await setNormalMap(project, { assetId: 'hero', timeoutSec: 5 }, providers);
+    expect(predictions(calls)).toHaveLength(3);
+  });
+
+  it('needs a provider, and takes its depth away with the normals', async () => {
+    const { project, providers } = setup();
+    await frames(project);
+    await expect(setNormalMap(project, { assetId: 'hero', method: 'depth' })).rejects.toThrow(/needs a provider/);
+    await setNormalMap(project, { assetId: 'hero', method: 'depth', timeoutSec: 5 }, providers);
+    await setNormalMap(project, { assetId: 'hero', remove: true });
+    expect(fs.existsSync(project.storeDir('hero', 'depth'))).toBe(false);
   });
 });

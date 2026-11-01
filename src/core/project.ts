@@ -22,7 +22,7 @@ export type FrameStage = 'raw' | 'frames';
  * has some), for walk QA and collision shapes. 'guides' holds the skeleton
  * drawn per frame (skeleton_render_guides).
  */
-export type FrameStore = FrameStage | 'unmirrored' | 'base' | 'guides' | 'normals';
+export type FrameStore = FrameStage | 'unmirrored' | 'base' | 'guides' | 'normals' | 'depth';
 
 export type ProvenanceEntry = {
   id: string;

@@ -5,6 +5,7 @@ import {
   stripUndefined,
   type Balance,
   type Capability,
+  type DepthRequest,
   type JobState,
   type LayersRequest,
   type Provider,
@@ -17,7 +18,8 @@ import type { Usage } from '../core/costs.js';
 /**
  * Client for Replicate's HTTP API (https://replicate.com/docs/reference/http).
  * Atelier uses it for the steps the image providers don't do well: layer
- * decomposition (qwen/qwen-image-layered) and matting (bria/remove-background).
+ * decomposition (qwen/qwen-image-layered), matting (bria/remove-background)
+ * and depth (chenxwh/depth-anything-v2).
  *
  * A prediction is created with POST /models/{owner}/{name}/predictions
  * (official models) or POST /predictions with a version ("owner/name:version"
@@ -31,6 +33,8 @@ export const REPLICATE_BASE_URL = 'https://api.replicate.com/v1';
 
 export const DEFAULT_LAYERS_MODEL = 'qwen/qwen-image-layered';
 export const DEFAULT_MATTING_MODEL = 'bria/remove-background';
+/** A community model, so a version is needed; pinned, since a new one could change the output */
+export const DEFAULT_DEPTH_MODEL = 'chenxwh/depth-anything-v2:b239ea33cff32bb7abb5db39ffe9a09c14cbc2894331d1ef66fe096eed88ebd4';
 
 const HINTS: Record<number, string> = {
   401: 'invalid API token (check REPLICATE_API_TOKEN in .env)',
@@ -49,24 +53,35 @@ export class ReplicateError extends ProviderError {
 /**
  * USD list prices (replicate.com model pages, 29 Oct 2026). qwen-image-layered
  * is $0.03 per run with go_fast ($0.07 without) plus $0.01 per output image;
- * bria/remove-background is $0.018 per output image.
+ * bria/remove-background is $0.018 per output image. depth-anything-v2 is billed
+ * by the second ($0.00115, list price 1 Nov 2026); before a run, 3 s is about its
+ * listed median of $0.0035.
  */
-export const REPLICATE_PRICES: Record<string, (input: Record<string, unknown>, outputs: number) => number> = {
+export const REPLICATE_PRICES: Record<string, (input: Record<string, unknown>, outputs: number, seconds?: number) => number> = {
   'qwen/qwen-image-layered': (input, outputs) => (input.go_fast === false ? 0.07 : 0.03) + 0.01 * outputs,
   'bria/remove-background': (_input, outputs) => 0.018 * outputs,
+  'chenxwh/depth-anything-v2': (_input, _outputs, seconds = 3) => 0.00115 * seconds,
 };
 
 /** Cost of a prediction from the price table, or undefined for a model it doesn't know */
-export function replicateUsage(model: string, input: Record<string, unknown>, outputs: number): Usage | undefined {
+export function replicateUsage(model: string, input: Record<string, unknown>, outputs: number, seconds?: number): Usage | undefined {
   const price = REPLICATE_PRICES[model.split(':')[0]];
   if (!price) return undefined;
-  const usd = price(input, outputs);
+  const usd = price(input, outputs, seconds);
   return { amount: usd, unit: 'usd', usd, estimated: true, note: `${model}: list price for ${outputs} output(s)` };
+}
+
+/** Cost of a finished prediction. Replicate bills what the model made, including layers the safety filter then dropped. */
+function usageOfPrediction(model: string, input: Record<string, unknown>, raw: Record<string, unknown>): Usage | undefined {
+  const metrics = (raw.metrics ?? {}) as Record<string, unknown>;
+  const outputs = typeof metrics.image_output_count === 'number' ? metrics.image_output_count : outputUrls(raw.output).length;
+  return replicateUsage(model, input, outputs, typeof metrics.predict_time === 'number' ? metrics.predict_time : undefined);
 }
 
 export type ReplicateStyleArgs = {
   layersModel: string;
   mattingModel: string;
+  depthModel: string;
   /** qwen-image-layered go_fast (cheaper and quicker) */
   goFast: boolean;
 };
@@ -78,6 +93,8 @@ export type ReplicateClientOptions = {
   /** ms between status checks */
   pollInterval?: number;
   retryDelays?: number[];
+  /** how many rate limited creates to wait out */
+  createRetries?: number;
 };
 
 const TERMINAL = new Set(['succeeded', 'failed', 'canceled']);
@@ -94,13 +111,14 @@ export function outputUrls(output: unknown): string[] {
 
 export class ReplicateClient implements Provider {
   readonly name = 'replicate' as const;
-  readonly capabilities: readonly Capability[] = ['remove-background', 'layers'];
+  readonly capabilities: readonly Capability[] = ['remove-background', 'layers', 'depth'];
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
   readonly pollInterval: number;
   private readonly retryDelays?: number[];
-  style: ReplicateStyleArgs = { layersModel: DEFAULT_LAYERS_MODEL, mattingModel: DEFAULT_MATTING_MODEL, goFast: true };
+  private readonly createRetries: number;
+  style: ReplicateStyleArgs = { layersModel: DEFAULT_LAYERS_MODEL, mattingModel: DEFAULT_MATTING_MODEL, depthModel: DEFAULT_DEPTH_MODEL, goFast: true };
 
   constructor(opts: ReplicateClientOptions) {
     this.apiKey = opts.apiKey;
@@ -108,6 +126,7 @@ export class ReplicateClient implements Provider {
     this.fetchImpl = opts.fetch ?? fetch;
     this.pollInterval = opts.pollInterval ?? 2000;
     this.retryDelays = opts.retryDelays;
+    this.createRetries = opts.createRetries ?? 6;
   }
 
   private async request(method: 'GET' | 'POST', endpoint: string, body?: unknown): Promise<unknown> {
@@ -131,6 +150,22 @@ export class ReplicateClient implements Provider {
   }
 
   /**
+   * POST a new prediction, waiting out rate limits. Accounts under $5 of credit
+   * may create 6 a minute with a burst of 1, and a 429 means nothing was started,
+   * so asking again can't pay twice.
+   */
+  private async create(endpoint: string, body: unknown): Promise<unknown> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.request('POST', endpoint, body);
+      } catch (err) {
+        if (!(err instanceof ReplicateError) || err.status !== 429 || attempt >= this.createRetries) throw err;
+        await new Promise(resolve => setTimeout(resolve, err.retryAfterMs ?? this.pollInterval));
+      }
+    }
+  }
+
+  /**
    * Start a prediction. "owner/name" runs an official model's latest version;
    * "owner/name:version" (or a bare 64-character version id) runs that version.
    */
@@ -138,7 +173,7 @@ export class ReplicateClient implements Provider {
     const [ref, version] = model.includes(':') ? model.split(':') : /^[0-9a-f]{64}$/.test(model) ? ['', model] : [model, undefined];
     const endpoint = version ? '/predictions' : `/models/${ref}/predictions`;
     const body = version ? { version, input } : { input };
-    const response = (await this.request('POST', endpoint, body)) as Record<string, unknown>;
+    const response = (await this.create(endpoint, body)) as Record<string, unknown>;
     const id = typeof response?.id === 'string' ? response.id : undefined;
     const status = String(response?.status ?? '');
     const finished = !id || TERMINAL.has(status);
@@ -148,7 +183,7 @@ export class ReplicateClient implements Provider {
       response,
       // a prediction that already finished (e.g. a cached result) is imported straight away
       jobs: finished ? [] : [{ jobId: id }],
-      usage: finished && status === 'succeeded' ? replicateUsage(model, input, outputUrls(response.output).length) : undefined,
+      usage: finished && status === 'succeeded' ? usageOfPrediction(model, input, response) : undefined,
     };
   }
 
@@ -176,7 +211,7 @@ export class ReplicateClient implements Provider {
     if (s === 'canceled') error ??= 'canceled';
     const model = typeof raw?.model === 'string' ? raw.model : '';
     const input = (raw?.input ?? {}) as Record<string, unknown>;
-    return { id, status, raw, error, usage: status === 'completed' ? replicateUsage(model, input, urls.length) : undefined };
+    return { id, status, raw, error, usage: status === 'completed' ? usageOfPrediction(model, input, raw) : undefined };
   }
 
   waitForJobs(jobIds: string[], timeoutMs: number, onProgress?: (done: number, total: number) => void) {
@@ -193,8 +228,11 @@ export class ReplicateClient implements Provider {
 
   /** Output files in order. Files served by api.replicate.com need the token; replicate.delivery URLs don't. */
   async resultImages(payload: unknown): Promise<ResultImage[]> {
+    const output = (payload as Record<string, unknown> | undefined)?.output;
+    // depth-anything-v2 also returns a false-colour picture of the depth, which is no use as data
+    const files = (output as { grey_depth?: unknown } | null | undefined)?.grey_depth ?? output;
     const out: ResultImage[] = [];
-    for (const url of outputUrls((payload as Record<string, unknown> | undefined)?.output)) {
+    for (const url of outputUrls(files)) {
       if (url.startsWith('data:')) {
         out.push({ png: Buffer.from(url.slice(url.indexOf(',') + 1), 'base64') });
         continue;
@@ -225,6 +263,10 @@ export class ReplicateClient implements Provider {
 
   async decomposeLayers(req: LayersRequest): Promise<Submitted> {
     return this.predict(this.style.layersModel, ReplicateClient.layersInput(req, this.style));
+  }
+
+  estimateDepth(req: DepthRequest): Promise<Submitted> {
+    return this.predict(this.style.depthModel, { image: dataUrl(req.image), model_size: 'Large' });
   }
 
   /** Matting. bria keeps the input's size and existing transparency (preserve_alpha). */

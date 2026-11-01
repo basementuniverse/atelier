@@ -30,6 +30,7 @@ describe('MCP server', () => {
       [
         // Phase 0
         'animate_from_prompt',
+        'animate_transfer_motion',
         'asset_collect',
         'asset_create',
         'asset_get',
@@ -41,6 +42,7 @@ describe('MCP server', () => {
         'export_cutout',
         'generate_character',
         'import_frames',
+        'motion_presets',
         'normal_map',
         'normalise_frames',
         'project_init',

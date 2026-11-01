@@ -2,7 +2,7 @@
 
 A local MCP server for producing 2D game art with AI. It owns everything that makes the art belong to *your* game: the style guide, the asset records, frame normalisation, QA and export to the `@basementuniverse` packages. Image generation is delegated to providers: PixelLab for pixel art, Ludo for painted and pre-rendered styles, and OpenAI as a fallback. Atelier routes each call by the style guide's `render` and records every call's cost.
 
-> **Status: Phases 0, 1 and 3 complete, Phase 2 built with one gate step left (a real Replicate layer split), Phase 4 started.** PixelLab, Ludo and OpenAI have run live, and exports have played in a real game. Phase 0 built PixelLab characters and animations, local import, normalisation, contact sheets, export and preview. Phase 1 added:
+> **Status: Phases 0–3 complete, Phase 4 built.** All four providers have run live, and exports have played in a real game. Phase 0 built PixelLab characters and animations, local import, normalisation, contact sheets, export and preview. Phase 1 added:
 >
 > - Ludo and OpenAI adapters, and routing between providers;
 > - a SQLite job queue, budgets and a cost ledger;
@@ -20,7 +20,7 @@ A local MCP server for producing 2D game art with AI. It owns everything that ma
 >
 > Phase 3 added shared skeletons with walk, run and idle templates, `animate_from_skeleton` (PixelLab), a skeleton editor in the web app, and QA of how closely frames follow their skeleton.
 >
-> Phase 4 so far adds cut-out characters, moved at runtime through `@basementuniverse/animation`, and normal maps. 2D → 3D rotation is next.
+> Phase 4 adds cut-out characters, moved at runtime through `@basementuniverse/animation`, normal maps, from a free bevel or measured depth, and 2D → 3D proxy rotation.
 
 **Documentation:**
 
@@ -92,7 +92,7 @@ Without `npm link`: `"command": "node", "args": ["/home/gordon/Projects/atelier/
 
 **Reference images:** the style guide's `references` (files in `art/style/`) are sent with every new image to the providers that take a style image: PixelLab stills and pro characters, Ludo and OpenAI. `references` on `generate_image`, `generate_variations` and `generate_character` adds images of the subject. With PixelLab, that turns a concept or an imported sprite into a character it can animate. `styleReferences` overrides the style list for one call.
 
-**Taking a mockup apart:** `decompose_layers` splits a mockup or concept image into RGBA layers (Replicate's qwen-image-layered), creating a `scene` asset for it. `extract_objects` then cuts each object out of the layers into its own prop asset (or into candidates for an existing asset), ready to normalise and export. `human_mask` has you paint the area of a frame that `edit_image` may change.
+**Taking a mockup apart:** `decompose_layers` splits a mockup or concept image into RGBA layers (Replicate's qwen-image-layered), creating a `scene` asset for it; name the objects in `description` to get one per layer. `extract_objects` then cuts each object out of the layers into its own prop asset (or into candidates for an existing asset), ready to normalise and export. `human_mask` has you paint the area of a frame that `edit_image` may change.
 
 `import_frames` brings in existing PNGs or slices a sprite sheet, so steps 5–7 work on art from anywhere. `edit_image`, `remove_background`, `quantise_palette`, `palette_extract`, `animate_retime` and `preview_gif` work on any asset.
 
@@ -153,6 +153,6 @@ Logs go to stderr only, because stdout is the MCP transport.
 - **Ludo** (`https://api.ludo.ai/api`, `Authorization: ApiKey …`, Pro/Studio plans). Images, edits, background removal, camera rotation, and sprite animation (`frame_size: -9`, so frames line up with the input), as async jobs that report `credits_charged`.
 - **OpenAI** (`/v1/images/generations`, `/v1/images/edits`). `gpt-image-2.5-flare` / `-sunburst` (transparent backgrounds), synchronous, costed from token usage.
 - **PixelLab tilesets:** `/create-tileset` (or `/create-tileset-sidescroller`), polled through `/background-jobs/{id}`, tiles read from `GET /tilesets/{id}`.
-- **Replicate** (`https://api.replicate.com/v1`, `Authorization: Bearer …`). Predictions for `qwen/qwen-image-layered` (layers) and `bria/remove-background` (matting), polled through `/predictions/{id}`, costed from list prices. Models are set in `providerStyle.replicate`.
+- **Replicate** (`https://api.replicate.com/v1`, `Authorization: Bearer …`). Predictions for `qwen/qwen-image-layered` (layers), `bria/remove-background` (matting) and `chenxwh/depth-anything-v2` (depth for normal maps), polled through `/predictions/{id}`, costed from list prices. Models are set in `providerStyle.replicate`.
 
 Raw requests, responses and job payloads are saved under `sources/`, so any mismatch with a live API is easy to see. SPEC.md §9 lists what still has to be confirmed live.

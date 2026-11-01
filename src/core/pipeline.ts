@@ -17,14 +17,17 @@ import {
   parseCharacterZip,
 } from '../providers/pixellab.js';
 import { redactImages } from '../providers/images.js';
-import { alphaBBox, decode, encode, flipAroundColumn, flipHorizontal, imageSize, resize } from '../image/raw.js';
+import { alphaBBox, decode, encode, flipAroundColumn, flipHorizontal, imageSize, resize, type Rgba } from '../image/raw.js';
 import sharp from 'sharp';
-import { fitToCanvas, sharedFitScale } from '../image/fit.js';
+import { fitSequence, fitToCanvas, sharedFitScale } from '../image/fit.js';
 import { sliceGrid } from '../image/sheet.js';
+import { restoreDetail } from '../image/detail.js';
 import { mirrorWarning } from './mirror.js';
 import { importTilesetOp } from './tiles.js';
 import { importEstimate } from './rig.js';
 import { importProxyStep, sha256 } from './proxy.js';
+import { readFrameRef } from './references.js';
+import { importDepth } from './normals.js';
 
 /**
  * How provider work is tracked and how results land on disk. Every generation:
@@ -395,11 +398,14 @@ async function importOp(
   if (op.kind === 'proxy') {
     return [...warnings, ...(await importProxyStep(project, provider, assetId, op, ok))];
   }
+  if (op.kind === 'depth') {
+    return [...warnings, ...(await importDepth(project, provider, assetId, op, ok))];
+  }
   return [...warnings, ...(await importImages(project, provider, assetId, op, ok))];
 }
 
 /** Results of finished jobs, each tagged with the job's direction when the image itself has none */
-async function resultsOf(provider: Provider, op: PendingOp, jobs: JobState[]): Promise<ResultImage[]> {
+export async function resultsOf(provider: Provider, op: PendingOp, jobs: JobState[]): Promise<ResultImage[]> {
   const out: ResultImage[] = [];
   for (const job of jobs) {
     const jobDir = op.jobs.find(j => j.jobId === job.id)?.direction;
@@ -499,6 +505,14 @@ async function importSheetAnimation(project: Project, provider: Provider, assetI
   const warnings: string[] = [];
   const asset = project.asset(assetId);
   const anim = op.animation ?? op.target?.animation ?? 'anim';
+  const style = project.styleGuide();
+  const ws = style.resolution.workingScale;
+  for (const job of jobs) {
+    const flags = provider.jobPayload(job) as { bad_loop?: unknown; out_of_frame?: unknown } | undefined;
+    const label = op.jobs.find(j => j.jobId === job.id)?.direction ?? job.id;
+    if (flags?.bad_loop) warnings.push(`${provider.name} says ${anim} (${label}) doesn't loop cleanly: check the seam.`);
+    if (flags?.out_of_frame) warnings.push(`${provider.name} says ${anim} (${label}) leaves the frame.`);
+  }
   for (const r of await resultsOf(provider, op, jobs)) {
     const ours = r.direction ? fromProviderDirection(r.direction, asset.directions) ?? (asset.directions.includes(r.direction) ? r.direction : undefined) : op.target?.direction;
     if (!ours) {
@@ -509,14 +523,43 @@ async function importSheetAnimation(project: Project, provider: Provider, assetI
     const cells = r.sheet
       ? await sliceGrid(r.png, { columns: r.sheet.columns, rows: r.sheet.rows }, { count: r.sheet.count })
       : [r.png];
-    const frames: Buffer[] = [];
-    for (const c of cells) frames.push(await fitForAsset(project, asset, c));
+    // the character's still sets the scale, so a motion doesn't change its size
+    const still = op.fromAnimation ? project.listFrameFiles(assetId, 'raw', op.fromAnimation, ours)[0] : undefined;
+    const stillImage = still ? await decode(still) : undefined;
+    const box = stillImage ? alphaBBox(stillImage) : undefined;
+    // seen live: a walk came back as a black silhouette, with a good motion, and Ludo reported no failure
+    if (stillImage && brightness(await decode(cells[0])) < brightness(stillImage) / 4) {
+      warnings.push(`${anim} (${ours}) came back far darker than its still, probably a black silhouette. Run this direction again, from a clean still.`);
+    }
+    const frames = await fitSequence(cells, workingSize(project, asset), {
+      kernel: style.resolution.downscaleKernel,
+      pivotX: (asset.pivot.x + 0.5) * ws,
+      baselineY: Math.round((asset.baselineY + 1) * ws) - 1,
+      heightOf: box ? box.bottom - box.top + 1 : undefined,
+    });
     project.writeFrames(assetId, 'raw', anim, ours, frames);
   }
   const counts = Object.values(project.framesOnDisk(assetId, 'raw')[anim] ?? {}).map(f => f.length);
   if (counts.length) ensureAnimation(project, assetId, anim, Math.max(...counts));
+  if (op.fpsFromResult && counts.length) {
+    const lengths = jobs.flatMap(j => Number((provider.jobPayload(j) as { duration?: unknown } | undefined)?.duration) || []).sort((a, b) => a - b);
+    const length = lengths[Math.floor(lengths.length / 2)];
+    if (length) project.updateAsset(assetId, { animations: { [anim]: { fps: Math.max(1, Math.round(Math.max(...counts) / length)) } } });
+  }
   await applyMirror(project, project.asset(assetId), 'raw', anim);
   return warnings;
+}
+
+/** Mean brightness of an image's opaque pixels */
+function brightness(img: Rgba): number {
+  let sum = 0;
+  let n = 0;
+  for (let i = 0; i < img.data.length; i += 4) {
+    if (img.data[i + 3] <= 128) continue;
+    sum += (img.data[i] + img.data[i + 1] + img.data[i + 2]) / 3;
+    n++;
+  }
+  return n ? sum / n : 0;
 }
 
 /** One layer of a decomposition, as listed in layers/<genId>/layers.json */
@@ -531,8 +574,9 @@ export type LayerInfo = {
 
 /**
  * Layer decomposition: every layer is kept full-size and aligned with the
- * source image (resized back to it if the model worked at another size), in
- * layers/<genId>/, never fitted to the asset canvas.
+ * source image, in layers/<genId>/, never fitted to the asset canvas. The model
+ * works at a smaller size, so layers are scaled back up and take the source's
+ * fine detail wherever they still show what it shows (image/detail.ts).
  */
 async function importLayers(project: Project, provider: Provider, assetId: string, op: PendingOp, jobs: JobState[]): Promise<string[]> {
   const warnings: string[] = [];
@@ -543,13 +587,20 @@ async function importLayers(project: Project, provider: Provider, assetId: strin
   const dir = project.layersDir(assetId, op.id);
   fs.mkdirSync(dir, { recursive: true });
   const layers: LayerInfo[] = [];
-  let resized = false;
+  let returned: { width: number; height: number } | undefined;
+  const restored: number[] = [];
   for (let i = 0; i < results.length; i++) {
     saveSource(project, assetId, op.id, `layer-${String(i + 1).padStart(2, '0')}.png`, results[i].png);
     let img = await decode(results[i].png);
     if (op.source && (img.width !== op.source.width || img.height !== op.source.height)) {
+      const low = (returned = { width: img.width, height: img.height });
       img = await resize(img, op.source.width, op.source.height, kernel);
-      resized = true;
+      const source = await decode(readFrameRef(project, project.asset(assetId), op.source.file));
+      if (low.width < source.width && source.width === img.width && source.height === img.height) {
+        const r = await restoreDetail(img, source, low.width, low.height, kernel);
+        img = r.image;
+        restored.push(r.restored);
+      }
     }
     const file = path.join(dir, `${String(i + 1).padStart(2, '0')}.png`);
     fs.writeFileSync(file, await encode(img));
@@ -557,12 +608,19 @@ async function importLayers(project: Project, provider: Provider, assetId: strin
     for (let p = 3; p < img.data.length; p += 4) if (img.data[p] > 8) visible++;
     layers.push({ index: i + 1, file: project.rel(file), coverage: Math.round((visible / (img.width * img.height)) * 1000) / 1000, bbox: alphaBBox(img) });
   }
-  if (resized && op.source) warnings.push(`Layers came back at another size; resized to the source's ${op.source.width}×${op.source.height}.`);
+  if (returned && op.source) {
+    const share = Math.round((restored.reduce((a, b) => a + b, 0) / (restored.length || 1)) * 100);
+    const detail = restored.length ? `, with the source's detail put back where they match it (${share}% of solid pixels)` : '';
+    warnings.push(`Layers came back at ${returned.width}×${returned.height}; scaled up to the source's ${op.source.width}×${op.source.height}${detail}.`);
+  }
+  if (op.layerCount && results.length < op.layerCount) {
+    warnings.push(`Asked for ${op.layerCount} layers and got ${results.length}. Replicate's safety filter drops layers it flags, even harmless ones (its logs are in sources/${op.id}/). If an object is missing, run it again with another seed.`);
+  }
   const empty = layers.filter(l => !l.bbox).map(l => l.index);
   if (empty.length) warnings.push(`Layer(s) ${empty.join(', ')} are empty.`);
   fs.writeFileSync(
     path.join(dir, 'layers.json'),
-    JSON.stringify({ genId: op.id, provider: op.provider, source: op.source, createdAt: op.createdAt, layers }, null, 2) + '\n'
+    JSON.stringify({ genId: op.id, provider: op.provider, source: op.source, returned, createdAt: op.createdAt, layers }, null, 2) + '\n'
   );
   return warnings;
 }

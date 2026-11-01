@@ -2,14 +2,14 @@
 
 These pages teach you to use Atelier, from your first character to a finished, exported tileset. Read them in order the first time. After that, use them as recipes: each page opens with what it covers and gives prompts you can copy.
 
-> **Covers Phases 0–4** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, cut-outs, normal maps, 3D proxy rotation, export). PixelLab, Ludo and OpenAI have been run live and the exports played in a real game. Replicate hasn't run a layer split yet, so `decompose_layers` may hit a response-format detail that needs fixing; SETUP.md §7 explains what to do then. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
+> **Covers Phases 0–4** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, cut-outs, normal maps, 3D proxy rotation, export). All four providers have been run live and the exports played in a real game. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
 
 **Before you start:** install Atelier, add at least one API key and connect it to Claude, following [SETUP.md](../SETUP.md) steps 1–6.
 
 | # | Page | You'll learn to |
 | --- | --- | --- |
 | 1 | [Art direction](1-art-direction.md) | Set up a game's look: style guide, palette, reference images, mockups, budgets |
-| 2 | [Characters](2-characters.md) | Generate a character in every direction, animate it, start from your own concept art |
+| 2 | [Characters](2-characters.md) | Generate a character in every direction, animate it, share motions, start from your own concept art |
 | 3 | [Props, items and scenes](3-props.md) | Make a matching set of props and icons, and cut props out of a mockup |
 | 4 | [Tilesets](4-tilesets.md) | Generate autotiling terrain, platform tiles and single tiles, or import a sheet |
 | 5 | [Finishing touches](5-finishing.md) | Add outlines, shadows, hit flashes, silhouettes, recolours, collision shapes and normal maps |
@@ -31,7 +31,7 @@ These pages teach you to use Atelier, from your first character to a finished, e
 | PixelLab | Pixel art: characters in 4 or 8 directions, animation, tilesets | `render: pixel` |
 | Ludo | Painted and 3D-looking art: images, rotations, animating any still | `render: painted` / `prerendered-3d` |
 | OpenAI | Stills, props and masked edits | Fallback when the above aren't set up |
-| Replicate | Splitting a mockup into layers; background removal | `decompose_layers`; background removal fallback |
+| Replicate | Splitting a mockup into layers; background removal; depth | `decompose_layers`; `normal_map { method: 'depth' }`; background removal fallback |
 
 Atelier owns the parts that make the art fit your game: the style guide every prompt is built from, a fixed canvas and pivot per asset, normalising frames so they don't jitter, QA checks, effects, and export in the formats the `@basementuniverse` packages load.
 
@@ -84,9 +84,6 @@ The prompts in these pages use `<angle brackets>` for the parts you fill in.
 
 Planned and **not built yet**, so don't expect these to work:
 
-- **Taking mockups apart for real:** `decompose_layers` is built, but the Replicate account needs credit before it can be tested. Until then, `extract_objects` works on any image with transparency, as long as the objects in it don't touch.
-- **Depth-based normal maps:** `normal_map { method: 'depth' }`, which needs Replicate credit.
-- **Shared motions for painted characters:** `animate_transfer_motion`, using Ludo's presets, or a walk rendered from the 3D model `generate_rotation { method: 'proxy' }` builds. Skeleton animation is PixelLab-only.
 - **Smaller gaps:** web app pages for the style guide and history; `style_guide_derive` (a style guide written from reference images); `asset_revert`; `pixelate`; chained tilesets that share a terrain.
 
 [SPEC.md](../SPEC.md) §10 and §12 have the full plan.

@@ -34,11 +34,13 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `generate_rotation` | Turns one still into the other directions. `method: 'proxy'` renders them from a 3D model (Ludo) | `from`, `animation`, `directions`, `method`, `proxy` (`model`, `style`, `styleParams`, `perspective`, `image`, `backImage`, `redraw`, `rebuild`, `preview`) |
 | `animate_from_prompt` | Animates a character or still | `animation`, `action` or `template`, `frames`, `fps`, `mode`, `directions` |
 | `animate_from_keyframes` | Interpolates between up to 3 key poses (Ludo) | `animation`, `direction`, `initial`, `middle`, `final` |
+| `animate_transfer_motion` | Puts a named motion, or a video's, on a character (Ludo) | `animation`, `preset` or `video`, `directions`, `frames`, `duration`, `fps`, `mode`, `prompt`, `model` |
+| `motion_presets` | Lists Ludo's named motions, free | `search`, `limit` |
 | `animate_from_skeleton` | Draws a skeleton's motion on a character (PixelLab) | `animation`, `as`, `skeletonId`, `directions`, `frames`, `fps`, `mode`, `templateId` |
 | `skeleton_estimate` | Finds a character's joints (0.1 generations a direction with `method: pixellab`; `method: fit` is free) | `skeletonId`, `animation`, `directions`, `method` |
 | `edit_image` | Edits one frame from an instruction | `animation`, `direction`, `frame`, `prompt`, `mask`, `reference`, `n` |
 | `remove_background` | Makes backgrounds transparent | `animation`, `direction` |
-| `decompose_layers` | Splits a mockup into layers (Replicate) | `image`, `layers`, `description` |
+| `decompose_layers` | Splits a mockup into layers (Replicate). List the objects in `description` | `image`, `layers`, `description`, `seed` |
 | `generate_tileset` | A Wang terrain set or platform tiles (PixelLab) | `lower`, `upper`, `terrains`, `tileSize`, `transitionSize`, `mode`, `sidescroller`, `lowerReference`, `upperReference`, `transitionReference` |
 
 Every paid tool takes `provider` (to override routing) and `timeoutSec`.
@@ -65,7 +67,7 @@ See [Skeletons](8-skeletons.md). `skeleton_estimate` and `animate_from_skeleton`
 | --- | --- | --- |
 | `import_frames` | PNGs or a sliced sprite sheet into `raw/` | `animation`, `direction`, `files` or `sheet {columns, rows \| cellWidth, cellHeight}` |
 | `import_tileset` | Slices a tile sheet into a tileset | `file`, `tileSize`, `spacing`, `margin`, `names` |
-| `extract_objects` | Cuts objects out of layers into props | `dryRun`, `names`, `scale`, `sources`, `into`, `mergeDistance`, `minArea` |
+| `extract_objects` | Cuts objects out of layers into props | `dryRun`, `names`, `scale`, `sources`, `into`, `mergeDistance`, `minArea`, `minSolid` |
 
 ## Processing and QA (free)
 
@@ -89,7 +91,7 @@ See [Skeletons](8-skeletons.md). `skeleton_estimate` and `animate_from_skeleton`
 | `hit_flash` | `<anim>-hit` variants | `colour`, `strength`, `animations` |
 | `silhouette` | `<anim>-silhouette` variants | `colour`, `opacity` |
 | `palette_swap` | A recolour (new asset, bake or variant) | `map`, `tolerance`, `hue`, `saturation`, `lightness`, `as`, `newId` |
-| `normal_map` | Normal maps for every frame, rebuilt by each normalise | `strength`, `bevel`, `detail`, `flipY`, `remove` |
+| `normal_map` | Normal maps for every frame, rebuilt by each normalise; `method: 'depth'` is paid, once per frame | `method`, `strength`, `bevel`, `detail`, `relief`, `flipY`, `animations`, `remove` |
 | `collision_shape` | A stored collision shape | `shape` (`feet` \| `box` \| `circle` \| `polygon`), `inset`, `set` |
 
 All effect tools take `remove: true` to undo.
@@ -170,6 +172,7 @@ art/assets/<id>/raw/<anim>/<dir>/     frames as generated or imported
 art/assets/<id>/frames/<anim>/<dir>/  normalised frames
 art/assets/<id>/candidates/<genId>/   variations
 art/assets/<id>/layers/<genId>/       decompose_layers output
+art/assets/<id>/depth/                normal_map depth, kept by frame hash
 art/assets/<id>/masks/                masks from the mask painter
 art/assets/<id>/guides/<anim>/<dir>/  skeletons drawn per frame
 art/assets/<id>/sources/<genId>/      raw provider requests and responses (gitignored)

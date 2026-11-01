@@ -9,8 +9,11 @@ import { ensureTilesetAsset, importPixelLabTileset } from '../src/core/tiles.js'
 import { LudoClient } from '../src/providers/ludo.js';
 import { OpenAIClient } from '../src/providers/openai.js';
 import { PixelLabClient } from '../src/providers/pixellab.js';
+import { ReplicateClient } from '../src/providers/replicate.js';
+import { decomposeLayers, listLayerSets } from '../src/core/layers.js';
+import { blank, encode } from '../src/image/raw.js';
 import { Providers } from '../src/providers/registry.js';
-import { figurePng, tempDir } from './helpers.js';
+import { fillRect, figurePng, tempDir } from './helpers.js';
 
 /** Real responses from the live runs of 1 Nov 2026, with images cut down. These shapes were guesses until then. */
 const fixture = (name: string) => fs.readFileSync(path.join(import.meta.dirname, 'fixtures', name), 'utf8');
@@ -27,6 +30,33 @@ describe('real responses', () => {
     expect(project.listFrameFiles('lantern', 'raw', 'stand', 'default')).toHaveLength(1);
     // 54 text tokens in, 439 image tokens out: what the ledger showed live
     expect(budgetStatus(project).session.usd).toBeCloseTo(0.01344, 5);
+  });
+
+  it('Replicate: 8 layers billed, 7 delivered at half size after the safety filter', async () => {
+    const real = JSON.parse(fixture('replicate-layers.json'));
+    const layer = blank(16, 8);
+    fillRect(layer, 2, 2, 4, 4, [150, 100, 50]);
+    const png = await encode(layer);
+    const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
+      if (String(input).includes('replicate.delivery')) return new Response(new Uint8Array(png));
+      const body = init?.method === 'POST' ? { ...real, status: 'starting', output: null } : real;
+      return new Response(JSON.stringify(body), { status: init?.method === 'POST' ? 201 : 200 });
+    }) as unknown as typeof fetch;
+
+    const project = new Project(tempDir());
+    project.init({ name: 'real', render: 'painted' });
+    const scene = blank(32, 16);
+    fillRect(scene, 0, 0, 32, 16, [90, 140, 90]);
+    const file = path.join(project.styleDir, 'refs', 'tavern.png');
+    fs.writeFileSync(file, await encode(scene));
+    const client = new ReplicateClient({ apiKey: 't', fetch: fetchImpl, pollInterval: 1 });
+    const r = await decomposeLayers(project, Providers.of({ replicate: client }), { assetId: 'tavern', image: project.rel(file), layers: 8, timeoutSec: 5 });
+
+    expect(r.warnings.join('\n')).toMatch(/Asked for 8 layers and got 7/);
+    expect(listLayerSets(project, 'tavern')[0].layers).toHaveLength(7);
+    // $0.03 + 8 × $0.01: metrics.image_output_count, not the 7 URLs
+    expect(budgetStatus(project).session.usd).toBeCloseTo(0.11, 5);
+    expect(real.model).toBe('qwen/qwen-image-layered');
   });
 
   it('Ludo: a finished animate job is one sheet, 16 frames on a 4×4 grid', async () => {

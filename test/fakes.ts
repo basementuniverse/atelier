@@ -1,7 +1,7 @@
 import { LudoClient } from '../src/providers/ludo.js';
 import { PixelLabClient } from '../src/providers/pixellab.js';
 import { OpenAIClient } from '../src/providers/openai.js';
-import { ReplicateClient } from '../src/providers/replicate.js';
+import { DEFAULT_DEPTH_MODEL, ReplicateClient } from '../src/providers/replicate.js';
 import { assembleGrid } from '../src/image/sheet.js';
 import { alphaBBox, blank, decode, encode } from '../src/image/raw.js';
 import { figurePng, fillRect, walkFrames } from './helpers.js';
@@ -20,6 +20,8 @@ export function fakeLudo(
     imageSize?: number;
     frames?: number;
     creditsPerCall?: number;
+    /** transfer motion returns a black figure */
+    blackMotion?: boolean;
     /** the first N job status requests get HTTP 429 with this retry_after (seconds) */
     rateLimit?: { polls: number; retryAfter: number };
     /** animate requests after this many succeed fail with HTTP 500 */
@@ -128,6 +130,36 @@ export function fakeLudo(
         num_rows: rows.length,
       }, 9);
     }
+    if (path === '/assets/sprite/animation-presets') {
+      return json(200, {
+        animations: [
+          { id: 'walk_forward', name: 'Walk Forward (Standard)', category: 'Movement: Walking', description: 'A plain walk.', duration: 2.5, preview_url: 'https://x/p.mp4' },
+          { id: 'walk_heavy', name: 'Walk Forward (Heavy)', category: 'Movement: Walking', description: 'A heavy tread.', duration: 3 },
+          { id: 'idle_neutral', name: 'Neutral Idle', category: 'Poses: Idles & Fidgets', duration: 3 },
+        ],
+        perspectives: [{ id: 'low', name: 'Hero' }],
+        directions: ['S', 'W'],
+      });
+    }
+    if (path === '/assets/sprite/transfer-motion') {
+      if (body?.video === undefined && !body?.preset_id) return json(400, { message: 'video or preset_id required' });
+      const count = opts.frames ?? 6;
+      // what the real endpoint does: frames bigger than any canvas, the figure small in each, in the same place
+      const cell = 128;
+      const frames: Buffer[] = [];
+      for (let i = 0; i < count; i++) {
+        const img = blank(cell, cell);
+        const bob = i % 2 ? 0 : 4;
+        const shade = opts.blackMotion ? 2 : 120;
+        for (let y = 40 + bob; y < 100 + bob; y++) for (let x = 54; x < 74; x++) img.data.set([shade, shade / 2, shade / 2, 255], (y * cell + x) * 4);
+        frames.push(await encode(img));
+      }
+      const cols = Math.ceil(Math.sqrt(count));
+      const rows: (Buffer | null)[][] = [];
+      for (let r = 0; r < Math.ceil(count / cols); r++) rows.push(frames.slice(r * cols, r * cols + cols));
+      const sheet = await assembleGrid(rows, { width: cell, height: cell });
+      return queue('transferMotion', { spritesheet_url: serve(`sheet-${n}.png`, sheet.png), num_frames: count, num_cols: cols, num_rows: rows.length, duration: 1.2, bad_loop: true }, 5);
+    }
     const m = path.match(/^\/assets\/jobs\/([^?]+)/);
     if (m) {
       if (method === 'GET' && opts.rateLimit && rateLimited < opts.rateLimit.polls) {
@@ -195,14 +227,16 @@ export async function fakeLayers(w: number, h: number): Promise<Buffer[]> {
   return Promise.all([bg, crates, lamp, speck].map(encode));
 }
 
+const DEPTH_VERSION = DEFAULT_DEPTH_MODEL.split(':')[1];
+
 /**
  * A fake of Replicate's prediction API: a prediction starts, is processing on
  * its first poll and succeeds on the second, with outputs served from
  * https://replicate.delivery/. qwen-image-layered returns fakeLayers at the
  * input's size × layerScale; bria/remove-background returns a figure.
  */
-export function fakeReplicate(opts: { layerScale?: number; fail?: boolean; dataRemoved?: boolean } = {}) {
-  const predictions = new Map<string, { polls: number; model: string; input: Record<string, unknown>; output: string[] }>();
+export function fakeReplicate(opts: { layerScale?: number; layers?: (w: number, h: number) => Promise<Buffer[]>; fail?: boolean; dataRemoved?: boolean } = {}) {
+  const predictions = new Map<string, { polls: number; model: string; input: Record<string, unknown>; output: string[] | { color_depth: string; grey_depth: string } }>();
   const files = new Map<string, Buffer>();
   const calls: Call[] = [];
   let n = 0;
@@ -239,16 +273,26 @@ export function fakeReplicate(opts: { layerScale?: number; fail?: boolean; dataR
       const model = create ? create[1] : String(body.version);
       const id = `rep${++n}`;
       const img = await decode(Buffer.from(String(body.input.image).split(',')[1], 'base64'));
-      let output: string[] = [];
-      if (model === 'qwen/qwen-image-layered') {
+      let output: string[] | { color_depth: string; grey_depth: string } = [];
+      if (model === DEPTH_VERSION) {
+        const size = 64;
+        const grey = blank(size, size);
+        for (let i = 0; i < size * size; i++) {
+          const v = Math.round(255 * (1 - Math.min(1, Math.hypot((i % size) - size / 2, Math.floor(i / size) - size / 2) / (size / 2))));
+          grey.data.set([v, v, v, 255], i * 4);
+        }
+        output = { color_depth: serve(`${id}-colour.png`, await figurePng({ size: 8 })), grey_depth: serve(`${id}-grey.png`, await encode(grey)) };
+      } else if (model === 'qwen/qwen-image-layered') {
         const k = opts.layerScale ?? 1;
-        const layers = await fakeLayers(img.width * k, img.height * k);
+        const layers = await (opts.layers ?? fakeLayers)(img.width * k, img.height * k);
         output = layers.slice(0, Number(body.input.num_layers ?? 4)).map((b, i) => serve(`${id}-${i}.png`, b));
       } else {
         output = [serve(`${id}-cut.png`, await figurePng({ size: img.width }))];
       }
-      predictions.set(id, { polls: 0, model, input: body.input, output });
-      return json(201, prediction(id, { model, input: body.input }, 'starting'));
+      // the real API names the model here even for a run by version
+      const name = model === DEPTH_VERSION ? DEFAULT_DEPTH_MODEL.split(':')[0] : model;
+      predictions.set(id, { polls: 0, model: name, input: body.input, output });
+      return json(201, prediction(id, { model: name, input: body.input }, 'starting'));
     }
     const m = path.match(/^\/predictions\/([^/]+)(\/cancel)?$/);
     if (m) {
@@ -259,7 +303,8 @@ export function fakeReplicate(opts: { layerScale?: number; fail?: boolean; dataR
       if (p.polls < 2) return json(200, prediction(m[1], p, 'processing'));
       if (opts.fail) return json(200, { ...prediction(m[1], p, 'failed'), error: 'CUDA out of memory' });
       if (opts.dataRemoved) return json(200, prediction(m[1], p, 'succeeded', null, { data_removed: true }));
-      return json(200, prediction(m[1], p, 'succeeded', p.model === 'qwen/qwen-image-layered' ? p.output : p.output[0], { metrics: { predict_time: 4.2 } }));
+      const finished = p.model === 'qwen/qwen-image-layered' || !Array.isArray(p.output) ? p.output : p.output[0];
+      return json(200, prediction(m[1], p, 'succeeded', finished, { metrics: { predict_time: 4.2 } }));
     }
     return json(404, { detail: `no route ${method} ${path}` });
   }) as typeof fetch;

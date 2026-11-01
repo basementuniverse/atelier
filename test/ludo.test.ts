@@ -4,9 +4,9 @@ import { Project } from '../src/core/project.js';
 import { Providers } from '../src/providers/registry.js';
 import { LudoClient, LudoError } from '../src/providers/ludo.js';
 import type { Provider, RotateRequest } from '../src/providers/provider.js';
-import { animateFromKeyframes, animateFromPrompt, generateCharacter, normaliseAsset } from '../src/core/ops.js';
+import { animateFromKeyframes, animateFromPrompt, animateTransferMotion, findMotionPresets, generateCharacter, normaliseAsset } from '../src/core/ops.js';
 import { generateImage, generateRotation, listCandidates, removeBackground, selectCandidate } from '../src/core/generate.js';
-import { decode, imageSize } from '../src/image/raw.js';
+import { alphaBBox, decode, imageSize } from '../src/image/raw.js';
 import { BudgetError } from '../src/core/costs.js';
 import { figurePng, tempDir } from './helpers.js';
 import { fakeLudo } from './fakes.js';
@@ -183,5 +183,96 @@ describe('Ludo pipeline (mocked API)', () => {
     const { cancelPending } = await import('../src/core/pipeline.js');
     expect(await cancelPending(project, slow, r.pending[0].id)).toMatch(/Cancelled/);
     expect(project.db().job(r.pending[0].id)!.status).toBe('cancelled');
+  });
+});
+
+describe('animate_transfer_motion (mocked Ludo)', () => {
+  async function character(render: 'painted' | 'pixel' = 'painted', fake: Parameters<typeof fakeLudo>[0] = {}) {
+    const s = setup(render, fake);
+    s.project.createAsset({ id: 'knight', kind: 'character', description: 'a knight', canvas: { width: 64, height: 64 }, directions: '4' });
+    for (const direction of ['s', 'w', 'n']) {
+      s.project.writeFrames('knight', 'raw', 'stand', direction, [await figurePng({ size: 64 })]);
+    }
+    return s;
+  }
+  const transfers = (calls: { url: string; body?: any }[]) => calls.filter(c => c.url.endsWith('/assets/sprite/transfer-motion'));
+
+  it('asks once per drawn direction, with the preset\'s own timing and the game\'s camera', async () => {
+    const { project, providers, calls } = await character();
+    const r = await animateTransferMotion(project, providers, { assetId: 'knight', animation: 'walk', preset: 'walk_forward', timeoutSec: 5 });
+    expect(r.done).toHaveLength(1);
+    expect(transfers(calls)).toHaveLength(3); // e is a flip of w
+    expect(transfers(calls).map(c => c.body.direction)).toEqual(['S', 'W', 'N']);
+    expect(transfers(calls)[1].body).toMatchObject({ preset_id: 'walk_forward', perspective: 'low', duration: 2.5, frames: 16, frame_size: 0, crop: false, loop: true, model: 'forge' });
+    expect(project.asset('knight').animations.walk).toMatchObject({ frames: 6, action: 'preset:walk_forward' });
+    expect(project.listFrameFiles('knight', 'raw', 'walk', 'e')).toHaveLength(6);
+  });
+
+  it('fits a whole sheet by one transform, so the bob survives at the still\'s size', async () => {
+    const { project, providers } = await character();
+    await animateTransferMotion(project, providers, { assetId: 'knight', animation: 'walk', preset: 'walk_forward', timeoutSec: 5 });
+    const [first, second] = await Promise.all(project.listFrameFiles('knight', 'raw', 'walk', 's').slice(0, 2).map(f => decode(f)));
+    const a = alphaBBox(first)!;
+    const b = alphaBBox(second)!;
+    expect([first.width, first.height]).toEqual([64, 64]);
+    expect(b.top).toBeLessThan(a.top); // the frames sit 4 cell px apart, however they're scaled
+    const still = alphaBBox(await decode(project.listFrameFiles('knight', 'raw', 'stand', 's')[0]))!;
+    expect(a.bottom - a.top).toBeCloseTo(still.bottom - still.top, -1);
+  });
+
+  it('passes on what Ludo says about a loop', async () => {
+    const { project, providers } = await character();
+    const r = await animateTransferMotion(project, providers, { assetId: 'knight', animation: 'walk', preset: 'walk_forward', directions: ['s'], timeoutSec: 5 });
+    expect(r.warnings.join('\n')).toMatch(/says walk \(south\) doesn't loop cleanly/);
+  });
+
+  it('takes the fps from the length that comes back, unless it was given', async () => {
+    const { project, providers } = await character();
+    await animateTransferMotion(project, providers, { assetId: 'knight', animation: 'walk', preset: 'walk_forward', directions: ['s'], timeoutSec: 5 });
+    expect(project.asset('knight').animations.walk.fps).toBe(5); // 6 frames in 1.2 s, not in the 2.5 s asked for
+    await animateTransferMotion(project, providers, { assetId: 'knight', animation: 'run', preset: 'walk_forward', directions: ['s'], fps: 9, timeoutSec: 5 });
+    expect(project.asset('knight').animations.run.fps).toBe(9);
+  });
+
+  it('warns about a black figure, which Ludo reports as a success', async () => {
+    const { project, providers } = await character('painted', { blackMotion: true });
+    const r = await animateTransferMotion(project, providers, { assetId: 'knight', animation: 'walk', preset: 'walk_forward', directions: ['s'], timeoutSec: 5 });
+    expect(r.warnings.join('\n')).toMatch(/walk \(s\) came back far darker than its still/);
+  });
+
+  it('sends the larger original of a rotated still', async () => {
+    const { project, providers, calls } = setup('painted', { imageSize: 256 });
+    project.createAsset({ id: 'knight', kind: 'character', description: 'a knight', canvas: { width: 64, height: 64 }, directions: ['s', 'w'], mirror: 'generate' });
+    project.writeFrames('knight', 'raw', 'stand', 's', [await figurePng({ size: 64 })]);
+    await generateRotation(project, providers, { assetId: 'knight', directions: ['w'], timeoutSec: 5 });
+    const r = await animateTransferMotion(project, providers, { assetId: 'knight', animation: 'walk', preset: 'walk_forward', directions: ['w'], timeoutSec: 5 });
+    expect(r.warnings.join('\n')).not.toMatch(/small for this/);
+    const sent = await decode(Buffer.from(String(transfers(calls)[0].body.image).split(',')[1], 'base64'));
+    expect(sent.width).toBe(256);
+  });
+
+  it('copies a video with the model made for it, and takes a mode', async () => {
+    const { project, providers, calls } = await character();
+    await animateTransferMotion(project, providers, { assetId: 'knight', animation: 'wave', video: 'https://x/clip.mp4', directions: ['s'], mode: 'play-once-and-stop', timeoutSec: 5 });
+    const [call] = transfers(calls);
+    expect(call.body).toMatchObject({ video: 'https://x/clip.mp4', model: 'hydra', loop: false });
+    expect(call.body.preset_id).toBeUndefined();
+    expect(call.body.direction).toBeUndefined();
+  });
+
+  it('refuses before paying: a bad preset, both sources, no still', async () => {
+    const { project, providers, calls } = await character();
+    await expect(animateTransferMotion(project, providers, { assetId: 'knight', animation: 'walk', preset: 'walk_nope' })).rejects.toThrow(/No preset "walk_nope"\. Close: walk_forward, walk_heavy/);
+    await expect(animateTransferMotion(project, providers, { assetId: 'knight', animation: 'walk', preset: 'walk_forward', video: 'https://x' })).rejects.toThrow(/not both/);
+    await expect(animateTransferMotion(project, providers, { assetId: 'knight', animation: 'walk' })).rejects.toThrow(/preset/);
+    await expect(animateTransferMotion(project, providers, { assetId: 'knight', animation: 'walk', preset: 'walk_forward', fromAnimation: 'sit' })).rejects.toThrow(/No raw\/sit\/s/);
+    expect(transfers(calls)).toHaveLength(0);
+  });
+
+  it('finds presets by words, for free', async () => {
+    const { project, providers, calls } = await character();
+    expect((await findMotionPresets(project, providers, 'walk heavy')).map(p => p.id)).toEqual(['walk_heavy']);
+    expect(await findMotionPresets(project, providers)).toHaveLength(3);
+    expect(calls.every(c => c.method === 'GET')).toBe(true);
   });
 });

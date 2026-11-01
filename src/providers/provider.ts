@@ -20,6 +20,8 @@ export type Capability =
   /** animate from a still image (Ludo) */
   | 'animate-image'
   | 'animate-keyframes'
+  /** put a named motion or a video's motion on a still (Ludo) */
+  | 'transfer-motion'
   /** split an image into RGBA layers (Replicate qwen-image-layered) */
   | 'layers'
   /** a connected set of tiles (PixelLab Wang tilesets) */
@@ -28,6 +30,8 @@ export type Capability =
   | 'skeleton'
   /** build a 3D model from an image and render it from every direction (Ludo Directional Sprites) */
   | 'proxy'
+  /** how far each pixel is from the camera, as a grey image, light = near (Replicate depth-anything-v2) */
+  | 'depth'
   | 'balance';
 
 export type JobState = {
@@ -102,6 +106,8 @@ export type LayersRequest = {
   seed?: number;
 };
 
+export type DepthRequest = { image: Buffer };
+
 export type RotateRequest = {
   image: Buffer;
   size: ImageSize;
@@ -122,6 +128,26 @@ export type AnimateImageRequest = {
   finalImage?: Buffer;
   pixel?: boolean;
 };
+
+export type TransferMotionRequest = {
+  image: Buffer;
+  /** a named motion, with the way the clip faces and the camera it's seen from */
+  preset?: string;
+  direction?: string;
+  perspective?: string;
+  /** or the URL of a clip to copy, up to about 4 s */
+  video?: string;
+  /** most frames wanted; the provider may return fewer */
+  frames?: number;
+  /** seconds */
+  duration?: number;
+  loop?: boolean;
+  pixel?: boolean;
+  prompt?: string;
+  model?: string;
+};
+
+export type MotionPreset = { id: string; name: string; category: string; description?: string; duration: number; previewUrl?: string };
 
 /** One quantity left on an account, e.g. generations or credits */
 export type BalanceMeter = {
@@ -162,8 +188,12 @@ export interface Provider {
   removeBackground?(req: RemoveBackgroundRequest): Promise<Submitted>;
   rotate?(req: RotateRequest): Promise<Submitted>;
   animateImage?(req: AnimateImageRequest): Promise<Submitted>;
-  /** one result image per layer, in the model's order (unverified live: expected background first) */
+  transferMotion?(req: TransferMotionRequest): Promise<Submitted>;
+  /** the named motions transferMotion takes; free */
+  motionPresets?(): Promise<MotionPreset[]>;
+  /** one result image per layer, in the model's own order, which isn't background first */
   decomposeLayers?(req: LayersRequest): Promise<Submitted>;
+  estimateDepth?(req: DepthRequest): Promise<Submitted>;
 }
 
 export class ProviderError extends Error {

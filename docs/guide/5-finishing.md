@@ -61,7 +61,7 @@ Next: [Review and export](6-review-export.md).
 
 ## Normal maps
 
-A normal map says which way each pixel faces, so a game can light a sprite: a torch can move past a character and its edges catch the light. `normal_map` builds one for every frame, free.
+A normal map says which way each pixel faces, so a game can light a sprite: a torch can move past a character and its edges catch the light. `normal_map` builds one for every frame, free by default.
 
 > Using Atelier, give `hero` normal maps and show me how it looks lit.
 
@@ -72,6 +72,17 @@ You get a sheet with the frame, its normals, and the frame under three lights. T
 - **`detail`** is how much the frame's brightness adds surface detail. Lower it for art with strong painted light, or that light gets read as shape.
 - **`flipY`** points green down, for a DirectX-style lighting setup.
 
-This suggests form, rather than measuring it: there's no 3D here, only the outline and the brightness. It's stored on the asset, like effects, so every `normalise_frames` rebuilds it. Effects aren't included, so an outline stays unlit.
+This suggests form, rather than measuring it: there's no 3D here, only the outline and the brightness, so everything looks like one rounded pillow. It's stored on the asset, like effects, so every `normalise_frames` rebuilds it. Effects aren't included, so an outline stays unlit.
+
+### Measured depth
+
+For about $0.001 a frame, Replicate's depth model measures the form instead. A chest gets a separate lid, front and side, a table's legs stand apart from its top, and a 64 px character gets a head and arms. It needs a Replicate key (SETUP §4d).
+
+> Using Atelier, give `hero` normal maps from depth and show me how it looks lit.
+
+- **It's paid for once.** Atelier keeps the depth of each frame in `depth/`, so tuning `strength` or `detail`, normalising again and calling `normal_map` again are all free. Flipped directions cost nothing.
+- **`relief`** is how far the nearest point stands out, in pixels, by default half the sprite's longer side. `bevel` and `detail` still work, with smaller defaults.
+- **A walk of 8 frames in 4 directions is 24 calls.** That's about $0.03, but an account with under $5 of credit is limited to 6 calls a minute, so it takes about 5 minutes. `animations` pays for only the ones you name.
+- **If a frame changes,** `normalise_frames` says so, and that frame uses the free bevel until you call `normal_map` again, which pays only for what changed.
 
 `export_asset` then writes `<id>-normals.png`, in exactly the same cells as the colour sheet, with `<id>-normals-sheet` and `<id>-normals-atlas` content items. The game's own lighting code reads it: `@basementuniverse/sprite` doesn't use normals.

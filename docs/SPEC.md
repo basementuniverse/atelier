@@ -1,6 +1,6 @@
 # Atelier — Specification
 
-Status as of 1 Nov 2026: **Phases 0, 1 and 3 complete, including their gates. Phase 2 built, with one gate step blocked. Phase 4 started** (§12). All four providers have now been called live except for Replicate's model runs: its account has no credit, so the one step left in Phase 2's gate is a real layer split. Exports have been played in a real webpack game: a pixel and a painted character, and a cut-out character moved by `MultiAnimation`. Phase 4 has the cut-out export and `normal_map`; 2D → 3D proxy rotation is planned, on Ludo's Directional Sprites.
+Status as of 1 Nov 2026: **Phases 0–3 complete, including their gates. Phase 4 built** (§12). All four providers have now run live, Replicate's three models included. Exports have been played in a real webpack game: a pixel and a painted character, a cut-out character moved by `MultiAnimation`, and a tavern taken apart from one mockup and rebuilt from its background plate and props. Phase 4 has the cut-out export, `normal_map` (a free bevel, or measured depth) and 2D → 3D proxy rotation on Ludo's Directional Sprites, which is built but not the default (§9.2).
 
 This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–4 are built so far, and the plan for the rest. For installing and configuring Atelier, see [SETUP.md](./SETUP.md); for using it, see [the guide](./guide/README.md).
 
@@ -54,13 +54,13 @@ A companion web app is served from the same process. It handles the steps that n
 | Resolution | Each game's style guide sets `resolution.workingScale` and `downscaleKernel`. Providers draw at canvas × workingScale, and normalisation scales down. |
 | Licensing | Output is used only as game content. PixelLab forbids using its output to train other models; this is noted in the README. |
 | Persistence | Plain files in the game repo are the source of truth. Provenance is JSONL (checked in). Jobs, the cost ledger, sessions and human requests are in SQLite (`art/.atelier/atelier.db`, gitignored), through `node:sqlite`, so there's no native build. |
-| Routing | `style.render` picks the provider: pixel → PixelLab, Ludo, OpenAI, Replicate; painted / prerendered-3d → Ludo, OpenAI, PixelLab, Replicate. The first provider in that order with a key and the capability wins. Every generation tool takes an optional `provider`. Replicate is last everywhere: it is the only one with `layers`, and a fallback for background removal. |
+| Routing | `style.render` picks the provider: pixel → PixelLab, Ludo, OpenAI, Replicate; painted / prerendered-3d → Ludo, OpenAI, PixelLab, Replicate. The first provider in that order with a key and the capability wins. Every generation tool takes an optional `provider`. Replicate is last everywhere: it is the only one with `layers` and `depth`, and a fallback for background removal. |
 | Effects | Deterministic effects are recipes on the asset (`effects`: baked into every frame; `variants`: extra animations such as `walk-hit`), applied at the end of `normalise_frames`. They survive re-normalising, regenerating and pivot changes, and never touch `raw/`. `base/` keeps the frames before effects for walk QA and collision shapes. A palette swap is usually a new asset (`derivedFrom`) with the source's raw frames and the swap baked in. |
 | Tilesets | A tileset is an asset of kind `tileset`: the canvas is one tile, every animation is a tile (direction `default`), and `tileset.tiles` holds each tile's Wang corners and custom fields. That keeps normalise, QA, contact sheets, effects and the web app working on tiles. Tiles are only scaled (`align: 'none'`), and provider images are scaled to fill the cell rather than fitted. Export writes a tile-map options item whose layer carries the tile definitions and a demo map; maps themselves are the game's (or a level editor's) job. |
 | Collision | One shape per asset (`rect`, `circle` or `polygon`, canvas px), computed from the pre-effect frames or given. `sprite` has no collision field, so export writes it as a plain `json` item, `<id>-collision`, relative to the pivot. |
-| Skeletons | One skeleton file is shared by a game's characters; each character adds only its rest poses (`rig`). A motion is bone angles in the side view, projected per direction and retargeted as *rest joint + projected move*, so it needs writing once and adapts to any proportions (§6.6). PixelLab's `/animate-with-skeleton-v3` draws it. `animate_from_skeleton` is PixelLab-only: Ludo has no pose input. Painted styles should use Ludo's `/assets/sprite/transfer-motion` presets (not built: `animate_transfer_motion`), which put one named motion on any character. Stick-figure guides as references were the alternative, but an edit model reads them far less reliably than a motion it was trained on. |
+| Skeletons | One skeleton file is shared by a game's characters; each character adds only its rest poses (`rig`). A motion is bone angles in the side view, projected per direction and retargeted as *rest joint + projected move*, so it needs writing once and adapts to any proportions (§6.6). PixelLab's `/animate-with-skeleton-v3` draws it. `animate_from_skeleton` is PixelLab-only: Ludo has no pose input. Painted styles use `animate_transfer_motion`, on Ludo's `/assets/sprite/transfer-motion` presets, which put one named motion on any character. Stick-figure guides as references were the alternative, but an edit model reads them far less reliably than a motion it was trained on. |
 | Cut-outs | A character can also export as parts on bones, for the game to move at runtime (§7 "Cut-outs"). Motions are baked per direction as plain `MultiAnimation` options, four tracks a bone (`x`, `y`, `rotation`, `scale`), rather than exported as angles: the side view's angles would need the game to run forward kinematics and projection, and a limb swinging at the camera has to shorten, which a rotation can't show. The cost is size (about 130 KB for three motions in three directions) and no procedural aiming. A small runtime, `CutoutSprite`, is copied beside the exports because a game needs some drawing code, and it isn't in a published package yet. |
-| Normal maps | Local: a rounded bevel from the outline plus brightness (§7 "Normal maps"). A recipe on the asset, rebuilt by every normalise, like effects. ML depth would measure form rather than suggest it, and can be added as a `method`; it needs Replicate. |
+| Normal maps | A recipe on the asset, rebuilt by every normalise, like effects (§7 "Normal maps"). `bevel` (the default) is local and free: a rounded bevel from the outline plus brightness. `depth` measures the form with Replicate's depth-anything-v2, about $0.001 a frame. It's the only paid step in a recipe, so normal_map pays and normalising never does: depth is kept by the frame's hash. |
 | Mockups | A mockup is a `scene` asset (one direction, `default`; canvas = the image). `decompose_layers` keeps its layers full-size in `layers/<genId>/`; `extract_objects` turns each object into its own single-direction `prop` asset (or into candidates for an existing asset), so props go through the normal normalise → export path. |
 | Web app | Runs inside the MCP process on `127.0.0.1`, one per project, each on a stable port derived from the project path (4870–4969) unless `web.port` is set. Running instances register themselves, so a second MCP server or `atelier web` for the same project reuses the running one, and the header can switch between projects. `atelier web` runs it on its own when no MCP server is up. The client is Preact + htm loaded through an import map, with no build step. This replaces the earlier Vite plan: one less toolchain, and `npm install` still builds everything. |
 | Budgets | A session is one `Project` instance, i.e. one MCP server process or one CLI run. Caps are `budgets.perSessionUsd` and `budgets.perSessionUnits` (`"ludo:credits"`, `"pixellab:generations"`). Non-USD units convert to USD through `budgets.usdPerUnit`. |
@@ -106,7 +106,7 @@ src/
                          PixelLab characters + animations with documented fallbacks); fit, mirror, prompts
     mirror.ts            symmetry checks (real views vs flips, front view vs itself), setMirror
     balance.ts           balances in one shape (meters), OpenAI prepaid estimate, CLI/MCP bars
-    ops.ts               generateCharacter, animateFromPrompt (PixelLab or Ludo), animateFromKeyframes, importFrames,
+    ops.ts               generateCharacter, animateFromPrompt (PixelLab or Ludo), animateTransferMotion, animateFromKeyframes, importFrames,
                          normaliseAsset (+ palette enforcement), contact sheet, quantise, palette extract, GIF, retime
     generate.ts          generateImage / variations, candidates, generateRotation, editImage, removeBackground,
                          generateCharacterFromImage (non-PixelLab characters)
@@ -116,7 +116,7 @@ src/
     proxy.ts             generate_rotation { method: 'proxy' }: the Directional Sprites chain, facing check, previews
     cutout.ts            parts cut along the bones (depth order, trunk, fragments, hidden limbs), drawPart, baked
                          MultiAnimation options, packing; buildCutout, setCutout
-    normals.ts           normal_map: the recipe, refreshNormals after each normalise, the review sheet
+    normals.ts           normal_map: the recipe, depth bought and kept by frame hash, refreshNormals after each normalise, the review sheet
     layers.ts            scene assets, decomposeLayers, layer sets + sheet, extractObjects (→ prop assets or candidates)
     tiles.ts             tileset assets, generateTileset (PixelLab Wang / sidescroller) + import, importTileSheet,
                          Wang naming, tile-map export (sheet, atlas, layer + demo map, autotile lookup), seam QA
@@ -131,7 +131,7 @@ src/
     pixellab.ts          PixelLab v2 client (Provider + character endpoints), usage, character detail parsing, ZIP
     ludo.ts              Ludo client: images, edit, background removal, rotate, animate (+ keyframes)
     openai.ts            OpenAI Images client: generate, edit (multipart), token-priced usage
-    replicate.ts         Replicate predictions: layers (qwen-image-layered), matting (bria), list-price usage
+    replicate.ts         Replicate predictions: layers (qwen-image-layered), matting (bria), depth (depth-anything-v2), list-price usage
     images.ts            find/decode images in loosely typed provider JSON
   image/
     raw.ts               RGBA decode/encode, alpha bbox, blit, flips, resize, imageSize
@@ -140,8 +140,9 @@ src/
     strays.ts            connected components, stray fragment detection and removal
     objects.ts           objects in an image: components merged by pixel distance, specks dropped, backgrounds marked
     effects.ts           outline, drop shadow (ellipse / offset), hit flash, silhouette, palette swap; fixed order
-    normals.ts           height from bevel + brightness, Sobel normals, a frame under one light
-    fit.ts               fit any-size provider output onto the working canvas (trim, scale, stand on the baseline)
+    normals.ts           height from bevel + brightness (+ depth), Sobel normals, a frame under one light
+    detail.ts            a source's fine detail put back on a layer that came back smaller
+    fit.ts               fit any-size provider output onto the working canvas (trim, scale, stand on the baseline); fitSequence: a motion by one transform
     palette.ts           palette files, median-cut extraction, quantise (redmean), off-palette / soft-alpha ratios
     gif.ts               animated GIF (sharp join)
     skeleton.ts          draws a skeleton, alone or over a frame
@@ -187,6 +188,8 @@ Stack: Node ≥ 22.13 (`node:sqlite`), ESM, TypeScript (strict, NodeNext), `@mod
     masks/<hum id>.png             masks painted in the web app (opaque; white = change), for edit_image
     guides/<anim>/<dir>/0001.png   skeleton_render_guides: the skeleton of each frame on transparency, for use as references
     normals/<anim>/<dir>/0001.png  normal_map: one per normalised frame, rebuilt by every normalise
+    depth/<sha256>.png             normal_map with method depth: light = near, at the frame's size, named by the hash of the
+                                   pre-effect frame it was made from. Checked in, because it was paid for.
   exports/<id>/                    <id>.png, <id>.content.json, <id>.preview.html, <id>_<anim>_<dir>.gif,
                                    <id>-normals.png (normal_map), <id>-cutout.png (export_cutout)
   exports/content.json             export_project: every exported asset's items
@@ -253,7 +256,8 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
                   "colorImage": "palette.png", "forceColors": false, "characterMode": "standard", "imageModel": "pixflux" },
     "ludo": { "artStyle": "Hand-Painted", "perspective": "High Angle", "styleImage": "refs/look.png", "animateModel": "forge", "animateDuration": 3 },
     "openai": { "model": "gpt-image-2.5-flare", "editModel": "gpt-image-2.5-sunburst", "quality": "medium", "background": "transparent" },
-    "replicate": { "layersModel": "qwen/qwen-image-layered", "mattingModel": "bria/remove-background", "goFast": true }
+    "replicate": { "layersModel": "qwen/qwen-image-layered", "mattingModel": "bria/remove-background", "goFast": true,
+                   "depthModel": "chenxwh/depth-anything-v2:b239ea33…" }
   },
   "notes": ""
 }
@@ -267,7 +271,7 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 - Ludo `artStyle` / `perspective` default from `render` / `projection` (pixel → 16-Bit, painted → Hand-Painted, prerendered-3d → Stylized 3D; three-quarter → High Angle, top-down → Top-Down, side → Side-Scroll). `styleImage` routes images through `/assets/image/style`.
 - OpenAI models must support `background: transparent`. `gpt-image-2` does not; the 2.5 models do.
 - **`references`** are style references: images in `art/style/` whose look every new image should match (not their content). `generate_image`, `generate_variations` and `generate_character` send them to every provider that takes one: PixelLab stills (`/generate-image-v2` `style_image`, the first one) and pro characters (`/create-character-pro`), Ludo (`/assets/image/style`, unless `providerStyle.ludo.styleImage` is set) and OpenAI (input images on `/images/edits`). PixelLab's standard characters take none, and `generate_character` says so. Rotations, animations and edits start from existing frames, which already carry the style, so they don't use them. A tool's `styleReferences` replaces the list for one call (`[]` for none); `references` (subject references: a concept, an earlier design) is per call only. Tool paths are frame references or relative to the project root; style-guide files are relative to `art/style/`.
-- Replicate models are `owner/name` (official models, latest version) or `owner/name:<version>` (community models need a version). Only the two defaults are in the price table; another model runs, but its cost isn't recorded.
+- Replicate models are `owner/name` (official models, latest version) or `owner/name:<version>` (community models need a version). Only the three defaults are in the price table; another model runs, but its cost isn't recorded.
 
 ### 6.3 `assets/<id>/asset.json` (AssetRecord)
 
@@ -309,7 +313,7 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 - **`collision`** is in canvas pixels: `{ type: 'rect', x, y, width, height }`, `{ type: 'circle', x, y, radius }` or `{ type: 'polygon', points }`.
 - **`tileset`** (kind `tileset`): `{ terrains?, alignment, tiles: { <tile>: { corners?: { NW, NE, SW, SE }, fields } }, provider: { pixellab?: { tilesetId } } }`. Each tile is an animation of the asset (usually 1 frame) with direction `default`. `corners` are terrain names (Wang corner autotiling); `fields` are copied onto the tile definition for the game (`getLayerRectangles` tests them), set with `asset_update`. `alignment` is tile-map's `TileAlignment` (`bottom` for tiles taller than wide).
 - **`rig`** is how a skeleton fits this character: `{ skeleton, rest: { <direction>: { animation, size, joints, source } } }`, see §6.6.
-- **`cutout`** (`{ animations?, directions?, overlap?, samples }`) is how `export_cutout` cuts this character up; `export_asset` repeats it. **`normalMap`** (`{ strength?, bevel?, detail?, flipY? }`) is `normal_map`'s recipe.
+- **`cutout`** (`{ animations?, directions?, overlap?, samples }`) is how `export_cutout` cuts this character up; `export_asset` repeats it. **`normalMap`** (`{ method?, strength?, bevel?, detail?, relief?, flipY? }`) is `normal_map`'s recipe.
 - **`proxy`** (`{ sourceHash, image?, model?: { file, url, generator, redrawn, back?, yaw? } }`) is the 3D stand-in `generate_rotation { method: 'proxy' }` built: what it was made from, the GLB in `sources/`, and which way it faces (§9.2).
 - **`animations.<a>.skeleton`** (`{ id, animation, pad }`) marks frames drawn by `animate_from_skeleton`: the motion they follow, and the transparent margin added around the raw frames so limbs had room.
 - **`derivedFrom`** marks a palette-swapped copy; `palette_swap` with the same `newId` refreshes its raw frames from the source.
@@ -318,7 +322,7 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 
 | Table | Holds |
 | --- | --- |
-| `jobs` | One row per op (`gen_…`): asset, provider, kind (`character`, `animation`, `image`, `rotation`, `edit`, `remove-background`, `layers`, `tileset`, `skeleton`), status (`pending`, `done`, `failed`, `cancelled`), and the `PendingOp` JSON (provider job ids with directions, character id, animation group, frame count, `target`). Synchronous ops are stored as `done` too, for history. |
+| `jobs` | One row per op (`gen_…`): asset, provider, kind (`character`, `animation`, `image`, `rotation`, `edit`, `remove-background`, `layers`, `tileset`, `skeleton`, `proxy`, `depth`), status (`pending`, `done`, `failed`, `cancelled`), and the `PendingOp` JSON (provider job ids with directions, character id, animation group, frame count, `target`). Synchronous ops are stored as `done` too, for history. |
 | `ledger` | One row per paid call: session, provider, op, asset, `amount` + `unit` (`usd`, `credits`, `generations`), estimated `usd` (null when there's no rate), `estimated` flag. |
 | `sessions` | Session id, start time, pid. |
 | `human_requests` | `hum_…` rows: kind (`pick`, `review`, `mask`, `pose`), asset, status (`pending`, `done`, `cancelled`), title, payload, result. |
@@ -338,7 +342,7 @@ A pending op is written before polling starts, and `job_wait` (or `asset_collect
 | PixelLab | `usage: { type: 'usd' \| 'generations', usd, generations }` on create responses and on background jobs |
 | Ludo | `credits_charged` on the 202 job (refunded to 0 if it fails) |
 | OpenAI | token `usage` × the price table in `providers/openai.ts` |
-| Replicate | list prices × outputs (`REPLICATE_PRICES` in `providers/replicate.ts`), marked estimated; Replicate reports no cost |
+| Replicate | list prices (`REPLICATE_PRICES` in `providers/replicate.ts`) × `metrics.image_output_count`, or × `metrics.predict_time` for a model billed by the second, marked estimated; Replicate reports no cost |
 
 The cost is taken from the submit response when it's there, otherwise summed from the finished jobs.
 
@@ -493,6 +497,13 @@ The height of a pixel is a quarter-circle `bevel` px in from the outline (two-pa
 - Rebuilt by every `normalise_frames`. Variant animations aren't stored; export uses their source's normals, because their shapes match.
 - Painted light is read as shape, by design of the method: lower `detail` for strongly lit art.
 
+**`method: 'depth'`** adds a depth image: the height becomes quarter-circle × (`bevel` + `relief` × depth) + detail, with depth scaled to 0–1 across the sprite's own pixels, since a model's depth is only relative within an image. The profile eases it to nothing at the outline, or the edge of a sprite standing near the camera would read as a cliff. By default `bevel` is an eighth of the sprite's longer side, `relief` half of it, and `detail` 0.25.
+
+- **Why it's worth paying for.** Compared under the same lights on three real sprites, the bevel gives everything one rounded pillow. With depth a chest's lid, front and side are separate planes, a table's legs stand apart from its top, and a 64 px character has a head, shoulders and arms.
+- **What's sent:** the pre-effect frame on grey (`#808080`), scaled up by a whole number to at least 518 px, the size the model works at. `Large` model size.
+- **Normalising stays free.** `normal_map` buys what's missing; `depth/<sha256 of the frame>.png` keeps it, so frames that come out of a normalise unchanged keep their depth, repeats cost nothing, and a stopped or capped run carries on from where it was. A frame with no depth uses the bevel, and `normalise_frames` says how many, rather than spending money by itself. `animations` limits what's bought.
+- **Flips cost nothing.** A flipped direction reads its source's depth, flipped about the pivot, and builds its normals from that, so its slopes face the right way.
+
 ### Contact sheet (`src/image/sheet.ts`)
 
 - The sheet has one row per animation × direction. Single-frame animations are packed into one row, captioned by direction.
@@ -643,6 +654,8 @@ The adapters were built from the providers' OpenAPI specs (fetched 24 Oct 2026) 
 | `POST /assets/sprite/rotate` | `generate_rotation`: one job per direction, `{ image, camera_rotation, n: 1 }` → `RotateSpriteResult[]` |
 | `POST /assets/sprite/animate` | `animate_from_prompt`: `{ motion_prompt, initial_image, loop, crop: false, frame_size: -9, frames ∈ {4,9,16,25,36,49,64}, model, duration?, image_type: 'sprite' }` → `SpriteResult { spritesheet_url, num_frames, num_cols, num_rows }` |
 | `POST /assets/sprite/animate-keyframes` | `animate_from_keyframes`: adds `middle_image`, `final_image` |
+| `POST /assets/sprite/transfer-motion` | `animate_transfer_motion`: `{ image, preset_id, direction, perspective, frames, frame_size: 0, crop: false, loop, model, duration }`, or `video` in place of the preset → the same `SpriteResult` |
+| `GET /assets/sprite/animation-presets` | free: `motion_presets`. `{ animations: [{ id, name, category, description, duration, preview_url }], perspectives, directions }`. 641 presets in 34 categories on 1 Nov 2026. |
 | `POST /assets/3d-model` | `generate_rotation { method: 'proxy' }`: `{ image, model: 'prop' \| 'hero', back_image? (prop only) }` → `{ model_url, snapshots[4], rigged }`. The image is the front view, converted as it is. |
 | `POST /assets/3d-model/image` | the same, with `proxy.redraw`: `{ image }` → one `{ url }`, a redraw as a 3D render, off by default (see below) |
 | `POST /assets/sprite/directional-stills` | the same: `{ model (URL or `data:model/gltf-binary;base64,…`), directions, style_id, style_params?, perspective }` → `{ images: [{ direction, url, width, height, render_3d }] }`, in the order asked |
@@ -659,7 +672,14 @@ The adapters were built from the providers' OpenAPI specs (fetched 24 Oct 2026) 
 - **Camera rotation mapping (seen live, 1 Nov 2026):** s 0, sw −45, w −90, nw −135, n 180, ne 135, e 90, se 45, relative to the source direction. 90 turns the figure to face screen-right. The first mapping had this backwards, so painted `w`-side directions faced east, and their flipped `e` faced west, in anything generated before the fix: `generate_rotation` again, then redraw their animations.
 - **Seen live (cost, 1 Nov 2026):** a painted character (image 0.5 + two rotations 1) 1.5 credits in 38 s; a 3-direction walk 13.5 credits in 215 s, 16 frames each, with `duration` 2.25–2.625; a rotation 0.5; a background removal 0.5, in 9 s. A finished animate job adds `video_url`, `duration`, `loop`, `out_of_frame` and `bad_loop`: all three walks came back `bad_loop: true`, which Atelier doesn't surface yet.
 - **Tiles:** Ludo has no tileset endpoint. Single tiles come from `generate_image` on a tileset asset (`image_type: 'tile'`), with the prompt asking for a seamless, edge-to-edge tile and an opaque background; `qa_report` checks the seams.
-- **Not wrapped yet, and worth it** (read from the spec, 1 Nov 2026): `/assets/sprite/transfer-motion` puts a preset or a video's motion on a sprite, with `direction` and `perspective` (`listAnimationPresets`). `/assets/sprite/directional` renders a rigged model's animation from every direction (below). Also `/assets/sprite/pose` (re-pose by name), spritesheet edit and adjust, and upscale.
+- **Seen live (transfer motion, 1 Nov 2026):** `walk_heavy` on a painted dwarf, `forge`, asking 3 s and 16 frames, 6 credits a direction, about 75 s. Directions are the way the figure faces, as in Directional Sprites.
+  - The result is a real walk with a real stride, and it keeps a painted look far better than a proxy render. The front and the side both worked, the side from a rotated still only 128 px tall.
+  - True Size isn't offered, because the image isn't the first frame, so cells are bigger than the canvas (464×624, 352×864) and vary by direction. `fitSequence` fits a sheet by one transform, scaled so its median frame is as tall as the still, which keeps the bob; `fitForAsset` on each cell would pulse.
+  - **The length isn't what was asked:** 2.6 s for one direction and 1.2 s for two others, each with 16 frames. So fps comes from the response's `duration` (the median of an op's directions) unless it was given, and directions of one animation can differ in pace.
+  - **It can fail without saying so.** The blocky side still left by the old rotation bug came back as a solid black silhouette (mean brightness 1.9, against 69 for the still), status `succeeded`, with a good motion. The same still with `W` kept its colour, and a clean still was fine, so the input seems to be the cause, on one sample. Import warns when a sheet comes back at under a quarter of its still's brightness.
+  - `bad_loop` and `out_of_frame` now come through as warnings, for `animate_from_prompt` too.
+  - Credits: 24.5 in all. Sending the larger original of a rotated still was fixed after this run, so it's tested offline only.
+- **Not wrapped yet, and worth it** (read from the spec, 1 Nov 2026): `/assets/sprite/directional` renders a rigged model's animation from every direction (below), and `/assets/3d-model/animate-preset` puts any preset on a rigged model. Also `/assets/sprite/pose` (re-pose by name), spritesheet edit and adjust, and upscale.
 - **Prices:** `GET /pricing` is free and needs no key: redraw 0.5, `prop` model 4, `hero` model 15, rig 1 (`rig: true` on the model adds 1), a still 0.5 per direction, a directional sheet 1 per direction, previews free. A credit is $0.05 on Pro ($50 for 1000) and $0.035 as a 1000-credit top-up.
 
 **Directional Sprites, seen live (1 Nov 2026).** One painted character, the 768×800 dwarf from the Phase 1 gate, in a scratch project. It cost 38.5 credits all told, from 981.01 to 942.51:
@@ -699,7 +719,7 @@ What the run found:
 
 So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` games, or when details must agree between directions and a 3D look is acceptable. Pixel styles weren't tried. Only one character was.
 
-**Rotations and a walk from one model:** `/assets/sprite/directional` with a `preset_id` does give both, and this is the route for painted shared motions. The direct `prop` model rigged in 22 s for 1 credit (no A-pose needed), and a free preview of `walk_forward` retargeted properly in `SW` and `W`: 4 frames each, real strides. Sheets cost 1 credit per direction, so rig + 5 sheets is 6 credits on top of the model, with all the same looks and limits as the stills. The full sheets and their frame counts haven't been run; `animate_transfer_motion` isn't built.
+**Rotations and a walk from one model:** `/assets/sprite/directional` with a `preset_id` does give both, and this is the route for painted shared motions. The direct `prop` model rigged in 22 s for 1 credit (no A-pose needed), and a free preview of `walk_forward` retargeted properly in `SW` and `W`: 4 frames each, real strides. Sheets cost 1 credit per direction, so rig + 5 sheets is 6 credits on top of the model, with all the same looks and limits as the stills. The full sheets and their frame counts haven't been run.
 
 ### 9.3 OpenAI — live
 
@@ -714,28 +734,35 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 - Organisation verification is needed for GPT image models.
 - **Balance:** API keys can't read the prepaid balance, and the `dashboard/billing` endpoints people suggest don't accept them. Atelier estimates it: `OPENAI_PREPAID_USD` (and `OPENAI_PREPAID_SINCE`) in `.env`, minus either the organisation's spend from the official Costs API (`GET /v1/organization/costs`, daily buckets, paged; needs `OPENAI_ADMIN_KEY`) or, without an admin key, the project's own ledger (which misses spend elsewhere). The meter is marked as an estimate.
 
-### 9.4 Replicate — request accepted, not run (no credit)
+### 9.4 Replicate — live
 
 - **Base URL:** `https://api.replicate.com/v1`, with `Authorization: Bearer <REPLICATE_API_TOKEN>`.
-- **Docs:** `https://replicate.com/docs/reference/http`; each model's input/output schema is on its `/api/schema` page (fetched 29 Oct 2026).
-- **Predictions:** official models are run with `POST /models/{owner}/{name}/predictions { input }`; other models need a version, `POST /predictions { version, input }` (`providerStyle.replicate.*Model` as `owner/name:<version>`). The response is a prediction `{ id, model, status: starting|processing|succeeded|failed|canceled, input, output, error, metrics, urls }`. `Prefer: wait` is not used: every prediction is polled with `GET /predictions/{id}` (every 2 s; limits are 600 creates and 3000 other requests a minute). `POST /predictions/{id}/cancel` cancels. A prediction that is already finished in the create response is imported straight away.
-- **Images in:** data URLs (`data:image/png;base64,…`). The docs recommend URLs above 256 KB (a hint, not a documented cap). **Unverified:** if large mockups are refused, upload them first (Files API) and pass the URL.
+- **Docs:** `https://replicate.com/docs/reference/http`; each model's input/output schema is on its `/api/schema` page. `qwen/qwen-image-layered` shows no version through the API (`latest_version` is null, `/versions` is a 404), so its schema can only be read there.
+- **Predictions:** official models are run with `POST /models/{owner}/{name}/predictions { input }`; other models need a version, `POST /predictions { version, input }` (`providerStyle.replicate.*Model` as `owner/name:<version>`). The response is a prediction `{ id, model, version, status: starting|processing|succeeded|failed|canceled, input, output, error, logs, metrics, urls }`. `model` is the bare `owner/name`, even for a run by version, and the price lookup uses it. `Prefer: wait` is not used: every prediction is polled with `GET /predictions/{id}` (every 2 s). `POST /predictions/{id}/cancel` cancels. A prediction that is already finished in the create response is imported straight away.
+- **Seen live (rate limit):** below $5 of credit, creating predictions is limited to 6 a minute with a burst of 1: HTTP 429, `{ "detail": "Request was throttled…", "retry_after": 6 }`. A 429 on a create started nothing, so `predict` waits `retry_after` and asks again, up to 6 times, which can't pay twice. Above $5 the documented limit is 600 a minute. It matters for anything done per frame: 24 depth frames took 286 s, nearly all of it waiting.
+- **Images in:** data URLs (`data:image/png;base64,…`). The docs recommend URLs above 256 KB, but a 4.8 MB data URL (a 1536×1024 mockup) was accepted.
 - **Images out:** URLs on `replicate.delivery`, downloaded straight away. API outputs are deleted after an hour (`data_removed`), so a prediction collected later than that fails with a message to run it again. URLs on `api.replicate.com` get the token.
-- **Cost:** nothing in the response, so `REPLICATE_PRICES` (list prices, 29 Oct 2026) prices each finished prediction by its outputs: qwen-image-layered $0.03 a run with `go_fast` ($0.07 without) + $0.01 per layer; bria/remove-background $0.018 per image. The budget pre-check uses the same table.
+- **Cost:** nothing in the response, so `REPLICATE_PRICES` prices each finished prediction. The budget pre-check uses the same table. List prices, checked 1 Nov 2026: qwen-image-layered $0.03 a run with `go_fast` ($0.07 without) + $0.01 per image; bria/remove-background $0.018 per image; depth-anything-v2 $0.00115 a second (0.6–1 s a frame, so about $0.001; the page's $0.0035 median is used before a run). `metrics.image_output_count` is the count used, because the model is billed for layers the safety filter then drops.
 - **Balance:** no endpoint; `usage_balance` shows a note and the billing URL.
 
 | Model | Used for | Input |
 | --- | --- | --- |
-| `qwen/qwen-image-layered` (official) | `decompose_layers` | `{ image, num_layers: 2–8 (default 4), description: 'auto' \| text, go_fast, seed?, output_format: 'png' }` → `output: string[]` (one URL per layer) |
-| `bria/remove-background` (official) | `remove_background` when routed to Replicate | `{ image, preserve_alpha: true }` → `output: string` |
+| `qwen/qwen-image-layered` (official) | `decompose_layers` | `{ image, num_layers: 2–8 (default 4), description: 'auto' \| text, go_fast, seed?, output_format: 'png' }` → `output: string[]` (one URL per layer). Also `output_quality`, and `disable_safety_checker`, which isn't used. |
+| `bria/remove-background` (official) | `remove_background` when routed to Replicate | `{ image, preserve_alpha: true }` → `output: string`. 1.3 s, and clean: a chest cut off a stone floor, $0.018. |
+| `chenxwh/depth-anything-v2` (community, pinned version) | `normal_map { method: 'depth' }` | `{ image, model_size: 'Large' }` → `output: { color_depth, grey_depth }`, light = near. Only `grey_depth` is downloaded. The first run after an idle spell waits about 30 s to boot, which isn't billed. |
 
-**Seen live (1 Nov 2026):** `POST /models/qwen/qwen-image-layered/predictions` answered HTTP 402 `Insufficient credit`, with nothing charged. Atelier reports it with a pointer to billing. Add credit at `replicate.com/account/billing`, and wait a few minutes.
+**What a layer split really does, seen live (1 Nov 2026).** A 1536×1024 painted tavern, six runs, $0.67 with the mockup and the matte:
 
-**Still unknown until the first real run:**
+- **The description decides the split.** The asset's description ("cosy fantasy tavern interior mockup") left the barrel with the chest and the stool with the table, and gave near-identical layers and layers of nothing but ghosts. Listing the things in the room ("a wooden table, a round wooden stool, a brass lantern, a tankard, a tall barrel, an iron-bound chest, stone floor and timber walls") put each of them on its own layer, with the floor shadow on another, and made the background a clean plate: the objects were painted out, not left as silhouettes. This is the one setting worth attention, and the tool description says so.
+- **The seed matters, and repeats exactly.** The same seed, description and layer count gave the same split, to the pixel. Of the three named runs that differed, one separated everything and two left some objects joined. So run two or three seeds (about $0.11 each) and look at the sheets.
+- **`go_fast` changes nothing that matters.** Off, the run costs $0.04 more, takes 5 s longer, and returns the same size. The default stays on.
+- **Layers are 768×512 for a 3:2 image,** about 640² whatever the settings. They're scaled back to the source and take its fine detail where they still show what it shows (`image/detail.ts`, below).
+- **Layers come in no fixed order.** The background was second in the two unnamed runs and first in the named ones, and one run also had a solid grey layer. `layers.json` records coverage, but nothing can rely on position.
+- **The model completes what's hidden.** The stool layer has all its legs, and the table layer has the part behind the stool. That's the point of it over a matte, and why the layers aren't cut-outs of the source.
+- **Objects can be drawn twice** (a dark stool and a lit one), and faint layers are common: most layers have 50–70% of their pixels at alpha 1–63, ghosts of other layers' outlines, glows and shadows.
+- **The safety filter drops layers.** All four runs with a named description lost one or two, and the two without lost none, logged as `Error running safety checker: Unable to infer channel dimension format` then `NSFW content detected in image N`: the checker failing, not a judgement on a tavern. No object went missing in any run, but what the dropped layers held is unknown, because `disable_safety_checker` wasn't tried. Atelier warns when fewer layers come back than were asked for.
 
-1. The order of the layers (background first?) and whether they come back at the input's size. Layers are resized back to the source size if not (with a warning), and `layers.json` records each one's coverage so the background is easy to spot.
-2. Whether data URLs of large mockups are accepted.
-3. Whether a prediction's `model` field is the bare `owner/name` (the price lookup uses it).
+**Detail** (`image/detail.ts`): a layer that came back smaller is soft once scaled up. The source minus a copy of it taken through the same round trip is exactly the detail that was lost, so that's added back, in full where the layer is within 16 of that blurred copy, fading to nothing at 40. Past that the model painted something the source hasn't got, and the layer is left alone. On the tavern that's 64% of solid pixels, and planks, rivets and the chest's lock come back. `sources/` keeps what the model returned.
 
 ---
 
@@ -759,6 +786,8 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | `edit_image` | Edit one raw frame, optionally with a mask. `n > 1` → candidates. |
 | `remove_background` | Per raw frame. |
 | `animate_from_prompt` | PixelLab (character id; v3 action or template) or Ludo (each direction's still → sprite sheet). Generates only non-mirrored directions. |
+| `animate_transfer_motion` | Ludo: a named motion, or a video's, on each direction's still, one job per direction. `preset` or `video`, `directions`, `frames`, `duration` (default the preset's), `fromAnimation`, `fps`, `mode`, `prompt`, `model`, `perspective`. A preset's existence is checked before anything is paid for. |
+| `motion_presets` | Free. Ludo's named motions, by `search` words. |
 | `animate_from_keyframes` | Ludo: up to three keyframes (`raw:stand/s`, `frames:walk/w/3`, or a path). |
 | `animate_retime` | fps, mode, or resample to n frames. Local. |
 | `job_status` / `job_wait` / `job_cancel` | Provider jobs (`gen_…`) and human requests (`hum_…`). `job_wait` with `assetId` collects everything pending for the asset. |
@@ -774,14 +803,14 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | `preview_gif` | `exports/<id>/<id>_<anim>_<dir>.gif`, returned as `image/gif`. |
 | `export_asset` / `export_project` | Sheet, content fragment and preview; the project export also writes the combined `exports/content.json`. |
 | `human_pick` / `human_review` / `human_mask` | Create a request and return its URL immediately (they never wait: the user can't see the URL while a tool call runs). `human_mask` asks for a mask over one raw frame; `job_wait` returns its path for `edit_image`. |
-| `decompose_layers` | An image (path or frame reference) → 2–8 RGBA layers in `layers/<genId>/`, plus a sheet with each layer's coverage. A new `assetId` with an image path becomes a `scene` asset first. Replicate only. |
+| `decompose_layers` | An image (path or frame reference) → 2–8 RGBA layers in `layers/<genId>/`, plus a sheet with each layer's coverage. `description` decides the split: name the objects (§9.4). A new `assetId` with an image path becomes a `scene` asset first. Replicate only. |
 | `outline` / `drop_shadow` | Local. Bake into every frame (default) or `as: 'variant'`. Stored on the asset, re-applied by every normalise; re-normalises at once when the asset has frames. `remove: true` takes it off. |
 | `hit_flash` / `silhouette` | Local. Variant animations by default (`<anim>-hit`, `<anim>-silhouette`), `animations` to limit them; or `as: 'bake'`. |
 | `palette_swap` | Local. `as: 'asset'` (default): a new asset `newId` (default `<id>-alt`) with the source's raw frames and the swap baked in, normalised; again to refresh. Or `bake` / `variant`. |
 | `generate_tileset` | PixelLab. A Wang corner set of two terrains (`lower`, `upper`, optional `transition`; 16 tiles, 25 for cliffs), or a sidescroller platform set (default when the projection is side), into a `tileset` asset created from `tileSize` if missing. `terrains` names them; `lowerReference` / `upperReference` / `transitionReference` are images of each terrain. |
 | `import_tileset` | Local. Slice a tile sheet (`tileSize`, `tileHeight`, `spacing`, `margin`) into a tileset asset, skipping empty cells; names `t-<row>-<col>` or `names`. Together with `import_frames { sheet }` this covers the planned standalone `slice_grid`. |
 | `collision_shape` | Local. `box`, `feet`, `circle` or `polygon` from the pre-effect frames, or `set`; returns the shape in canvas px and from the pivot, and a frame with it drawn on. |
-| `extract_objects` | Local. Objects in layers (default: every layer of the latest set) or any image with transparency: 8-connected components above `threshold` (16); objects at most `mergeDistance` empty px apart (default 1.5% of the longer side) merge, but a piece smaller than `minArea` only joins the first object near it, so trails of specks can't chain objects together; objects whose box covers more than `maxShare` (0.6) of the image are skipped as background. `into: assets` makes one prop asset per object (`names`, or `<prefix>-01…`; `scale`, `padding`); `into: candidates` fits them to `targetAssetId` for picking. `dryRun` lists and shows them without writing. |
+| `extract_objects` | Local. Objects in layers (default: every layer of the latest set) or any image with transparency: 8-connected components above `threshold` (16); objects at most `mergeDistance` empty px apart (default 1.5% of the longer side) merge, but a piece smaller than `minArea` only joins the first object near it, so trails of specks can't chain objects together; objects whose box covers more than `maxShare` (0.6) of the image are skipped as background, and objects under `minSolid` (0.25) solid pixels (alpha ≥ 200) as faint: live, every real object was 0.75–0.97 and every glow, shadow and ghost 0.12 or less. Objects on two layers that share 60% of their pixels are one object, and the copy closest to the source is kept (the lit stool: 6.6 from the source, against 17.3 for the dark one). `into: assets` makes one prop asset per object (`names`, or `<prefix>-01…`; `scale`, `padding`); `into: candidates` fits them to `targetAssetId` for picking. `dryRun` lists and shows them without writing. |
 | `skeleton_create` | Local. A skeleton in `art/skeletons/<id>.json` (default `humanoid`) with motion templates; again to add missing templates, keeping motions already there. |
 | `skeleton_estimate` | The joints of a character in each direction's still, as rest poses on `asset.rig`, with the stills and skeletons on a sheet. `method`: `pixellab` (0.1 generations a direction) or `fit` (free, rough; the default without a key). |
 | `skeleton_animate` | Local. Add or change a motion: `template`, `keys` (`{ at, pose?, bones? }`; a loop closes itself), or `tracks`, plus `poses`, `frames`, `duration`, `mode`, `contacts`, `groundLock`. |
@@ -789,7 +818,7 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | `animate_from_skeleton` | PixelLab. Draws a skeleton's motion on a character, into `raw/<as ?? animation>/`, one op per direction, 3–15 frames; contacts come from the motion. `templateId` picks the body joint depth comes from. |
 | `human_pose` | The skeleton editor: drag a character's joints on each direction's still and try a motion on them. Returns straight away; `job_wait` returns what was saved, the animations to redraw, and a rest sheet. `motion` picks the motion offered first. |
 | `export_cutout` | Local. Cuts a character into parts on its bones and bakes the skeleton's motions (`animations`, `directions`, `overlap`, `samples`, `remove`), stored on the asset so `export_asset` repeats it. Returns a sheet of the parts, the rest pose and the first motion. |
-| `normal_map` | Local. Normal maps per frame (`strength`, `bevel`, `detail`, `flipY`, `remove`), stored on the asset, rebuilt by every normalise, exported as `<id>-normals.png`. Returns a sheet of the frame under three lights. |
+| `normal_map` | Normal maps per frame (`method`, `strength`, `bevel`, `detail`, `relief`, `flipY`, `animations`, `remove`), stored on the asset, rebuilt by every normalise, exported as `<id>-normals.png`. `method: 'bevel'` is local and free; `'depth'` pays Replicate once per drawn frame and keeps the result (§7). Returns a sheet of the frame under three lights. |
 | `web_app` | The web app URL. |
 
 **Conventions:**
@@ -802,8 +831,7 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 
 | Phase | Tools |
 | --- | --- |
-| 1 (left over) | `animate_transfer_motion` (Ludo presets/video, the painted route for shared motions), `pixelate`, `asset_revert`, `style_guide_derive` |
-| 4 | `normal_map { method: 'depth' }` |
+| 1 (left over) | `pixelate`, `asset_revert`, `style_guide_derive` |
 
 ---
 
@@ -841,9 +869,9 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | --- | --- | --- | --- |
 | 0 | Scaffold, project/style/asset model, PixelLab characters + animations, import, normalise, mirror, contact sheets, export + preview | A PixelLab walk cycle plays in a real game through `content-manager` + `sprite` | **Gate passed** (1 Nov 2026), in a webpack build of `template-game`. |
 | 1 | Ludo + OpenAI adapters, routing by `render`, SQLite job queue, budgets + cost ledger, `usage_report`, `quantise_palette`, `qa_walk_cycle`, web app (Dashboard, Inbox, Gallery, Asset), `human_pick` / `human_review` | One pixel and one painted character exported without hand-editing | **Gate passed** (1 Nov 2026): a PixelLab and a Ludo character, and an OpenAI prop, exported with no hand-editing and played in a game. |
-| 2 | Background removal, layer decomposition, object extraction, mask painter, deterministic variants, collision shapes, tilesets + tile-map export | Mockup → separated, exported props | **Built** (29 Oct 2026): Replicate adapter, `decompose_layers`, `extract_objects`, `human_mask` + mask painter; effects, variants, palette swaps, collision shapes; tilesets and tile-map export. The first live PixelLab tileset passed QA. **Gate blocked:** the Replicate account has no credit, so no real layer split has run. |
+| 2 | Background removal, layer decomposition, object extraction, mask painter, deterministic variants, collision shapes, tilesets + tile-map export | Mockup → separated, exported props | **Built** (29 Oct 2026): Replicate adapter, `decompose_layers`, `extract_objects`, `human_mask` + mask painter; effects, variants, palette swaps, collision shapes; tilesets and tile-map export. The first live PixelLab tileset passed QA. **Gate passed** (1 Nov 2026): a real mockup split by Replicate, with four props and the background plate playing in a game. |
 | 3 | Skeleton format + editor, templates (`walk-8`, `run-6`, `idle`), `animate_from_skeleton`, `animate_from_keyframes`, skeleton overlay in QA | Two different characters share one walk animation and both pass QA | **Complete** (1 Nov 2026). Gate passed live, with two characters sharing one walk; `human_pose`, the skeleton editor and skeleton QA are built. `animate_from_keyframes` was built in Phase 1. |
-| 4 | Runtime cut-out skeletal animation via `@basementuniverse/animation`, normal maps, 2D → 3D proxy rotation | A cut-out character walks in a real game; a rotated character's directions line up | **Started** (1 Nov 2026). Cut-out export and `normal_map` built, and the cut-out half of the gate passed. Proxy rotation not started. 254 offline tests. |
+| 4 | Runtime cut-out skeletal animation via `@basementuniverse/animation`, normal maps, 2D → 3D proxy rotation | A cut-out character walks in a real game; a rotated character's directions line up | **Built** (1 Nov 2026). The cut-out half of the gate passed. The rotation half was judged by eye on one live character: details and scale agree between directions, but no style keeps a painted look, so `proxy` works and isn't the default (§9.2). `normal_map` has its `depth` method. 303 offline tests. |
 
 ### The Phase 1 gate (passed 1 Nov 2026)
 
@@ -860,7 +888,7 @@ The painted `walk/w` in that run predates the rotation fix, so it faces the wron
 
 ### Phase 1 leftovers (not needed for the gate)
 
-`animate_transfer_motion`, `pixelate`, `asset_revert`, `style_guide_derive`; the Style guide, Atlas preview and History pages; per-frame attachment point keyframes.
+`pixelate`, `asset_revert`, `style_guide_derive`; the Style guide, Atlas preview and History pages; per-frame attachment point keyframes.
 
 ### Phase 2
 
@@ -869,9 +897,9 @@ The painted `walk/w` in that run predates the rotation fix, so it faces the wron
 3. ~~Deterministic variants (`palette_swap`, `outline`, `drop_shadow`, `hit_flash`, `silhouette`), `collision_shape`.~~ Built.
 4. ~~Tilesets (PixelLab `/create-tileset`, Ludo tiles) and tile-map export (`TileDefinition[]`), checked against `tile-map`'s source.~~ Built.
 
-**To pass the Phase 2 gate** (mockup → separated, exported props): add Replicate credit, then run SETUP.md §7c on a real mockup. Check `sources/<genId>/` against §9.4's unknowns (layer order and size, `model` field), tune `extract_objects`' defaults on real layers (soft edges, shadows on their own layer), add a fixture test from the real response, and drop the props into a game.
+**The Phase 2 gate passed** on 1 Nov 2026, in a scratch project (SETUP.md §7c, §9.4). OpenAI drew a 1536×1024 painted tavern, Replicate split it, and `extract_objects` cut `barrel`, `chest`, `stool` and `table` at `scale: 0.25`. All four got `pass` from `qa_report` and exported with no hand-editing. In a webpack build of `template-game`, `content-manager`, `texture-atlas` and `sprite` loaded them unedited and drew them over the model's background plate, at the places they stood in the mockup, with no errors. The run changed `extract_objects`' defaults and added detail restoration, the rate limit wait and the dropped layer warning; `test/fixtures/replicate-layers.json` is a real response.
 
-**Done without Replicate:** a tavern mockup from OpenAI ($0.013) matted by Ludo's background removal, then `extract_objects`. The matte was clean, but the table and stool touch, so they came out as one object: at alpha 200 they still do, and so no threshold helps. That also read as "background" at the default `maxShare`, which is why the message now says to raise it. So a flat matte can't replace the layer split: it only works where objects are apart. The rest of the path, from one extracted prop to an export, ran.
+**Before the credit arrived:** a tavern mockup from OpenAI ($0.013) matted by Ludo's background removal, then `extract_objects`. The matte was clean, but the table and stool touch, so they came out as one object: at alpha 200 they still do, and so no threshold helps. That also read as "background" at the default `maxShare`, which is why the message now says to raise it. So a flat matte can't replace the layer split: it only works where objects are apart. The real split then separated exactly those two.
 
 **Ideas noticed while building 4:** chaining tilesets so a shared terrain matches (PixelLab's `lower_reference_image` / base tile ids: water→sand then sand→grass); a tile picker page for setting fields such as `solid`; `/create-tiles-pro` for hex, isometric, roads and building kits; placing a scene's extracted props on a tile-map object layer at their mockup positions.
 
@@ -884,7 +912,7 @@ The painted `walk/w` in that run predates the rotation fix, so it faces the wron
 1. ~~Skeleton format, motion templates, retargeting, `skeleton_create`, `skeleton_animate`, `skeleton_render_guides`.~~ Built.
 2. ~~`skeleton_estimate` and `animate_from_skeleton` on PixelLab's `/estimate-skeleton` and `/animate-with-skeleton-v3`.~~ Built.
 3. ~~`human_pose` and the skeleton editor page.~~ Built.
-4. ~~Skeleton QA, and the painted route.~~ Built (§7, by limbs: joints alone can't tell). The painted route is Ludo's `transfer-motion` presets (§2).
+4. ~~Skeleton QA, and the painted route.~~ Built (§7, by limbs: joints alone can't tell). The painted route is `animate_transfer_motion`, on Ludo's presets (§2, §9.2).
 
 **The Phase 3 gate passed** on 1 Nov 2026 (SETUP.md §7f, §9.1): `hero` and a chibi goblin share one `walk`, and both get `pass` from `qa_report` with at most 1 px of contact-frame drift. Both exports play through the published `content-manager`, `texture-atlas` and `sprite`. It took 52.7 generations in all, including the goblin, a full redraw after `walk-8` was evened out, and redraws of single directions.
 
@@ -899,41 +927,12 @@ Estimates were good on all eight live views, so the editor is a small one: dragg
 ### Phase 4
 
 1. ~~Cut-out export: parts on bones, baked `MultiAnimation` options, `CutoutSprite`, preview.~~ Built. A cut-out character walks in a webpack game through `content-manager` and the real `animation` package.
-2. ~~`normal_map`, local.~~ Built. The original plan's other half, ML depth, waits for Replicate credit: add it as `method: 'depth'`, feeding a depth image in as the height.
+2. ~~`normal_map`, local, then `method: 'depth'`.~~ Built. Depth was tried on three real sprites against the bevel before anything was built, and clearly earned it (§7).
 3. ~~2D → 3D proxy rotation.~~ Built, as `generate_rotation { method: 'proxy' }` on Ludo's Directional Sprites, not a new tool, and **not the default**: checked by eye on one live character (§9.2), it keeps details and scale between directions, but no style keeps a painted look and it doesn't widen the side view, while `/assets/sprite/rotate` is better than it first seemed from a large image, though not reliably on diagonals. `plain_3d` from a `prop` model built straight from the painted image is the closest route. It cost 38.5 credits to find out. Fixture tests hold the real responses.
 
-**Follow-ups from 3:** `animate_transfer_motion` or `/assets/sprite/directional` for painted shared motions (§9.2); try a pixel source and pixel styles. `budgets.perSessionUnits` resets with each process, so a cap holds only as long as one server runs; the live run lowered it by hand between scripts.
+**Follow-ups from 3:** `animate_transfer_motion` is built, as the painted route for shared motions (§9.2); `/assets/sprite/directional` would add rotations and a walk from one model. Try a pixel source and pixel styles. `budgets.perSessionUnits` resets with each process, so a cap holds only as long as one server runs; the live run lowered it by hand between scripts.
 
-**Ideas noticed while building 4:** chaining tilesets so a shared terrain matches (PixelLab's `lower_reference_image` / base tile ids: water→sand then sand→grass); a tile picker page for setting fields such as `solid`; `/create-tiles-pro` for hex, isometric, roads and building kits; placing a scene's extracted props on a tile-map object layer at their mockup positions.
-
-**Ideas noticed while building 3:** per-direction or per-animation collision shapes (an attack's reach box); hit flashes for just the frames the game shows them on, to keep sheets small; showing effects and variants in the web app's asset page, with toggles.
-
-**Ideas noticed while building 1–2:** a layer picker page (choose which layers/objects to keep before extracting); keeping each prop's position in the scene (from the provenance note) for rebuilding the layout as a tile-map object layer; matting a fully opaque mockup with `remove_background` before `extract_objects` when layers aren't wanted.
-
-### Phase 3
-
-1. ~~Skeleton format, motion templates, retargeting, `skeleton_create`, `skeleton_animate`, `skeleton_render_guides`.~~ Built.
-2. ~~`skeleton_estimate` and `animate_from_skeleton` on PixelLab's `/estimate-skeleton` and `/animate-with-skeleton-v3`.~~ Built.
-3. ~~`human_pose` and the skeleton editor page.~~ Built.
-4. ~~Skeleton QA, and the painted route.~~ Built (§7, by limbs: joints alone can't tell). The painted route is Ludo's `transfer-motion` presets (§2).
-
-**The Phase 3 gate passed** on 1 Nov 2026 (SETUP.md §7f, §9.1): `hero` and a chibi goblin share one `walk`, and both get `pass` from `qa_report` with at most 1 px of contact-frame drift. Both exports play through the published `content-manager`, `texture-atlas` and `sprite`. It took 52.7 generations in all, including the goblin, a full redraw after `walk-8` was evened out, and redraws of single directions.
-
-What the pass rests on: QA changed during the run, in both directions. It got stricter (a near-identical step anywhere in a loop is flagged), and laxer for skeleton animations only (silhouette area 25% instead of 15%, and sway judged against what the motion asked for). The evidence for each is in §7. The frames were only checked in contact sheets and previews in this scratch project: they haven't been dropped into a game, and the known fringe pixels on `hero` `w` frame 8 (§9.1) remain.
-
-Skeletons already saved in a project keep their old motion: `skeleton_animate { template: 'walk-8' }` refreshes one, and every direction then needs drawing again.
-
-Estimates were good on all eight live views, so the editor is a small one: dragging a joint is the repair for a rare bad estimate, not the normal path.
-
-**Ideas noticed while building 1–2:** quadruped skeletons (PixelLab's joints stay humanoid, so `templateId` only sets depth; a `quadruped` bone set with its own gait would map onto them); per-frame attachment points from the skeleton (a sword follows the hand, solving Phase 1's "per-frame keyframes" for free); PixelLab's `/interpolation-v2` as a second `animate_from_keyframes` provider.
-
-### Phase 4
-
-1. ~~Cut-out export: parts on bones, baked `MultiAnimation` options, `CutoutSprite`, preview.~~ Built. A cut-out character walks in a webpack game through `content-manager` and the real `animation` package.
-2. ~~`normal_map`, local.~~ Built. The original plan's other half, ML depth, waits for Replicate credit: add it as `method: 'depth'`, feeding a depth image in as the height.
-3. **2D → 3D proxy rotation.** The original idea was a home-made proxy; Ludo now sells this. Take a character image through `/assets/3d-model/image`, `create3DModel`, then `/assets/sprite/directional-stills` for every direction on one floor and scale. It should fix what §9.2 saw of `/assets/sprite/rotate`: diagonals barely turned, and the side view slimmer than the front. Check the credit cost, and that a style can keep the character's look, on one live character first. `/assets/sprite/directional` with a preset would then give rotations and a matching walk in one call, which also answers painted shared motions.
-
-**Ideas noticed while building 4:** attachment points on cut-outs (a held sword as one more part, on the hand's bone); blending from one motion to the next; per-frame attachment points from the same baked tracks; surfacing Ludo's `bad_loop` as a QA warning; a lit preview page with a light that follows the mouse; normals for cut-out parts.
+**Ideas noticed while building 4:** attachment points on cut-outs (a held sword as one more part, on the hand's bone); blending from one motion to the next; per-frame attachment points from the same baked tracks; a lit preview page with a light that follows the mouse; normals for cut-out parts.
 
 ---
 
@@ -959,7 +958,7 @@ Estimates were good on all eight live views, so the editor is a small one: dragg
 - Ludo: whether Directional Sprites keeps a pixel look, and whether `hero` models always come back turned (§9.2). How long `model_url`s last.
 - Web app in-process vs. separate: in-process is built, and `atelier web` covers the "no MCP server running" case. Two MCP servers for the same game would both try to serve it; the second takes the next port.
 - Palette enforcement for painted styles: `warn` is probably right; `quantise` is better suited to pixel art.
-- Replicate: layer order and size from qwen-image-layered, large data-URL inputs, the `model` field used for pricing (see 9.4). All three need credit on the account.
+- Replicate: what the safety filter's dropped layers hold (§9.4). The ledger's prices haven't been compared with the billing page.
 
 ## 15. References
 

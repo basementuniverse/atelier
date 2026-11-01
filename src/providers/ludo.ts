@@ -13,7 +13,9 @@ import {
   type Provider,
   type RemoveBackgroundRequest,
   type ResultImage,
+  type MotionPreset,
   type RotateRequest,
+  type TransferMotionRequest,
   type Submitted,
   type Balance,
 } from './provider.js';
@@ -205,7 +207,7 @@ export class LudoClient implements Provider {
     'remove-background',
     'rotate',
     'animate-image',
-    'animate-keyframes',
+    'animate-keyframes', 'transfer-motion',
     'proxy',
     'balance',
   ];
@@ -492,5 +494,37 @@ export class LudoClient implements Provider {
   async animateImage(req: AnimateImageRequest): Promise<Submitted> {
     const body = LudoClient.animateBody(req, this.style);
     return this.post(req.middleImage ? '/assets/sprite/animate-keyframes' : '/assets/sprite/animate', body);
+  }
+
+  static transferBody(req: TransferMotionRequest): Record<string, unknown> {
+    return stripUndefined({
+      image: dataUrl(req.image),
+      video: req.video,
+      preset_id: req.preset,
+      direction: req.direction,
+      perspective: req.perspective,
+      frames: LUDO_FRAMES.find(f => f >= (req.frames ?? 16)) ?? 64,
+      // the image isn't the first frame here, so True Size isn't on offer: the largest frames, whole, and we fit them
+      frame_size: 0,
+      crop: false,
+      loop: req.loop ?? true,
+      // forge is the model tuned for presets; it often fails to follow a video of your own
+      model: req.model ?? (req.pixel ? 'forge-pixel' : req.video ? 'hydra' : 'forge'),
+      duration: req.duration,
+      prompt: req.prompt,
+    });
+  }
+
+  transferMotion(req: TransferMotionRequest): Promise<Submitted> {
+    return this.post('/assets/sprite/transfer-motion', LudoClient.transferBody(req));
+  }
+
+  async motionPresets(): Promise<MotionPreset[]> {
+    const raw = (await this.request('GET', '/assets/sprite/animation-presets')) as { animations?: Record<string, unknown>[] };
+    return (raw?.animations ?? []).flatMap(a =>
+      typeof a.id === 'string'
+        ? [{ id: a.id, name: String(a.name ?? a.id), category: String(a.category ?? ''), description: a.description as string | undefined, duration: Number(a.duration ?? 2), previewUrl: a.preview_url as string | undefined }]
+        : []
+    );
   }
 }

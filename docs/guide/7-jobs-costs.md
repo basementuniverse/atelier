@@ -9,11 +9,11 @@ Prices change, so check each provider's site. As a rough guide:
 | Provider | Unit | Typical cost |
 | --- | --- | --- |
 | PixelLab | Generations from your subscription, or credits | Characters, animations (per direction) and tilesets each use generations; `pro` character mode uses 10–25 per character. The ledger records what each call used. |
-| Ludo | Credits from a Pro or Studio plan | Seen live: an image, a rotation or a background removal 0.5; an animation about 4.5 per direction; a 3D model 4 (`prop`) or 15 (`hero`), then 0.5 for each direction rendered from it. Each response reports what it charged. |
+| Ludo | Credits from a Pro or Studio plan | Seen live: an image, a rotation or a background removal 0.5; an animation about 4.5 per direction; a motion preset about 2 a second, so 6 for a walk; a 3D model 4 (`prop`) or 15 (`hero`), then 0.5 for each direction rendered from it. Each response reports what it charged. |
 | OpenAI | USD, from token usage | About $0.013 per image at `quality: medium`, more at `quality: high` |
-| Replicate | USD per run | A layer split is about $0.03 + $0.01 per layer; a background removal about $0.02 |
+| Replicate | USD per run | A layer split is about $0.03 + $0.01 per layer; a background removal about $0.02; depth for a normal map about $0.001 a frame |
 
-**Free:** normalising, QA, effects, palette work, collision shapes, normal maps, cut-outs, contact sheets, GIFs, export, mirrored directions and everything in the web app.
+**Free:** normalising, QA, effects, palette work, collision shapes, bevel normal maps, cut-outs, contact sheets, GIFs, export, mirrored directions and everything in the web app.
 
 **Watch out:** style references make PixelLab draw stills with its Pro image model, and OpenAI calls with input images cost more input tokens. Check `usage_report` after the first few calls of a new setup.
 

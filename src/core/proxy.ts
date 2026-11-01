@@ -73,7 +73,7 @@ const asPng = (buf: Buffer) => sharp(buf).png().toBuffer();
 /** The provider's image behind a raw still: the one that fits to exactly those pixels */
 async function originalOf(project: Project, asset: AssetRecord, still: Buffer): Promise<Buffer | undefined> {
   for (const row of project.db().jobs({ assetId: asset.id, status: 'done' })) {
-    if (row.op.kind !== 'image' && row.op.kind !== 'edit' && row.op.kind !== 'remove-background') continue;
+    if (row.op.kind !== 'image' && row.op.kind !== 'edit' && row.op.kind !== 'remove-background' && row.op.kind !== 'rotation') continue;
     const dir = project.sourcesDir(asset.id, row.id);
     if (!fs.existsSync(dir)) continue;
     for (const name of fs.readdirSync(dir).filter(f => f.endsWith('.png'))) {
@@ -104,7 +104,7 @@ export async function largestSource(project: Project, asset: AssetRecord, still:
 const PROXY_SOURCE_ADVICE = 'Pass proxy.image for a larger picture of the character.';
 
 /** Camera height for the game's projection */
-function perspectiveFor(project: Project): LudoViewPerspective {
+export function perspectiveFor(project: Project): LudoViewPerspective {
   const projection = project.styleGuide().projection;
   return projection === 'side' ? 'horizon' : projection === 'top-down' ? 'high' : 'low';
 }

@@ -9,7 +9,10 @@ import { PRESETS } from '../core/directions.js';
 import { AssetKind, BoneTrack, CollisionShape, Easing, Hex, PixelLabProportions, Projection, RenderStyle, SpriteMode, type Effect } from '../core/schema.js';
 import {
   animateFromKeyframes,
+  depthWarning,
   animateFromPrompt,
+  animateTransferMotion,
+  findMotionPresets,
   assetContactSheet,
   cleanStrays,
   collectPending,
@@ -625,12 +628,12 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Decompose into layers',
       description:
-        "Split an image (a mockup, concept art or a busy frame) into 2-8 full-size RGBA layers with Replicate's qwen-image-layered (~$0.03 + $0.01 per layer). With a new assetId and an image path, creates a 'scene' asset for the mockup first. Layers go to assets/<id>/layers/<genId>/ aligned with the source; returns a sheet of them with each layer's coverage. Next: extract_objects to cut the objects out of the layers.",
+        "Split an image (a mockup, concept art or a busy frame) into 2-8 full-size RGBA layers with Replicate's qwen-image-layered (~$0.03 + $0.01 per layer, about 30 s). description decides the split: list every object you want apart plus the background (\"a wooden table, a round stool, a tall barrel, an iron-bound chest, stone floor and timber walls\"), and ask for one layer more than the things listed. Without one, objects that touch stay on one layer. Layers are in no fixed order. With a new assetId and an image path, creates a 'scene' asset for the mockup first. Layers go to assets/<id>/layers/<genId>/ aligned with the source; returns a sheet of them with each layer's coverage. Next: extract_objects to cut the objects out of the layers.",
       inputSchema: {
         assetId: z.string().describe('a scene asset (created if missing, from image) or any asset'),
         image: z.string().optional().describe('PNG path relative to the project root, or a frame reference ("raw:stand/default"); default: the asset\'s own image'),
         layers: z.number().int().min(2).max(8).optional().describe('default 4'),
-        description: z.string().optional().describe('what the image shows (helps the split); default: the asset description, or auto-captioned'),
+        description: z.string().optional().describe('list the objects and the background: this decides the split. Default: the asset description, or auto-captioned, which leaves touching objects together'),
         seed: z.number().int().optional(),
         provider: providerArg,
         timeoutSec: timeoutArg,
@@ -654,7 +657,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Extract objects',
       description:
-        'Cut separate objects out of an image with transparency (local, free): by default every layer of the asset\'s latest decompose_layers set. Pieces close together are merged into one object, specks are dropped and anything covering most of the image is skipped as background. into "assets" (default) creates one single-direction prop asset per object (raw/stand/default, canvas = the object plus padding, standing on its baseline), ready for normalise_frames and export_asset; into "candidates" fits them to targetAssetId\'s canvas as a candidate set for candidate_select / human_pick. Use dryRun first to see what would be cut, then name the objects with names.',
+        'Cut separate objects out of an image with transparency (local, free): by default every layer of the asset\'s latest decompose_layers set. Pieces close together are merged into one object, and specks are dropped. Skipped, and listed with the reason: anything covering most of the image (background), anything mostly faint (shadows, glows, ghosts of other layers) and an object on a second layer (the copy closest to the source is kept). into "assets" (default) creates one single-direction prop asset per object (raw/stand/default, canvas = the object plus padding, standing on its baseline), ready for normalise_frames and export_asset; into "candidates" fits them to targetAssetId\'s canvas as a candidate set for candidate_select / human_pick. Use dryRun first to see what would be cut, then name the objects with names.',
       inputSchema: {
         assetId: z.string(),
         sources: z.array(z.string()).optional().describe('"layers:<genId>/<n>", "layers:<n>" (latest set), frame references or PNG paths'),
@@ -669,6 +672,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         minArea: z.number().int().nonnegative().optional().describe('smallest object in visible px'),
         maxShare: z.number().min(0).max(1).optional().describe('objects whose box covers more of the image are backgrounds (default 0.6)'),
         includeBackground: z.boolean().optional(),
+        minSolid: z.number().min(0).max(1).optional().describe('objects with a smaller share of solid pixels are skipped as faint (default 0.25; 0 keeps shadows and glows)'),
         dryRun: z.boolean().optional(),
       },
     },
@@ -747,6 +751,55 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       run(async () => {
         const r = await importTileSheet(project, args);
         return [text(`${r.tiles.length} tile(s) into ${r.assetId}${r.skipped ? ` (${r.skipped} empty cells skipped)` : ''}: ${r.tiles.join(', ')}`), ...(await sheetFor(r.assetId, 'raw'))];
+      })
+  );
+
+  server.registerTool(
+    'motion_presets',
+    {
+      title: 'List motion presets (Ludo)',
+      description:
+        "The named motions animate_transfer_motion can put on a character: 641 at the last count, from walks, runs and idles to sword combos, spells and zombie gaits. Free. Give search words (\"walk\", \"sword idle\"), which must all match, because the whole list is long.",
+      inputSchema: {
+        search: z.string().optional().describe('words to look for in the id, name, category and description'),
+        limit: z.number().int().positive().max(200).optional().describe('default 40'),
+      },
+    },
+    ({ search, limit }) =>
+      run(async () => {
+        const found = await findMotionPresets(project, providers, search);
+        const lines = found.slice(0, limit ?? 40).map(p => `${p.id}: ${p.name} (${p.category}, ${p.duration} s)`);
+        return [text([`${found.length} preset(s)${found.length > lines.length ? `, showing ${lines.length}` : ''}:`, ...lines].join('\n'))];
+      })
+  );
+
+  server.registerTool(
+    'animate_transfer_motion',
+    {
+      title: 'Animate from a motion preset (Ludo)',
+      description:
+        "Put a named motion (motion_presets), or the motion of a video, on a character, from each direction's still: the same motion for every painted character, which is the painted route for what animate_from_skeleton does for PixelLab. One job per direction that isn't flipped, about 2 credits a second with the forge model, so 5 credits for a 2.5 s walk. Ludo chooses the frame count and length, often shorter than asked; keep the count, and fps is set from the length that comes back unless you give one. Look at the sheet: it warns about a loop Ludo flags and about a black silhouette, which a poor still can cause. Frames are fitted as one set to the size of the still, so the bob stays and normalise_frames lines them up. Writes raw/<animation>/; then normalise_frames and qa_walk_cycle.",
+      inputSchema: {
+        assetId: z.string(),
+        animation: z.string().describe('Our name for it, e.g. "walk"'),
+        preset: z.string().optional().describe('an id from motion_presets, e.g. "walk_forward"'),
+        video: z.string().optional().describe("the URL of a clip of up to about 4 s, instead of a preset: e.g. the video_url of another animation's response, which is how one character's motion goes on to another"),
+        directions: z.array(z.string()).optional().describe("Subset of the asset's directions"),
+        frames: z.number().int().optional().describe('most frames wanted (default 16; about 16 a second is the most the model manages)'),
+        duration: z.number().positive().optional().describe("seconds; default the preset's own length"),
+        fromAnimation: z.string().optional().describe("the still pose to start from (default 'stand')"),
+        fps: z.number().positive().optional(),
+        mode: SpriteMode.optional(),
+        prompt: z.string().optional().describe('extra instructions, e.g. "keep the cape still"'),
+        model: z.enum(['forge', 'forge-pixel', 'hydra']).optional().describe('default forge, forge-pixel for pixel art, hydra for a video'),
+        perspective: z.enum(['horizon', 'low', 'isometric', 'high', 'top']).optional().describe('the camera of the preset clip (default from the style guide: three-quarter low, top-down high, side horizon)'),
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await animateTransferMotion(project, providers, args);
+        return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', args.animation) : [])];
       })
   );
 
@@ -1532,21 +1585,29 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Build normal maps',
       description:
-        "Give an asset normal maps, so a game can light it: normals/ holds one per normalised frame, and export_asset writes <id>-normals.png in the same cells as the colour sheet, with <id>-normals-sheet and -atlas content items. Local and free: the height comes from a rounded bevel in from the outline plus the frame's brightness, so it suggests form rather than measuring it. Stored on the asset and rebuilt by every normalise, so regenerating keeps it. Built from the frames before effects. Returns a sheet: the frame, its normals, and the frame under three lights. Green points up (OpenGL) unless flipY.",
+        "Give an asset normal maps, so a game can light it: normals/ holds one per normalised frame, and export_asset writes <id>-normals.png in the same cells as the colour sheet, with <id>-normals-sheet and -atlas content items. method 'bevel' (default) is local and free: the height comes from a rounded bevel in from the outline plus the frame's brightness, so it suggests form rather than measuring it, and every sprite looks like one rounded pillow. method 'depth' measures the form with Replicate's depth-anything-v2 (about $0.001 a frame, one prediction per drawn frame; 10 s a frame on accounts under $5 of credit, which are rate limited), so a chest's lid and sides become separate planes and a character gets a head and arms. Depth is kept per frame: normalising stays free, flipped directions cost nothing, and calling again pays only for frames that changed. Stored on the asset and rebuilt by every normalise, so regenerating keeps it. Built from the frames before effects. Returns a sheet: the frame, its normals, and the frame under three lights. Green points up (OpenGL) unless flipY.",
       inputSchema: {
         assetId: z.string(),
+        method: z.enum(['bevel', 'depth']).optional().describe("'bevel' (free, the default) or 'depth' (paid, measures the form); stays on the asset"),
         strength: z.number().positive().optional().describe('how pronounced the slopes are (default 2)'),
-        bevel: z.number().positive().optional().describe('px in from the outline the form keeps rounding (default 6; about a quarter of the sprite\'s width looks round)'),
-        detail: z.number().min(0).max(1).optional().describe('how much brightness adds surface detail (default 0.5; lower it for strongly lit art, whose painted light would otherwise be read as shape)'),
+        bevel: z.number().positive().optional().describe('px in from the outline the form keeps rounding (default 6; about a quarter of the sprite\'s width looks round. With depth: an eighth of the sprite\'s longer side)'),
+        detail: z.number().min(0).max(1).optional().describe('how much brightness adds surface detail (default 0.5, or 0.25 with depth; lower it for strongly lit art, whose painted light would otherwise be read as shape)'),
+        relief: z.number().positive().optional().describe('depth: px the nearest point stands out (default half the sprite\'s longer side)'),
         flipY: z.boolean().optional().describe('green points down (DirectX)'),
+        animations: z.array(z.string()).optional().describe('depth: pay for these animations only; the others use the bevel until asked for'),
+        provider: providerArg,
+        timeoutSec: timeoutArg,
         remove: z.boolean().optional().describe('take the normal maps off'),
       },
     },
     args =>
       run(async () => {
-        const r = await setNormalMap(project, args);
+        const r = await setNormalMap(project, args, providers);
         if (!r.sheet) return [text(`"${args.assetId}" has no normal maps now. export_asset drops them from the content list.`)];
-        return [text(`${r.frames} normal map(s) in art/assets/${args.assetId}/normals/. export_asset adds them to the content list.`), image(r.sheet)];
+        const lines = [`${r.frames} normal map(s) in art/assets/${args.assetId}/normals/. export_asset adds them to the content list.`];
+        if (r.op) lines.push(opSummary(r.op));
+        if (r.missing) lines.push(depthWarning(r.missing));
+        return [text(lines.join('\n')), image(r.sheet)];
       })
   );
 

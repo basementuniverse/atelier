@@ -203,8 +203,10 @@ export const ReplicateStyle = z.object({
   layersModel: z.string().default('qwen/qwen-image-layered'),
   /** Background removal (matting) model, used when remove_background routes to Replicate */
   mattingModel: z.string().default('bria/remove-background'),
-  /** qwen-image-layered go_fast: $0.03 a run instead of $0.07, plus $0.01 per layer either way */
+  /** qwen-image-layered go_fast: $0.03 a run instead of $0.07, plus $0.01 per layer either way. The layers are the same size. */
   goFast: z.boolean().default(true),
+  /** Depth model for normal_map's depth method */
+  depthModel: z.string().default('chenxwh/depth-anything-v2:b239ea33cff32bb7abb5db39ffe9a09c14cbc2894331d1ef66fe096eed88ebd4'),
 });
 
 export const StyleGuide = z.object({
@@ -478,9 +480,11 @@ export type CutoutConfig = z.infer<typeof CutoutConfig>;
 
 /** How normal_map builds this asset's normals/ (image/normals.ts has the defaults) */
 export const NormalMapConfig = z.object({
+  method: z.enum(['bevel', 'depth']).optional(),
   strength: z.number().positive().optional(),
   bevel: z.number().positive().optional(),
   detail: z.number().min(0).max(1).optional(),
+  relief: z.number().positive().optional(),
   flipY: z.boolean().optional(),
 });
 export type NormalMapConfig = z.infer<typeof NormalMapConfig>;

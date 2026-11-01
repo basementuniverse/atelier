@@ -13,6 +13,8 @@ export type FoundObject = {
   bbox: BBox;
   /** visible pixels */
   area: number;
+  /** share of them that are solid (alpha ≥ 200): under 0.15 on every glow, shadow and ghost seen live, over 0.75 on every object */
+  solid: number;
   /** the bounding box covers more than maxShare of the image */
   background: boolean;
   /** pixel indices (y * width + x) */
@@ -95,7 +97,7 @@ export function findObjects(img: Rgba, opts: FindObjectsOptions = {}): FoundObje
     const root = find(i);
     const g = groups.get(root);
     if (!g) {
-      groups.set(root, { bbox: { ...c.bbox }, area: c.area, background: false, pixels: [...c.pixels] });
+      groups.set(root, { bbox: { ...c.bbox }, area: c.area, solid: 0, background: false, pixels: [...c.pixels] });
       return;
     }
     g.area += c.area;
@@ -109,7 +111,11 @@ export function findObjects(img: Rgba, opts: FindObjectsOptions = {}): FoundObje
   const total = img.width * img.height;
   return [...groups.values()]
     .filter(o => o.area >= minArea)
-    .map(o => ({ ...o, background: ((o.bbox.right - o.bbox.left + 1) * (o.bbox.bottom - o.bbox.top + 1)) / total > maxShare }))
+    .map(o => ({
+      ...o,
+      solid: o.pixels.filter(p => img.data[p * 4 + 3] >= 200).length / o.area,
+      background: ((o.bbox.right - o.bbox.left + 1) * (o.bbox.bottom - o.bbox.top + 1)) / total > maxShare,
+    }))
     .sort((a, b) => a.bbox.top - b.bbox.top || a.bbox.left - b.bbox.left);
 }
 
