@@ -90,6 +90,7 @@ Ask for each one by name, with its beats:
 - **`fps`** sets the speed; change it any time with `animate_retime` at no cost.
 - **Only some directions:** "animate `attack` facing `s` and `w` only" (`directions`).
 - **Between known poses** (Ludo): "animate `jump` facing `w` from `raw:stand/w` through `<middle pose PNG>` to `<landing PNG>`" (`animate_from_keyframes`, up to 3 keyframes).
+- **Exact poses, or the same motion on several characters** (PixelLab): see [Skeletons](8-skeletons.md).
 
 ## Mirroring
 

@@ -2,7 +2,7 @@
 
 A local MCP server for producing 2D game art with AI. It owns everything that makes the art belong to *your* game: the style guide, the asset records, frame normalisation, QA and export to the `@basementuniverse` packages. Image generation is delegated to providers: PixelLab for pixel art, Ludo for painted and pre-rendered styles, and OpenAI as a fallback. Atelier routes each call by the style guide's `render` and records every call's cost.
 
-> **Status: Phases 0–2 built, not yet run live.** Phase 0 built PixelLab characters and animations, local import, normalisation, contact sheets, export and preview. Phase 1 added:
+> **Status: Phases 0–2 built, Phase 3 under way, none of it fully run live.** Phase 0 built PixelLab characters and animations, local import, normalisation, contact sheets, export and preview. Phase 1 added:
 >
 > - Ludo and OpenAI adapters, and routing between providers;
 > - a SQLite job queue, budgets and a cost ledger;
@@ -17,11 +17,13 @@ A local MCP server for producing 2D game art with AI. It owns everything that ma
 > - outlines, shadows, hit flashes, silhouettes and palette swaps;
 > - collision shapes;
 > - tilesets with `tile-map` export.
+>
+> Phase 3 has passed its gate live: shared skeletons with walk, run and idle templates, and `animate_from_skeleton` (PixelLab). The joint editor and the rest of skeleton QA are still to come.
 
 **Documentation:**
 
 - **[docs/SETUP.md](docs/SETUP.md)**: step-by-step installation, API keys (PixelLab, Ludo, OpenAI, Replicate), connecting to Claude, first run.
-- **[docs/guide/](docs/guide/README.md)**: **start here to learn Atelier.** Tutorials and recipes with example prompts: art direction, characters, props and mockups, tilesets, effects, review and export.
+- **[docs/guide/](docs/guide/README.md)**: **start here to learn Atelier.** Tutorials and recipes with example prompts: art direction, characters, props and mockups, tilesets, effects, review and export, skeletons.
 - **[docs/SPEC.md](docs/SPEC.md)**: architecture, data model, provider notes, roadmap.
 
 ## Setup

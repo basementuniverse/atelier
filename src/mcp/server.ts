@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { Project } from '../core/project.js';
 import { envFilePath, keyStatus, log } from '../core/env.js';
 import { PRESETS } from '../core/directions.js';
-import { AssetKind, CollisionShape, Hex, PixelLabProportions, Projection, RenderStyle, SpriteMode, type Effect } from '../core/schema.js';
+import { AssetKind, BoneTrack, CollisionShape, Easing, Hex, PixelLabProportions, Projection, RenderStyle, SpriteMode, type Effect } from '../core/schema.js';
 import {
   animateFromKeyframes,
   animateFromPrompt,
@@ -38,6 +38,8 @@ import { formatIssues, qaReport, qaWalkCycle } from '../core/qa.js';
 import { cancelRequest, createMaskRequest, createPickRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
 import { decomposeLayers, extractObjects, layerSheet, listLayerSets } from '../core/layers.js';
 import { generateTileset, importTileSheet } from '../core/tiles.js';
+import { animateFromSkeleton, createSkeleton, estimateRest, renderGuides, setMotion } from '../core/rig.js';
+import { MOTION_TEMPLATE_NAMES, type MotionTemplate } from '../core/skeleton.js';
 import { collisionForExport, collisionPreview, computeCollision, paletteSwapAsset, setEffect } from '../core/effects.js';
 import { exportAsset, exportProject } from '../export/export.js';
 import { IMAGE_PROVIDERS, Providers } from '../providers/registry.js';
@@ -94,6 +96,8 @@ const styleReferencesArg = z
   .describe("Style references for this call instead of the style guide's references ([] for none): frame references or project-relative PNG paths");
 
 const timeoutArg = z.number().int().nonnegative().max(900).optional();
+const motionTemplateArg = z.enum(MOTION_TEMPLATE_NAMES as [MotionTemplate, ...MotionTemplate[]]);
+const skeletonIdArg = z.string().optional().describe("Default: the asset's skeleton, or the project's only one");
 
 export type ServerOptions = {
   /** inject provider clients (tests) */
@@ -778,6 +782,144 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       run(async () => {
         const r = await animateFromKeyframes(project, providers, args);
         return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', args.animation) : [])];
+      })
+  );
+
+  // ---------------------------------------------------------------------------
+  // Skeletons
+  // ---------------------------------------------------------------------------
+
+  server.registerTool(
+    'skeleton_create',
+    {
+      title: 'Create a skeleton',
+      description:
+        'A skeleton shared by every humanoid in the game, in art/skeletons/<id>.json, with motion templates: walk (walk-8), run (run-6) and idle. Local and free. Running it again adds missing templates and keeps the motions already there. Characters share a skeleton: each has its own bone lengths (skeleton_estimate), and the motion adapts to them.',
+      inputSchema: {
+        id: z.string().optional().describe('default: humanoid'),
+        templates: z.array(motionTemplateArg).optional().describe('default: all of them'),
+      },
+    },
+    args =>
+      run(() => {
+        const { skeleton, added } = createSkeleton(project, args);
+        return [
+          text({
+            id: skeleton.id,
+            file: project.rel(project.skeletonFile(skeleton.id)),
+            added,
+            animations: Object.fromEntries(Object.entries(skeleton.animations).map(([k, a]) => [k, { frames: a.frames, duration: a.duration, mode: a.mode, contacts: a.contacts }])),
+            bones: skeleton.bones.map(b => b.name),
+            poses: Object.keys(skeleton.poses),
+          }),
+        ];
+      })
+  );
+
+  server.registerTool(
+    'skeleton_estimate',
+    {
+      title: 'Find the joints of a character',
+      description:
+        "Find a character's joints in each direction's still, as the rest poses a skeleton's motions start from. Run it once per character, after its stills exist. Returns the stills with the skeleton drawn on: check the joints are on the body, and left and right aren't swapped. Mirrored directions are skipped, since they're flips. method: pixellab reads the joints from the image (0.1 generations per direction); fit places a typical body inside the sprite's bounds (free and rough, the default without a PixelLab key).",
+      inputSchema: {
+        assetId: z.string(),
+        skeletonId: skeletonIdArg,
+        animation: z.string().optional().describe("the still to read (default: the asset's default animation, else stand)"),
+        directions: z.array(z.string()).optional(),
+        method: z.enum(['pixellab', 'fit']).optional(),
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const { sheet, ...r } = await estimateRest(project, providers, args);
+        return [text(opSummary(r)), image(sheet)];
+      })
+  );
+
+  server.registerTool(
+    'skeleton_animate',
+    {
+      title: 'Write a skeleton motion',
+      description:
+        "Add or change a motion on a skeleton: from a template, from key poses, or from tracks. Local and free. Angles are degrees in the side view of a character facing +x: a thigh at 90 hangs down and at 70 reaches forward, and a shin at 0 is straight with a knee bending at positive values; upper arms hang at 180 from the torso (160 reaches forward), forearms bend forward at negative values, and torso is -90 upright (-85 leans forward). Each direction is projected from these, so a motion is written once. Keep groundLock on for anything with feet on the floor: the hips then follow the legs for any body. Check the result with skeleton_render_guides before paying for it.",
+      inputSchema: {
+        skeletonId: z.string().optional(),
+        animation: z.string(),
+        template: motionTemplateArg.optional().describe('start from this motion'),
+        keys: z
+          .array(z.object({ at: z.number().min(0).max(1), pose: z.string().optional(), bones: z.record(z.string(), z.number()).optional() }))
+          .optional()
+          .describe('Key poses: `at` is the progress (0 to 1), `pose` a named pose and `bones` angles over it. A loop returns to its first key by itself.'),
+        tracks: z.record(z.string(), BoneTrack).optional().describe('Per-bone AnimationOptions stops, used as they are. `root.x` and `root.y` move the body, in leg lengths.'),
+        easing: Easing.optional().describe('how keys blend (default linear)'),
+        poses: z.record(z.string(), z.record(z.string(), z.number())).optional().describe('named poses to keep on the skeleton'),
+        frames: z.number().int().min(2).optional(),
+        duration: z.number().positive().optional().describe('seconds'),
+        mode: SpriteMode.optional(),
+        contacts: z.array(z.number().int().nonnegative()).optional().describe('frames with a foot planted, for walk QA'),
+        groundLock: z.boolean().optional().describe('keep the lowest foot on the ground (default true); off for jumps and flying'),
+      },
+    },
+    args =>
+      run(() => {
+        const skeleton = setMotion(project, args);
+        const a = skeleton.animations[args.animation];
+        return [text(`${args.animation} on ${skeleton.id}: ${a.frames} frames over ${a.duration}s, ${Object.keys(a.tracks).length} tracks.`)];
+      })
+  );
+
+  server.registerTool(
+    'skeleton_render_guides',
+    {
+      title: 'Draw a skeleton motion',
+      description:
+        "Draw a motion frame by frame, as a free check before animate_from_skeleton. Left limbs are blue, right orange. With an assetId it uses the character's rest poses and saves the skeletons under guides/<animation>/<direction>/, one transparent PNG per frame, for use as references. Without one it shows a stand-in figure. over: rest (default) draws on the still, none on nothing, and raw lays the requested skeletons on the frames that came back, to check the provider followed them.",
+      inputSchema: {
+        assetId: z.string().optional(),
+        skeletonId: z.string().optional(),
+        animation: z.string(),
+        directions: z.array(z.string()).optional(),
+        frames: z.number().int().min(2).optional(),
+        over: z.enum(['rest', 'raw', 'none']).optional(),
+      },
+    },
+    args =>
+      run(async () => {
+        const { sheet, written, warnings } = await renderGuides(project, args);
+        const lines = [written.length ? `Wrote ${written.length} guide frames.` : 'Drawn; nothing written.', ...warnings.map(w => `- ${w}`)];
+        return [text(lines.join('\n')), image(sheet)];
+      })
+  );
+
+  server.registerTool(
+    'animate_from_skeleton',
+    {
+      title: 'Animate from a skeleton (PixelLab)',
+      description:
+        "Draw a skeleton's motion on a character, so that it follows those exact poses. Several characters can share one motion. Needs a rest pose in each direction (skeleton_estimate). Check the motion first with skeleton_render_guides: this costs generations per direction (3 frames 2, 8 frames 3, 15 frames 4). PixelLab takes about 2 to 5 minutes a direction, and a free-tier account runs one at a time, so allow up to timeoutSec 900 and expect to continue with job_wait. Directions not sent by the timeout are listed to re-run. Output is in raw/, ready for normalise_frames; contacts come from the motion.",
+      inputSchema: {
+        assetId: z.string(),
+        animation: z.string().describe("the skeleton's animation"),
+        as: z.string().optional().describe('the name on the asset (default: the same)'),
+        skeletonId: skeletonIdArg,
+        directions: z.array(z.string()).optional().describe('default: every non-mirrored direction'),
+        frames: z.number().int().min(3).max(15).optional().describe("default: the motion's"),
+        fps: z.number().positive().optional(),
+        mode: SpriteMode.optional(),
+        action: z.string().optional().describe("the motion's short label for the model, e.g. walk"),
+        templateId: z.enum(['mannequin', 'bear', 'cat', 'dog', 'horse', 'lion']).optional().describe('the body joint depth comes from (default mannequin); use the animal for quadrupeds'),
+        seed: z.number().int().nonnegative().optional(),
+        provider: providerArg,
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const name = args.as ?? args.animation;
+        const r = await animateFromSkeleton(project, providers, args);
+        return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', name) : [])];
       })
   );
 

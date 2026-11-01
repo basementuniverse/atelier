@@ -1,8 +1,9 @@
 import { LudoClient } from '../src/providers/ludo.js';
+import { PixelLabClient } from '../src/providers/pixellab.js';
 import { OpenAIClient } from '../src/providers/openai.js';
 import { ReplicateClient } from '../src/providers/replicate.js';
 import { assembleGrid } from '../src/image/sheet.js';
-import { blank, decode, encode } from '../src/image/raw.js';
+import { alphaBBox, blank, decode, encode } from '../src/image/raw.js';
 import { figurePng, fillRect, walkFrames } from './helpers.js';
 
 const json = (status: number, v: unknown) =>
@@ -234,4 +235,115 @@ export function flaky(fetchImpl: typeof fetch, fail: (url: string, method: strin
     if (code) throw networkError(code);
     return fetchImpl(input, init);
   }) as typeof fetch;
+}
+
+const JOINT_HEIGHTS: Record<string, [number, number]> = {
+  NOSE: [0, 0.1],
+  NECK: [0, 0.19],
+  'LEFT SHOULDER': [0.3, 0.22],
+  'LEFT ELBOW': [0.32, 0.37],
+  'LEFT ARM': [0.32, 0.5],
+  'RIGHT SHOULDER': [-0.3, 0.22],
+  'RIGHT ELBOW': [-0.32, 0.37],
+  'RIGHT ARM': [-0.32, 0.5],
+  'LEFT HIP': [0.18, 0.52],
+  'LEFT KNEE': [0.18, 0.75],
+  'LEFT LEG': [0.18, 0.98],
+  'RIGHT HIP': [-0.18, 0.52],
+  'RIGHT KNEE': [-0.18, 0.75],
+  'RIGHT LEG': [-0.18, 0.98],
+  'LEFT EYE': [0.1, 0.08],
+  'RIGHT EYE': [-0.1, 0.08],
+  'LEFT EAR': [0.2, 0.09],
+  'RIGHT EAR': [-0.2, 0.09],
+};
+
+/**
+ * A fake of PixelLab's skeleton endpoints, built from their OpenAPI spec.
+ * /estimate-skeleton answers at once with fractions of the image sent, and joints
+ * placed in the sprite's bounds. /animate-with-skeleton-v3 starts a background job
+ * returning one frame per skeleton, the size of first_frame, in the shape seen live
+ * on 1 Nov 2026; like the live API on the free tier, only `slots` jobs may run at a
+ * time and the rest get a 429.
+ * `hide` leaves joints out of the estimate, `drawn` makes the frames.
+ */
+export function fakePixelLabSkeleton(
+  opts: {
+    slots?: number;
+    donePolls?: number;
+    /** joints the estimate doesn't find */
+    hide?: string[];
+    /** refuse requests for these directions */
+    reject?: string[];
+    /** which /estimate-skeleton calls (1-based) get the HTTP 500 seen live when PixelLab's GPU worker faults */
+    failEstimates?: number[];
+    drawn?: (i: number, frames: number, size: { width: number; height: number }) => Promise<Buffer>;
+    pollInterval?: number;
+  } = {}
+) {
+  const calls: Call[] = [];
+  const jobs = new Map<string, { polls: number; result: unknown; usage: unknown }>();
+  const donePolls = opts.donePolls ?? 2;
+  const slots = opts.slots ?? 1;
+  let n = 0;
+  let estimates = 0;
+  const running = () => [...jobs.values()].filter(j => j.polls < donePolls).length;
+  const image = (b: Buffer) => ({ type: 'base64', base64: b.toString('base64'), format: 'png' });
+
+  const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ method, url, body });
+    if (url.endsWith('/estimate-skeleton')) {
+      if (opts.failEstimates?.includes(++estimates)) return json(500, { detail: '!handles_.at(i) INTERNAL ASSERT FAILED, please report a bug to PyTorch.' });
+      const img = await decode(Buffer.from(body.image.base64, 'base64'));
+      const box = alphaBBox(img);
+      if (!box) return json(422, { detail: 'fully transparent' });
+      const height = box.bottom - box.top + 1;
+      const centre = (box.left + box.right + 1) / 2;
+      const keypoints = Object.entries(JOINT_HEIGHTS)
+        .filter(([label]) => !opts.hide?.includes(label))
+        .map(([label, [side, share]], i) => ({
+          label,
+          x: (centre + side * (box.right - box.left + 1)) / img.width,
+          y: (box.top + share * height) / img.height,
+          // seen live: not always whole numbers, though the v3 endpoint wants integers
+          z_index: (i % 3) - 0.5,
+        }));
+      return json(200, { keypoints, usage: { type: 'generations', usd: null, generations: 0.1 } });
+    }
+    if (url.endsWith('/animate-with-skeleton-v3')) {
+      if (opts.reject?.includes(body.direction)) return json(422, { detail: 'bad direction' });
+      if (running() >= slots) return json(429, { detail: 'Too many concurrent background jobs' });
+      const size = await decode(Buffer.from(body.first_frame.base64, 'base64'));
+      const count = body.keypoints.length;
+      const frames: Buffer[] = [];
+      for (let i = 0; i < count; i++) {
+        frames.push(opts.drawn ? await opts.drawn(i, count, size) : await figurePng({ size: size.width, canvas: size.width, phase: (i / count) * Math.PI * 2 }));
+      }
+      const id = `skel-${++n}`;
+      const generations = count > 8 ? 4 : count > 3 ? 3 : 2;
+      // the live shape: images carry their size, and `status` in here stays "initializing" even when the job is done
+      const sized = frames.map(f => ({ ...image(f), width: size.width, height: size.height }));
+      jobs.set(id, {
+        polls: 0,
+        usage: { type: 'generations', usd: 0, generations },
+        result: { seed: 1, type: 'done', action: 'finalizing', images: sized, status: 'initializing', progress: 1, flow_kind: 'animation', billing_usage: { usd: 0, type: 'generations', generations } },
+      });
+      // the cost isn't known yet: it arrives on the finished job
+      return json(200, { usage: null, background_job_id: id, status: 'processing' });
+    }
+    const m = url.match(/\/background-jobs\/(.+)$/);
+    if (m) {
+      const job = jobs.get(m[1]);
+      if (!job) return json(404, { detail: 'not found' });
+      job.polls++;
+      return json(200, job.polls < donePolls ? { id: m[1], status: 'processing' } : { id: m[1], status: 'completed', usage: job.usage, last_response: job.result });
+    }
+    return json(404, { detail: `no route ${method} ${url}` });
+  }) as typeof fetch;
+
+  const client = new PixelLabClient({ apiKey: 'test', fetch: fetchImpl, pollInterval: opts.pollInterval ?? 1 });
+  return { client, calls, fetchImpl };
 }

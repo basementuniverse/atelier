@@ -84,6 +84,12 @@ describe('MCP server', () => {
         'collision_shape',
         'generate_tileset',
         'import_tileset',
+        // Phase 3
+        'skeleton_create',
+        'skeleton_estimate',
+        'skeleton_animate',
+        'skeleton_render_guides',
+        'animate_from_skeleton',
       ].sort()
     );
   });

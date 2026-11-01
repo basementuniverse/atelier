@@ -254,6 +254,8 @@ export const AnimationSpec = z.object({
   action: z.string().optional(),
   /** Made by normalise_frames from another animation through one of the asset's variants (don't edit its frames) */
   derived: z.object({ from: z.string(), variant: z.string() }).optional(),
+  /** Drawn by animate_from_skeleton: the motion it followed, and the px of transparent margin added around raw frames for it */
+  skeleton: z.object({ id: z.string(), animation: z.string(), pad: z.number().int().nonnegative().default(0) }).optional(),
 });
 export type AnimationSpec = z.infer<typeof AnimationSpec>;
 
@@ -334,6 +336,122 @@ export const CollisionShape = z.discriminatedUnion('type', [
 ]);
 export type CollisionShape = z.infer<typeof CollisionShape>;
 
+// -----------------------------------------------------------------------------
+// Skeletons (art/skeletons/<id>.json) and rigs (how one fits an asset)
+// -----------------------------------------------------------------------------
+
+export const EASINGS = [
+  'linear',
+  'ease-in-quad',
+  'ease-out-quad',
+  'ease-in-out-quad',
+  'ease-in-cubic',
+  'ease-out-cubic',
+  'ease-in-out-cubic',
+  'ease-in-sine',
+  'ease-out-sine',
+  'ease-in-out-sine',
+] as const;
+/** The names `@basementuniverse/animation` gives these functions, so a track is valid AnimationOptions as it stands */
+export const Easing = z.enum(EASINGS);
+export type Easing = z.infer<typeof Easing>;
+
+export const Bone = z.object({
+  name: z.string().regex(/^[a-z0-9][a-z0-9_]*$/, 'lowercase letters, digits and _'),
+  parent: z.string().nullable().default(null),
+  /**
+   * Degrees relative to the parent, in the side view of a character facing +x:
+   * 0 continues the parent, and a bone on the root points down at 90 (y is down).
+   */
+  angle: z.number().default(0),
+  /** Only the skeleton's own proportions: a rig uses the character's lengths */
+  length: z.number().nonnegative().default(0),
+});
+export type Bone = z.infer<typeof Bone>;
+
+/** An AnimationOptions<number> from @basementuniverse/animation, reduced to what isn't callbacks */
+export const BoneTrack = z.object({
+  stops: z.array(z.object({ progress: z.number().min(0).max(1), value: z.number() })).min(1),
+  interpolationFunction: Easing.optional(),
+});
+export type BoneTrack = z.infer<typeof BoneTrack>;
+
+export const SkeletonAnimation = z.object({
+  /** seconds */
+  duration: z.number().positive(),
+  frames: z.number().int().min(2).default(8),
+  mode: SpriteMode.default('repeat'),
+  /** Frame indices (0-based) where a foot is planted; copied to the asset's animation for walk QA */
+  contacts: z.array(z.number().int().nonnegative()).optional(),
+  /** Keep the lowest foot on the ground: the hips follow from the legs, whatever the character's proportions */
+  groundLock: z.boolean().default(true),
+  /** bone name → angle in degrees, plus `root.x` / `root.y` in leg lengths (y down) */
+  tracks: z.record(z.string(), BoneTrack).default({}),
+});
+export type SkeletonAnimation = z.infer<typeof SkeletonAnimation>;
+
+export const ROOT_TRACKS = ['root.x', 'root.y'];
+
+export const Skeleton = z
+  .object({
+    version: z.literal(1).default(1),
+    id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/, 'lowercase letters, digits, - and _'),
+    /** parents before children */
+    bones: z.array(Bone).min(1),
+    /** bones that end in a foot, for the ground lock */
+    feet: z.array(z.string()).default([]),
+    /** name → bone angles */
+    poses: z.record(z.string(), z.record(z.string(), z.number())).default({}),
+    animations: z.record(z.string(), SkeletonAnimation).default({}),
+    /** provider → provider joint label → "<bone>@start" or "<bone>@end" */
+    keypointMap: z.record(z.string(), z.record(z.string(), z.string().regex(/^[a-z0-9_]+@(start|end)$/))).default({}),
+  })
+  .superRefine((s, ctx) => {
+    const seen = new Set<string>();
+    for (const b of s.bones) {
+      if (b.parent !== null && !seen.has(b.parent)) ctx.addIssue({ code: 'custom', message: `Bone ${b.name}: parent "${b.parent}" must come before it` });
+      seen.add(b.name);
+    }
+    const known = (key: string, where: string) => {
+      if (!seen.has(key)) ctx.addIssue({ code: 'custom', message: `${where}: no bone "${key}"` });
+    };
+    s.feet.forEach(f => known(f, 'feet'));
+    for (const [name, pose] of Object.entries(s.poses)) Object.keys(pose).forEach(k => known(k, `Pose ${name}`));
+    for (const [name, a] of Object.entries(s.animations)) {
+      Object.keys(a.tracks).filter(k => !ROOT_TRACKS.includes(k)).forEach(k => known(k, `Animation ${name}`));
+    }
+    for (const map of Object.values(s.keypointMap)) Object.values(map).forEach(v => known(v.split('@')[0], 'keypointMap'));
+  });
+export type Skeleton = z.infer<typeof Skeleton>;
+
+export const RigJoint = z.object({
+  x: z.number(),
+  y: z.number(),
+  /** the provider's draw order */
+  z: z.number().int().optional(),
+});
+export type RigJoint = z.infer<typeof RigJoint>;
+
+/** Where a character's joints are in one direction's still: the pose it is drawn in */
+export const RestPose = z.object({
+  /** the still is raw/<animation>/<direction>/0001.png */
+  animation: z.string(),
+  /** that frame's size: joints are in its pixels, not the canvas's (PixelLab draws past the canvas) */
+  size: Size,
+  /** provider joint label → position */
+  joints: z.record(z.string(), RigJoint),
+  source: z.enum(['estimate', 'fit', 'human']),
+});
+export type RestPose = z.infer<typeof RestPose>;
+
+export const Rig = z.object({
+  /** the skeleton in art/skeletons/ this character uses */
+  skeleton: z.string().optional(),
+  /** direction → rest pose (mirrored directions have none: they are flips) */
+  rest: z.record(z.string(), RestPose).default({}),
+});
+export type Rig = z.infer<typeof Rig>;
+
 /**
  * 'scene': a mockup or concept image to take apart (decompose_layers, extract_objects), not exported as a sprite.
  * 'tileset': a set of tiles for tile-map; the canvas is one tile, each animation is a tile (see `tileset`).
@@ -386,6 +504,7 @@ export const AssetRecord = z.object({
   /** suffix → variant: normalise_frames writes <animation>-<suffix> for each source animation */
   variants: z.record(z.string().regex(/^[a-z0-9][a-z0-9-_]*$/), Variant).default({}),
   collision: CollisionShape.optional(),
+  rig: Rig.optional(),
   /** kind 'tileset': its tiles' metadata */
   tileset: TilesetInfo.optional(),
   /** palette_swap copies: the asset this one's raw frames come from */

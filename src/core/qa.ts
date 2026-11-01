@@ -8,6 +8,8 @@ import { MIRROR_MISMATCH_WARN, mirrorChecks } from './mirror.js';
 import { tileSeams } from './tiles.js';
 import { visibleStrays } from '../image/strays.js';
 import { DEFAULT_STAND_ANIMATION } from './pipeline.js';
+import { cameraPitch } from './rig.js';
+import { motionJoints, swayOf } from './skeleton.js';
 
 /**
  * Deterministic checks on normalised frames. Nothing here calls a provider:
@@ -43,6 +45,17 @@ function frameDiff(a: Rgba, b: Rgba): number {
   let sum = 0;
   for (let i = 0; i < a.data.length; i++) sum += Math.abs(a.data[i] - b.data[i]);
   return sum / (a.data.length * 255);
+}
+
+/** How far a skeleton animation's own motion moves the outline's centre, in px (0 for anything else) */
+function requestedSway(project: Project, asset: AssetRecord, animation: string, direction: string): number {
+  const spec = asset.animations[animation];
+  const rest = asset.rig?.rest[direction];
+  if (!spec?.skeleton || !rest || !project.hasSkeleton(spec.skeleton.id)) return 0;
+  const skeleton = project.skeleton(spec.skeleton.id);
+  const motion = skeleton.animations[spec.skeleton.animation];
+  if (!motion) return 0;
+  return swayOf(motionJoints(skeleton, motion, rest.joints, { pitch: cameraPitch(project), direction }, spec.frames));
 }
 
 const median = (xs: number[]) => {
@@ -168,16 +181,22 @@ export async function qaWalkCycle(
         issues.push({ level: 'warn', where, message: `loop seam: last → first changes ${round(seamRatio, 2)}× more than a typical step (visible jump)` });
       }
       else if (typical > 0 && seamRatio < 0.15) issues.push({ level: 'warn', where, message: 'last frame almost duplicates the first: the loop will hold for an extra frame' });
+      // the same inside the cycle (seen live: two frames 33 bytes apart in a PixelLab walk)
+      const held = diffs.flatMap((d, i) => (typical > 0 && d / typical < 0.15 ? [i + 1] : []));
+      if (held.length) issues.push({ level: 'warn', where, message: `frame(s) ${held.join(', ')} almost duplicate the frame before: the animation will hold there` });
     }
 
     // Silhouette stability
     const areas = live.map(f => f.area);
     const meanArea = areas.reduce((t, a) => t + a, 0) / Math.max(1, areas.length);
     const areaWobble = meanArea ? range(areas) / meanArea : 0;
-    if (areaWobble > 0.15) issues.push({ level: 'warn', where, message: `silhouette area varies ${Math.round(areaWobble * 100)}% across frames (shape popping or proportions drifting)` });
+    // a skeleton's stride opens and closes the outline on purpose (seen live: 15-16% on every side-on walk, 3-5% facing the camera)
+    if (areaWobble > (spec?.skeleton ? 0.25 : 0.15)) issues.push({ level: 'warn', where, message: `silhouette area varies ${Math.round(areaWobble * 100)}% across frames (shape popping or proportions drifting)` });
     const heightRange = range(live.map(f => f.height));
     const centreXRange = range(live.map(f => f.centreX));
-    if (centreXRange > Math.max(2, asset.canvas.width * 0.08)) issues.push({ level: 'warn', where, message: `content centre sways ${centreXRange}px horizontally` });
+    // a stride moves the outline's centre on purpose: a skeleton animation may sway as far as it was asked to, and a little more
+    const swayLimit = Math.max(2, asset.canvas.width * 0.08, requestedSway(project, asset, opts.animation, dir) + 2);
+    if (centreXRange > swayLimit) issues.push({ level: 'warn', where, message: `content centre sways ${centreXRange}px horizontally` });
 
     reports.push({
       animation: opts.animation,

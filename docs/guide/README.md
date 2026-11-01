@@ -2,7 +2,7 @@
 
 These pages teach you to use Atelier, from your first character to a finished, exported tileset. Read them in order the first time. After that, use them as recipes: each page opens with what it covers and gives prompts you can copy.
 
-> **Covers Phases 0–2** (characters, animation, props, mockups, effects, collision, tilesets, export). Nothing here has been run against the live provider APIs yet, so your first runs may hit a response-format detail that needs fixing. SETUP.md §7 explains what to do then. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
+> **Covers Phases 0–2 and the first half of Phase 3** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, export). Nothing here has been run against the live provider APIs yet, so your first runs may hit a response-format detail that needs fixing. SETUP.md §7 explains what to do then. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
 
 **Before you start:** install Atelier, add at least one API key and connect it to Claude, following [SETUP.md](../SETUP.md) steps 1–6.
 
@@ -15,6 +15,7 @@ These pages teach you to use Atelier, from your first character to a finished, e
 | 5 | [Finishing touches](5-finishing.md) | Add outlines, shadows, hit flashes, silhouettes, recolours and collision shapes |
 | 6 | [Review and export](6-review-export.md) | Normalise, QA, review in the web app, export and load the art in a game |
 | 7 | [Jobs, costs and fixing things](7-jobs-costs.md) | Handle slow jobs, budgets, balances and failures |
+| 8 | [Skeletons](8-skeletons.md) | Share one walk between characters, write your own motions, and pose frames exactly |
 | — | [Tool reference](reference.md) | Look up every tool by task, plus frame references and the CLI |
 
 ## How Atelier works, in two minutes
@@ -63,6 +64,8 @@ Effects, mirroring and the palette are reapplied every time you normalise, so yo
 | **Contact sheet** | One image showing every frame, with the pivot (blue cross) and baseline (red line). Claude reviews these. |
 | **Job** | A provider call. `gen_…` ids are provider jobs; `hum_…` ids are requests waiting for you in the web app. |
 | **Style guide** | `art/style/style-guide.json`: the game's look, applied to every prompt. |
+| **Skeleton** | `art/skeletons/<id>.json`: bones and motions shared by a game's characters. |
+| **Rest pose** | Where one character's joints are in a direction's still, kept on the asset. |
 
 ## Asking Claude well
 
@@ -79,7 +82,7 @@ The prompts in these pages use `<angle brackets>` for the parts you fill in.
 
 Planned and **not built yet**, so don't expect these to work:
 
-- **Phase 3, skeletons:** a skeleton editor and templates (`walk-8`, `run-6`, `idle`), so one walk animation can be shared by several characters.
+- **The rest of Phase 3:** a skeleton editor in the web app (`human_pose`), so you can drag joints when an estimate is wrong, and QA that flags frames that ignored their pose. Skeleton animation is PixelLab-only so far.
 - **Phase 4:** runtime cut-out animation through the `animation` package, normal maps, and 2D → 3D rotation.
 - **Smaller gaps:** web app pages for the style guide and history; `style_guide_derive` (a style guide written from reference images); `asset_revert`; `pixelate`; motion transfer from video; chained tilesets that share a terrain.
 

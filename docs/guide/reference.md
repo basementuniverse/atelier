@@ -34,6 +34,8 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `generate_rotation` | Turns one still into the other directions | `from`, `animation`, `directions` |
 | `animate_from_prompt` | Animates a character or still | `animation`, `action` or `template`, `frames`, `fps`, `mode`, `directions` |
 | `animate_from_keyframes` | Interpolates between up to 3 key poses (Ludo) | `animation`, `direction`, `initial`, `middle`, `final` |
+| `animate_from_skeleton` | Draws a skeleton's motion on a character (PixelLab) | `animation`, `as`, `skeletonId`, `directions`, `frames`, `fps`, `mode`, `templateId` |
+| `skeleton_estimate` | Finds a character's joints (0.1 generations a direction with `method: pixellab`; `method: fit` is free) | `skeletonId`, `animation`, `directions`, `method` |
 | `edit_image` | Edits one frame from an instruction | `animation`, `direction`, `frame`, `prompt`, `mask`, `reference`, `n` |
 | `remove_background` | Makes backgrounds transparent | `animation`, `direction` |
 | `decompose_layers` | Splits a mockup into layers (Replicate) | `image`, `layers`, `description` |
@@ -46,6 +48,16 @@ Every paid tool takes `provider` (to override routing) and `timeoutSec`.
 - **`references`** are images of the *subject* (a concept, an earlier design).
 - **`styleReferences`** replaces the style guide's `references` for one call (`[]` for none).
 - Both take frame references or paths from the game root. See [Art direction](1-art-direction.md#style-reference-images).
+
+## Skeletons (free)
+
+| Tool | Does | Key parameters |
+| --- | --- | --- |
+| `skeleton_create` | Makes a skeleton with motion templates, or adds templates to one | `id`, `templates`: `walk-8`, `run-6`, `idle` |
+| `skeleton_animate` | Adds or changes a motion | `animation`, `template`, `keys`, `tracks`, `poses`, `easing`, `frames`, `duration`, `mode`, `contacts`, `groundLock` |
+| `skeleton_render_guides` | Draws a motion frame by frame, or lays it on the frames that came back | `animation`, `assetId`, `directions`, `frames`, `over`: `rest`, `raw`, `none` |
+
+See [Skeletons](8-skeletons.md). `skeleton_estimate` and `animate_from_skeleton` are under Generating.
 
 ## Importing and cutting out (free)
 
@@ -149,12 +161,14 @@ art/atelier.json                      settings: export, budgets, defaults, web
 art/style/style-guide.json            the look
 art/style/refs/                       reference images and mockups (convention)
 art/style/palette.hex, palette.png    palette (from palette_extract)
+art/skeletons/<id>.json               a skeleton: bones and motions, shared by characters
 art/assets/<id>/asset.json            the asset record
 art/assets/<id>/raw/<anim>/<dir>/     frames as generated or imported
 art/assets/<id>/frames/<anim>/<dir>/  normalised frames
 art/assets/<id>/candidates/<genId>/   variations
 art/assets/<id>/layers/<genId>/       decompose_layers output
 art/assets/<id>/masks/                masks from the mask painter
+art/assets/<id>/guides/<anim>/<dir>/  skeletons drawn per frame
 art/assets/<id>/sources/<genId>/      raw provider requests and responses (gitignored)
 art/exports/<id>/                     sheet, content list, preview
 art/.atelier/                         provenance log; database (gitignored)

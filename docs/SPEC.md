@@ -1,8 +1,8 @@
 # Atelier — Specification
 
-Status as of 29 Oct 2026: **Phase 1 built, first live QA round done; Phase 2 built, its gate not yet passed.** Everything is tested offline against fake provider APIs built from each provider's published API spec, and the web app was checked in a real browser. The first live runs (PixelLab pixel character, Ludo painted character, 28 Oct) worked end to end; their bugs and the improvements they suggested are in. OpenAI and Replicate have not been called live yet (see §9 and §12). Phase 2 is built: the Replicate adapter, `decompose_layers`, `extract_objects`, `human_mask` with the mask painter, deterministic effects and variants (`outline`, `drop_shadow`, `hit_flash`, `silhouette`, `palette_swap`), `collision_shape`, and tilesets (`generate_tileset`, `import_tileset`) with tile-map export (§12).
+Status as of 1 Nov 2026: **Phase 1 built, first live QA round done; Phase 2 built, its gate not yet passed; Phase 3 gate passed** (skeletons and `animate_from_skeleton` built and run live, the editor and the rest of skeleton QA still to come; see §12). Everything is tested offline against fake provider APIs built from each provider's published API spec, and the web app was checked in a real browser. The first live runs (PixelLab pixel character, Ludo painted character, 28 Oct) worked end to end; their bugs and the improvements they suggested are in. OpenAI and Replicate have not been called live yet (see §9 and §12). Phase 2 is built: the Replicate adapter, `decompose_layers`, `extract_objects`, `human_mask` with the mask painter, deterministic effects and variants (`outline`, `drop_shadow`, `hit_flash`, `silhouette`, `palette_swap`), `collision_shape`, and tilesets (`generate_tileset`, `import_tileset`) with tile-map export (§12).
 
-This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–2 are built so far, and the plan for the rest. For installing and configuring Atelier, see [SETUP.md](./SETUP.md); for using it, see [the guide](./guide/README.md).
+This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–3 are built so far, and the plan for the rest. For installing and configuring Atelier, see [SETUP.md](./SETUP.md); for using it, see [the guide](./guide/README.md).
 
 ---
 
@@ -58,6 +58,7 @@ A companion web app is served from the same process. It handles the steps that n
 | Effects | Deterministic effects are recipes on the asset (`effects`: baked into every frame; `variants`: extra animations such as `walk-hit`), applied at the end of `normalise_frames`. They survive re-normalising, regenerating and pivot changes, and never touch `raw/`. `base/` keeps the frames before effects for walk QA and collision shapes. A palette swap is usually a new asset (`derivedFrom`) with the source's raw frames and the swap baked in. |
 | Tilesets | A tileset is an asset of kind `tileset`: the canvas is one tile, every animation is a tile (direction `default`), and `tileset.tiles` holds each tile's Wang corners and custom fields. That keeps normalise, QA, contact sheets, effects and the web app working on tiles. Tiles are only scaled (`align: 'none'`), and provider images are scaled to fill the cell rather than fitted. Export writes a tile-map options item whose layer carries the tile definitions and a demo map; maps themselves are the game's (or a level editor's) job. |
 | Collision | One shape per asset (`rect`, `circle` or `polygon`, canvas px), computed from the pre-effect frames or given. `sprite` has no collision field, so export writes it as a plain `json` item, `<id>-collision`, relative to the pivot. |
+| Skeletons | One skeleton file is shared by a game's characters; each character adds only its rest poses (`rig`). A motion is bone angles in the side view, projected per direction and retargeted as *rest joint + projected move*, so it needs writing once and adapts to any proportions (§6.6). PixelLab's `/animate-with-skeleton-v3` draws it. Skeleton animation is PixelLab-only for now: Ludo has no pose input, and painted styles use guides as references. |
 | Mockups | A mockup is a `scene` asset (one direction, `default`; canvas = the image). `decompose_layers` keeps its layers full-size in `layers/<genId>/`; `extract_objects` turns each object into its own single-direction `prop` asset (or into candidates for an existing asset), so props go through the normal normalise → export path. |
 | Web app | Runs inside the MCP process on `127.0.0.1`, one per project, each on a stable port derived from the project path (4870–4969) unless `web.port` is set. Running instances register themselves, so a second MCP server or `atelier web` for the same project reuses the running one, and the header can switch between projects. `atelier web` runs it on its own when no MCP server is up. The client is Preact + htm loaded through an import map, with no build step. This replaces the earlier Vite plan: one less toolchain, and `npm install` still builds everything. |
 | Budgets | A session is one `Project` instance, i.e. one MCP server process or one CLI run. Caps are `budgets.perSessionUsd` and `budgets.perSessionUnits` (`"ludo:credits"`, `"pixellab:generations"`). Non-USD units convert to USD through `budgets.usdPerUnit`. |
@@ -107,6 +108,9 @@ src/
                          normaliseAsset (+ palette enforcement), contact sheet, quantise, palette extract, GIF, retime
     generate.ts          generateImage / variations, candidates, generateRotation, editImage, removeBackground,
                          generateCharacterFromImage (non-PixelLab characters)
+    skeleton.ts          pure: humanoid bones, motion templates, track evaluation, forward kinematics, retargeting,
+                         projection per direction, rest pose completion and fitting
+    rig.ts               skeleton files, motions, rest poses (estimate/fit), guides, animateFromSkeleton
     layers.ts            scene assets, decomposeLayers, layer sets + sheet, extractObjects (→ prop assets or candidates)
     tiles.ts             tileset assets, generateTileset (PixelLab Wang / sidescroller) + import, importTileSheet,
                          Wang naming, tile-map export (sheet, atlas, layer + demo map, autotile lookup), seam QA
@@ -133,14 +137,15 @@ src/
     fit.ts               fit any-size provider output onto the working canvas (trim, scale, stand on the baseline)
     palette.ts           palette files, median-cut extraction, quantise (redmean), off-palette / soft-alpha ratios
     gif.ts               animated GIF (sharp join)
+    skeleton.ts          draws a skeleton, alone or over a frame
     sheet.ts             grid slicing/assembly, contact sheets
   export/
     export.ts            sheet + texture-atlas/sprite options + content list fragment; exportProject
     preview.ts           standalone preview HTML using the real packages
   web/server.ts          node:http JSON API + static client; Host/Origin checks
 web/                     client: index.html (import map), app.js (Preact + htm), style.css
-test/                    vitest, no network: fakes.ts (Ludo, OpenAI, Replicate), pixellab, ludo, openai, replicate, objects, qa,
-                         web, export, normalise, mcp, resilience, mirror, balance, history
+test/                    vitest, no network: fakes.ts (Ludo, OpenAI, Replicate, PixelLab skeleton endpoints), pixellab, ludo, openai,
+                         replicate, objects, qa, web, export, normalise, mcp, resilience, mirror, balance, history, skeleton
 scripts/verify-preview.mjs   headless check of a preview page (needs Playwright)
 ```
 
@@ -157,6 +162,7 @@ Stack: Node ≥ 22.13 (`node:sqlite`), ESM, TypeScript (strict, NodeNext), `@mod
   style/style-guide.json           StyleGuide
   style/refs/                      reference images
   style/palette.hex, palette.png   palette (palette_extract), optional
+  skeletons/<id>.json              Skeleton: bones, poses, motions; shared by the game's characters
   assets/<id>/
     asset.json                     AssetRecord
     sources/<genId>/               request.json, response.json, job-*.json, downloaded PNGs/ZIPs — never modified
@@ -170,6 +176,7 @@ Stack: Node ≥ 22.13 (`node:sqlite`), ESM, TypeScript (strict, NodeNext), `@mod
     layers/<genId>/01.png …        decompose_layers output: full-size RGBA layers aligned with the source, + layers.json
                                    (index, file, coverage, bbox per layer)
     masks/<hum id>.png             masks painted in the web app (opaque; white = change), for edit_image
+    guides/<anim>/<dir>/0001.png   skeleton_render_guides: the skeleton of each frame on transparency, for use as references
   exports/<id>/                    <id>.png, <id>.content.json, <id>.preview.html, <id>_<anim>_<dir>.gif
   exports/content.json             export_project: every exported asset's items
   .atelier/provenance.jsonl        one JSON line per generation/operation (checked in)
@@ -289,13 +296,15 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 - **`effects`** (at most one of each type) and **`variants`** (name → `{ effect, animations?, shadow? }`) are explained in §7 "Effects". Variant animations are on the record with `derived: { from, variant }` and copy their source's frame count, fps and mode; they're rebuilt by every normalise, so don't edit them.
 - **`collision`** is in canvas pixels: `{ type: 'rect', x, y, width, height }`, `{ type: 'circle', x, y, radius }` or `{ type: 'polygon', points }`.
 - **`tileset`** (kind `tileset`): `{ terrains?, alignment, tiles: { <tile>: { corners?: { NW, NE, SW, SE }, fields } }, provider: { pixellab?: { tilesetId } } }`. Each tile is an animation of the asset (usually 1 frame) with direction `default`. `corners` are terrain names (Wang corner autotiling); `fields` are copied onto the tile definition for the game (`getLayerRectangles` tests them), set with `asset_update`. `alignment` is tile-map's `TileAlignment` (`bottom` for tiles taller than wide).
+- **`rig`** is how a skeleton fits this character: `{ skeleton, rest: { <direction>: { animation, size, joints, source } } }`, see §6.6.
+- **`animations.<a>.skeleton`** (`{ id, animation, pad }`) marks frames drawn by `animate_from_skeleton`: the motion they follow, and the transparent margin added around the raw frames so limbs had room.
 - **`derivedFrom`** marks a palette-swapped copy; `palette_swap` with the same `newId` refreshes its raw frames from the source.
 
 ### 6.4 Jobs, ledger and human requests (`.atelier/atelier.db`)
 
 | Table | Holds |
 | --- | --- |
-| `jobs` | One row per op (`gen_…`): asset, provider, kind (`character`, `animation`, `image`, `rotation`, `edit`, `remove-background`, `layers`), status (`pending`, `done`, `failed`, `cancelled`), and the `PendingOp` JSON (provider job ids with directions, character id, animation group, frame count, `target`). Synchronous ops are stored as `done` too, for history. |
+| `jobs` | One row per op (`gen_…`): asset, provider, kind (`character`, `animation`, `image`, `rotation`, `edit`, `remove-background`, `layers`, `tileset`, `skeleton`), status (`pending`, `done`, `failed`, `cancelled`), and the `PendingOp` JSON (provider job ids with directions, character id, animation group, frame count, `target`). Synchronous ops are stored as `done` too, for history. |
 | `ledger` | One row per paid call: session, provider, op, asset, `amount` + `unit` (`usd`, `credits`, `generations`), estimated `usd` (null when there's no rate), `estimated` flag. |
 | `sessions` | Session id, start time, pid. |
 | `human_requests` | `hum_…` rows: kind (`pick`, `review`, `mask`), asset, status (`pending`, `done`, `cancelled`), title, payload, result. |
@@ -332,27 +341,51 @@ The id is also appended to `asset.history`. Requests are stored with image paylo
 - Edits through `asset_update` and the web app are recorded (as `asset_update` / `web_edit`, the note listing the changed paths) only when something changed.
 - `affectsExport: false` marks entries that leave the export as it was: status, notes, contacts, palette extraction, reviews that changed nothing else, masks, and the scene's own `extract_objects` record. `Project.exportState(id)` calls an export **stale** when anything else was recorded after the last `export_asset`; `asset_get`, `asset_list`, `project_status` and the web app show it.
 
-### 6.6 Skeleton (Phase 3, designed but not built)
+### 6.6 Skeletons (`skeletons/<id>.json`)
 
 ```json
 {
+  "version": 1,
+  "id": "humanoid",
   "bones": [
-    { "name": "root", "parent": null, "x": 32, "y": 40, "length": 0 },
-    { "name": "thigh_l", "parent": "root", "angle": 95, "length": 9 },
+    { "name": "root", "parent": null, "angle": 0, "length": 0 },
+    { "name": "thigh_l", "parent": "root", "angle": 90, "length": 9 },
     { "name": "shin_l", "parent": "thigh_l", "angle": 0, "length": 9 }
   ],
-  "poses": { "contact": { "thigh_l": 70, "shin_l": 10 } },
+  "feet": ["shin_l", "shin_r"],
+  "poses": { "contact": { "thigh_l": 65, "shin_l": 5 } },
   "animations": {
-    "walk": { "duration": 0.8, "tracks": {
-      "thigh_l": { "stops": [{ "progress": 0, "value": 70 }, { "progress": 0.5, "value": 115 }], "interpolationFunction": "ease-in-out-sine" }
-    } }
+    "walk": {
+      "duration": 0.8, "frames": 8, "mode": "repeat", "contacts": [0, 4], "groundLock": true,
+      "tracks": {
+        "thigh_l": { "stops": [{ "progress": 0, "value": 65 }, { "progress": 0.5, "value": 112 }, { "progress": 1, "value": 65 }], "interpolationFunction": "ease-in-out-sine" },
+        "root.y": { "stops": [{ "progress": 0, "value": 0 }] }
+      }
+    }
   },
-  "keypointMap": { "pixellab": { "LEFT_KNEE": "shin_l@start" } }
+  "keypointMap": { "pixellab": { "LEFT KNEE": "thigh_l@end", "LEFT LEG": "shin_l@end" } }
 }
 ```
 
-- Each track is an `AnimationOptions<number>` from `@basementuniverse/animation` (`stops`, `interpolationFunction`), so a whole animation maps onto a `MultiAnimation` with one entry per bone. That lets the same file drive runtime cut-out animation later.
-- `keypointMap` translates our joints into provider keypoint schemas. The PixelLab keypoint names must be checked against `/estimate-skeleton`.
+- **Angles** are degrees relative to the parent, in the side view of a character facing +x, with y down. A bone on the root hangs straight down at 90; 0 continues the parent. The templates put the thigh at 90 − forward swing, the knee at its flexion, the upper arm at 180 − forward swing (the torso points up at −90), and the forearm at −elbow flexion.
+- **Tracks** are `AnimationOptions<number>` from `@basementuniverse/animation`, reduced to `stops` and `interpolationFunction`, eased within each pair of stops exactly as `Animation` does. A motion maps onto a `MultiAnimation` with one entry per bone, so the same file can drive runtime cut-out animation later. A loop needs a stop at 1 equal to the one at 0 (`skeleton_animate` adds it). `root.x` and `root.y` are extra tracks moving the body, in leg lengths.
+- **Motion, once per skeleton.** The body moves in the side view; the file holds no per-direction data. This is why a track is an angle and not a position, and why the format differs from PixelLab's: 18 joints as fractions of one image can't be shared between bodies or directions.
+- **Rig, per character.** `asset.rig.rest.<direction>` is `{ animation, size, joints, source }`: where the joints are in `raw/<animation>/<direction>/0001.png`, in that frame's pixels (PixelLab draws past the canvas, so not canvas pixels), keyed by provider label, with `source` `estimate`, `fit` or `human`. Mirrored directions have none.
+- **`keypointMap`** ties provider labels to bone ends: `<bone>@start` or `<bone>@end`. Several labels can share an end (the eyes, ears and nose are all `head@end`). PixelLab's 18 labels are `NOSE`, `NECK`, and `LEFT`/`RIGHT` + `SHOULDER`, `ELBOW`, `ARM` (the wrist), `HIP`, `KNEE`, `LEG` (the ankle), `EYE`, `EAR`. `root` has no joint: it is the middle of the hips.
+
+**Retargeting** (`core/skeleton.ts`), per frame and direction:
+
+1. **Lengths come from the character.** Each bone's length is measured from the rest pose. Rest limbs hang upright, so screen height is divided by cos(pitch) to undo the camera, and width isn't. The skeleton's own `length`s are only proportions.
+2. **Forward kinematics** runs in the side view, for the rest angles and the frame's angles, giving each bone end a `forward` and `down` offset from the root.
+3. **The ground lock** (`groundLock`, on by default) shifts the body so the foot nearest its own rest height stays there, so the bob follows from the legs for any body. Each foot is measured against its own rest, because estimated legs differ in length (seen live: 20 px against 17) and comparing heights left the shorter leg's foot 1.4 px off its mark. `root.y` then adds to it, which is how the run leaves the ground.
+4. **Projection:** with the character's facing on the ground `(fx, fy)` (x right, y towards the camera), a move of `(forward, down)` lands on screen at `(forward·fx, down·cos(pitch) + forward·fy·sin(pitch))`. Pitch comes from the view: side 0°, low top-down 30°, high top-down 50°. Sideways offsets (shoulder width) are never touched.
+5. **The joint is its rest position plus that move.** Whatever is odd about a rest pose stays out of the motion, and two characters sharing a walk differ only in their bodies.
+
+**Rest poses:** `skeleton_estimate` reads them with `/estimate-skeleton`, or with `method: fit` places a typical body in the sprite's bounds (a starting point, free). Head joints a view can't show are guessed from the rest of the head; other missing joints are reported, and that direction can't be animated.
+
+**Margins:** the skeleton endpoints need joints inside the image, and a stride can leave it (top-down, a heel reaches lower than a standing foot). `animate_from_skeleton` keeps joints 2 px inside the frame by padding the first frame with transparency, by one amount in all directions, recorded as `pad`. Normalising removes it. Guides are drawn with the same room.
+
+**Templates:** `walk-8` (contacts 0 and 4, left heel first), `run-6` (contacts 0 and 3; frames 2 and 5 have both feet off the ground) and `idle` (4 frames: the knees give and the arms settle). `skeleton_create` copies them into the file, so they can be edited like any motion.
 
 ---
 
@@ -381,8 +414,8 @@ The id is also appended to `asset.history`. Requests are stored with image paylo
 
 - **`qa_walk_cycle`** checks each non-mirrored direction of one animation's normalised frames. It measures:
   - the lowest opaque row on each contact frame against the baseline, and whether any non-contact frame reaches lower than the contacts;
-  - the loop seam: the last → first frame difference against the median step (flagged above 1.75× and above 1.25× the largest in-cycle step, or below 0.15× for a held frame);
-  - silhouette area wobble (flagged above 15%) and centre-x sway.
+  - the loop seam: the last → first frame difference against the median step (flagged above 1.75× and above 1.25× the largest in-cycle step, or below 0.15× for a held frame), and any step inside a loop below 0.15× the median (QA: two PixelLab frames 33 bytes apart went unreported while only the seam was checked);
+  - silhouette area wobble (flagged above 15%, or 25% for animations drawn from a skeleton, whose stride opens and closes the outline on purpose: live, 15–16% on all three side-on walks and 3–5% on the four front and back ones, largest at contact and smallest at passing) and centre-x sway. Sway is flagged above 8% of the canvas width; a skeleton animation may also sway as far as its motion asks plus 2 px, because a side-on stride moves the outline's centre (asked 5.2 px, drawn 5.5, limit 5.1 on a 64 px canvas; every live direction came within 0.3 px of its request).
 - **Stray fragments** (`image/strays.ts`): 8-connected components of visible pixels; any smaller than 1% of the largest is a stray. `qa_report` warns about visible ones (some pixel above alpha 64); `clean_strays` removes them from raw frames (mirror targets are re-flipped) and re-normalises. QA: a painted walk had a grey sliver under the feet.
 - **Mirror check** (`core/mirror.ts`): silhouettes only (lighting makes colours asymmetric anyway), compared as 1 − IoU after standing both on the same spot. With a provider's real view of a flipped direction (kept in `unmirrored/`), it compares that against the flipped source; otherwise the front view against its own mirror image. Above 8% it warns, at import (`generate_character`, `generate_image`, `generate_rotation`) and in `qa_report`.
 - **`qa_report`** runs every check for an asset: no normalised frames, empty or mis-sized frames, content touching the canvas edge, soft alpha in pixel art (over 2% of visible pixels), off-palette colours, missing directions, frame counts that differ between directions, and walk-cycle QA for `walk`/`run` or any animation with contacts. The status is `pass`, `warn` or `fail`.
@@ -502,6 +535,8 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 | `POST /create-tileset` | `generate_tileset` (top-down): `{ lower_description, upper_description, transition_description, lower/upper/transition_reference_image? (from lowerReference / upperReference / transitionReference), tile_size: { width, height } (16/32; 64 with mode pro), transition_size, mode: standard\|pro, shape_style? (standard), view? and target_palette? (pro), shading, detail, seed }` → `{ background_job_id, tileset_id, usage }`. 16 Wang corner tiles (25 for `transition_size` 1, cliffs). |
 | `POST /create-tileset-sidescroller` | `generate_tileset` (side view): `{ lower_description, transition_description, lower/transition_reference_image?, tile_size (16/32), transition_size, outline, shading, detail, color_image, seed }`. |
 | `GET /tilesets/{id}` | The finished set (top-down or sidescroller): `{ tileset: { tiles: [{ id, name, image (base64), corners: { NW, NE, SW, SE: lower\|upper\|transition }, pattern_4x4, original_position }] } }`. Read when the job's payload has no tiles. |
+| `POST /estimate-skeleton` | `skeleton_estimate`: `{ image }` (up to 256×256) → `{ keypoints: [{ x, y, label, z_index }], usage }`, x and y as fractions of the image sent. Synchronous, 0.1 generations; a fully transparent image gets a 422 before charging. Labels and scale are parsed defensively. |
+| `POST /animate-with-skeleton-v3` | `animate_from_skeleton` (beta): `{ description, action, direction, view?, first_frame, first_frame_keypoints, keypoints: [frame][joint], template_id?, seed?, no_background: true }` → `{ background_job_id, usage }`. All 18 joints every frame, x and y as fractions, 3–15 frames, up to 256×256; `depth` is left out so it comes from `template_id`'s standing pose (`mannequin`, or `bear`/`cat`/`dog`/`horse`/`lion` for quadrupeds). `last_response.images` holds exactly one frame per skeleton, the size of `first_frame`, without the reference frame. Priced by generation time: 3 frames 2 generations, 8 frames 3, 15 frames 4. Documented as 3–5 minutes; 136 s for 8 frames in the one live run. |
 | `GET /balance` | `{ credits: { usd }, subscription: { status, plan, generations, total } }`. |
 
 **Behaviour:**
@@ -512,6 +547,12 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 - v3 animations are requested with `keep_first_frame: false`, so exactly `frame_count` frames come back. If `frame_count + 1` arrive anyway, the first is dropped unless `keepFirstFrame` is set.
 - **Seen live (concurrency):** the account's tier caps concurrent background jobs (1 on the free tier, "Tier 0"). A request made while a job is running gets HTTP 429 (`Maximum 1 concurrent background jobs allowed (Tier 0)…`), and a v3 request for several directions only starts as many as fit (the response's `directions[]` lists just those). So Atelier animates v3 one direction at a time, each as its own op (recorded before it is waited on): it sends a direction, waits for its job to finish, then sends the next. The first request starts the `animation_group_id` and the rest pass it to join the same animation; redoing directions later joins the group the asset already has (`provider.pixellab.animationGroups`). Joining is unverified live: if it is refused with a 4xx other than 429, that direction is re-sent on its own and its group becomes the asset's; after a network error it is not re-sent, since the first request may have started a job). A 429 is retried with backoff (`pollInterval`, doubling, capped at 30 s) until the call's `timeoutSec`; directions not sent by then are listed in a warning to re-run with `directions`. `timeoutSec` covers the whole sequence, so allow about 2 minutes per direction. Template mode still sends every direction in one request (its behaviour on the free tier is untested).
 - **Seen live (v3):** a finished job's `last_response` is `{ direction, frame_count, images[], storage_urls: { frames[] } }`. `images` holds the reference frame followed by the generated frames, even with `keep_first_frame: false`; `storage_urls.frames` holds the generated frames again as URLs. Atelier uses `images` (dropping the reference frame) and only falls back to the storage URLs when there are no inline images.
+- **Skeleton animation** sends every direction at once, as its own op. Unlike `animate_from_prompt` there is no animation group to join, so an account with several job slots runs them side by side; on a single slot a direction gets 429 until the job before it finishes, and is retried with backoff until `timeoutSec` (default 600 s, so about two directions on the free tier). Finished jobs are collected while waiting. Directions not sent by then are listed to re-run.
+- **Seen live (skeleton, 1 Nov 2026):** one run, `hero` facing west (a 92×92 frame), `walk-8`: 0.1 + 3 generations as documented, in 136 s. `/estimate-skeleton` returned all 18 labels as fractions, on the body even through a long coat, with left as the near side; `z_index` can be fractional (−3.5), so it is rounded for v3. v3's submit response has `usage: null`; the cost arrives as `usage` on the finished job (and `billing_usage` in `last_response`). `last_response` is `{ seed, type: 'done', images: [{ type, base64, width, height }], status: 'initializing', progress, billing_usage, generation_id, … }`: its `status` stays `initializing`, so only the job's own status counts. It returned exactly 8 frames at 92×92 with no reference frame. The frames follow the skeleton closely and keep the character: every pixel is in the still's colours and the design holds. `qa_report`: contacts at 0 px drift, loop seam fine, silhouette area 15.3%.
+- **Seen live (the gate, 1 Nov 2026):** `hero` and a PixelLab `chibi` goblin, 4-way, `s w n` each: 0.6 + 18 generations, exactly as documented. A Tier 1 account ran all six directions side by side with no 429s, in 109–130 s. All eight live estimates had 18 joints on the body, including the back views, with left and right the right way round; the nose is placed on the head when it can't be seen. Every frame followed its skeleton (18 of 18 joints within 2 px of the sprite, a weak test but a consistent one), and the goblin kept its proportions on the shared walk. Two things to know:
+  - **`/estimate-skeleton` can fail transiently:** one call got HTTP 500 (`INTERNAL ASSERT FAILED`, a PyTorch GPU fault) and wasn't charged; the retry worked. `skeleton_estimate` keeps the directions it got and names the rest to re-run. It doesn't retry by itself, because a POST that reached the server is never resent automatically.
+  - **v3 flattens small steps:** the first `walk-8` had its shortest steps at frames 4→5 and 8→1, about half the typical limb travel, and `hero` facing `s` held at 8→1 on two seeds. The template's phases were then spaced for even travel (its smallest step went from 0.47–0.57 of the median to at least 0.73), and on the redraw all seven seams were clean (ratios 0.5–1.9). Holds can still happen by chance: `hero` `n` held at frames 5→6 on two of its four draws, and a new seed cleared it.
+  - **A few fringe pixels can survive:** `hero` `w` frame 8 has some grey pixels against the boot. They're attached to the sprite, so `clean_strays` and QA don't see them.
 - An animation warns when a requested direction gets no job or no frames, or when a direction's frame count isn't the one asked for.
 - Job ids are found under `background_job_id`, `job_id`, `background_job_ids[]`, `job_ids[]` or `jobs[].{id|job_id|background_job_id}`, and paired with `directions[]` by index.
 - Images in job payloads are found anywhere in the JSON: base64 objects, data URLs, or plain `https://…png` strings.
@@ -521,9 +562,10 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 1. The shape of a finished job's `last_response`, for characters, animations and rotations. If it holds no images, the `GET /characters/{id}` fallback covers characters and animations. Rotations from `/generate-8-rotations-v3` without direction keys are assigned in the order south, south-east, east, …, south-west, with a warning.
 2. Whether `usage` is set on create responses, on jobs, or both. Atelier records it from the submit response if present, otherwise from the jobs.
 3. Characters from `/create-character-v3` and `/create-character-pro`: the spec says they're stored "in the same system" as template characters, so the same job / `GET /characters/{id}` import is used. Check the rotations' size (v3 stores a square of the reference's size; pro may grow to 256) and whether `GET /characters/{id}` lists them the same way. Reference sizes for tileset terrain images aren't documented; they're sent as given.
-4. Tilesets: whether the job's `last_response` already holds the tiles (else `GET /tilesets/{id}` is read and saved as `tileset.json`), and what `corners` sidescroller tiles carry. Without corners, tiles are named from PixelLab's `name`.
+4. **Skeleton endpoints, still unseen after the live runs (no margin was needed in any of them):** whether frames keep the sprite's position in a padded frame, diagonals, runs and custom motions, and non-humanoid `template_id`s.
+5. Tilesets: whether the job's `last_response` already holds the tiles (else `GET /tilesets/{id}` is read and saved as `tileset.json`), and what `corners` sidescroller tiles carry. Without corners, tiles are named from PixelLab's `name`.
 
-**Not used yet:** `/generate-with-style-v2` (output size follows the style images, so it can't hit a canvas), `/create-1-direction-object` (`style_images`, 10–25 generations), `style_character_id` on `/create-character-pro`, `/animate-with-skeleton(-v3)`, `/estimate-skeleton` (Phase 3), object endpoints, `/create-tiles-pro` (hex, isometric, roads and building kits: worth adding for those games), `/create-isometric-tile`, `/reduce-colors` (we quantise locally), `/image-to-pixelart`, `/interpolation-v2`.
+**Not used yet:** `/generate-with-style-v2` (output size follows the style images, so it can't hit a canvas), `/create-1-direction-object` (`style_images`, 10–25 generations), `style_character_id` on `/create-character-pro`, `/animate-with-skeleton` (the older model: exactly 3 frames per call, square sizes only; v3 replaces it), object endpoints, `/create-tiles-pro` (hex, isometric, roads and building kits: worth adding for those games), `/create-isometric-tile`, `/reduce-colors` (we quantise locally), `/image-to-pixelart`, `/interpolation-v2`.
 
 **Prompting notes** from a community CLI's experiments:
 
@@ -640,6 +682,11 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 | `import_tileset` | Local. Slice a tile sheet (`tileSize`, `tileHeight`, `spacing`, `margin`) into a tileset asset, skipping empty cells; names `t-<row>-<col>` or `names`. Together with `import_frames { sheet }` this covers the planned standalone `slice_grid`. |
 | `collision_shape` | Local. `box`, `feet`, `circle` or `polygon` from the pre-effect frames, or `set`; returns the shape in canvas px and from the pivot, and a frame with it drawn on. |
 | `extract_objects` | Local. Objects in layers (default: every layer of the latest set) or any image with transparency: 8-connected components above `threshold` (16); objects at most `mergeDistance` empty px apart (default 1.5% of the longer side) merge, but a piece smaller than `minArea` only joins the first object near it, so trails of specks can't chain objects together; objects whose box covers more than `maxShare` (0.6) of the image are skipped as background. `into: assets` makes one prop asset per object (`names`, or `<prefix>-01…`; `scale`, `padding`); `into: candidates` fits them to `targetAssetId` for picking. `dryRun` lists and shows them without writing. |
+| `skeleton_create` | Local. A skeleton in `art/skeletons/<id>.json` (default `humanoid`) with motion templates; again to add missing templates, keeping motions already there. |
+| `skeleton_estimate` | The joints of a character in each direction's still, as rest poses on `asset.rig`, with the stills and skeletons on a sheet. `method`: `pixellab` (0.1 generations a direction) or `fit` (free, rough; the default without a key). |
+| `skeleton_animate` | Local. Add or change a motion: `template`, `keys` (`{ at, pose?, bones? }`; a loop closes itself), or `tracks`, plus `poses`, `frames`, `duration`, `mode`, `contacts`, `groundLock`. |
+| `skeleton_render_guides` | Local. A motion drawn frame by frame, on the character's still or a stand-in figure. With an asset, also saved to `guides/`. `over: raw` lays the requested skeletons on the frames that came back. |
+| `animate_from_skeleton` | PixelLab. Draws a skeleton's motion on a character, into `raw/<as ?? animation>/`, one op per direction, 3–15 frames; contacts come from the motion. `templateId` picks the body joint depth comes from. |
 | `web_app` | The web app URL. |
 
 **Conventions:**
@@ -653,7 +700,7 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 | Phase | Tools |
 | --- | --- |
 | 1 (left over) | `animate_transfer_motion` (Ludo presets/video), `pixelate`, `asset_revert`, `style_guide_derive` |
-| 3 | `skeleton_create`, `skeleton_estimate`, `skeleton_animate`, `skeleton_render_guides`, `animate_from_skeleton`, `human_pose` |
+| 3 | `human_pose` |
 | 4 | runtime skeleton export (`animation` package), `normal_map`, 2D → 3D proxy rotation |
 
 ---
@@ -693,7 +740,7 @@ All three adapters were built from the providers' OpenAPI specs (fetched 24 Oct 
 | 0 | Scaffold, project/style/asset model, PixelLab characters + animations, import, normalise, mirror, contact sheets, export + preview | A PixelLab walk cycle plays in a real game through `content-manager` + `sprite` | **Built.** Tested offline with a mocked API and real-package preview. Awaiting the live PixelLab run. |
 | 1 | Ludo + OpenAI adapters, routing by `render`, SQLite job queue, budgets + cost ledger, `usage_report`, `quantise_palette`, `qa_walk_cycle`, web app (Dashboard, Inbox, Gallery, Asset), `human_pick` / `human_review` | One pixel and one painted character exported without hand-editing | **Built** (24 Oct 2026). 98 offline tests (after the first QA round's fixes and improvements); web app checked in a browser. Gate not yet passed: needs the live runs below. |
 | 2 | Background removal, layer decomposition, object extraction, mask painter, deterministic variants, collision shapes, tilesets + tile-map export | Mockup → separated, exported props | **Built** (29 Oct 2026), tested offline: Replicate adapter, `decompose_layers`, `extract_objects`, `human_mask` + mask painter; effects, variants, palette swaps, collision shapes; tilesets and tile-map export (42 new tests, 140 total). The mask painter, an effects preview and a tileset preview were checked in a browser with the real packages. Gate needs a live Replicate run (and the first live PixelLab tileset). |
-| 3 | Skeleton format + editor, templates (`walk-8`, `run-6`, `idle`), `animate_from_skeleton`, `animate_from_keyframes`, skeleton overlay in QA | Two different characters share one walk animation and both pass QA | Not started |
+| 3 | Skeleton format + editor, templates (`walk-8`, `run-6`, `idle`), `animate_from_skeleton`, `animate_from_keyframes`, skeleton overlay in QA | Two different characters share one walk animation and both pass QA | **Gate passed** (1 Nov 2026), live, with two characters sharing one walk. Steps 1–2 below are built (50 new tests, 197 total); steps 3–4 remain. `animate_from_keyframes` was built in Phase 1. |
 | 4 | Runtime cut-out skeletal animation via `@basementuniverse/animation`, normal maps, 2D → 3D proxy rotation | — | Not started |
 
 ### What's left to pass the Phase 1 gate
@@ -723,6 +770,23 @@ Runs 1 and 2 were done in the first QA round (28 Oct 2026) and exported cleanly;
 **Ideas noticed while building 3:** per-direction or per-animation collision shapes (an attack's reach box); hit flashes for just the frames the game shows them on, to keep sheets small; showing effects and variants in the web app's asset page, with toggles.
 
 **Ideas noticed while building 1–2:** a layer picker page (choose which layers/objects to keep before extracting); keeping each prop's position in the scene (from the provenance note) for rebuilding the layout as a tile-map object layer; matting a fully opaque mockup with `remove_background` before `extract_objects` when layers aren't wanted.
+
+### Phase 3
+
+1. ~~Skeleton format, motion templates, retargeting, `skeleton_create`, `skeleton_animate`, `skeleton_render_guides`.~~ Built.
+2. ~~`skeleton_estimate` and `animate_from_skeleton` on PixelLab's `/estimate-skeleton` and `/animate-with-skeleton-v3`.~~ Built.
+3. `human_pose` and the skeleton editor page: drag joints on a still (the fix when an estimate is wrong), play the motion on the character, save rest poses with `source: human`. The `hum_…` request and `job_wait` follow `human_mask`.
+4. Skeleton QA: `skeleton_render_guides { over: raw }` is the overlay; add a figure to `qa_report` for animations with `skeleton` (the share of a frame's joints that land on the sprite, tightened from the 2 px used by hand in the gate, which every frame passed), so a frame that ignored its pose is flagged without anyone looking. Decide the painted route: guides as references for `edit_image` and `animate_from_keyframes`, or Ludo's `/assets/sprite/transfer-motion` presets.
+
+**The Phase 3 gate passed** on 1 Nov 2026 (SETUP.md §7f, §9.1): `hero` and a chibi goblin share one `walk`, and both get `pass` from `qa_report` with at most 1 px of contact-frame drift. Both exports play through the published `content-manager`, `texture-atlas` and `sprite`. It took 52.7 generations in all, including the goblin, a full redraw after `walk-8` was evened out, and redraws of single directions.
+
+What the pass rests on: QA changed during the run, in both directions. It got stricter (a near-identical step anywhere in a loop is flagged), and laxer for skeleton animations only (silhouette area 25% instead of 15%, and sway judged against what the motion asked for). The evidence for each is in §7. The frames were only checked in contact sheets and previews in this scratch project: they haven't been dropped into a game, and the known fringe pixels on `hero` `w` frame 8 (§9.1) remain.
+
+Skeletons already saved in a project keep their old motion: `skeleton_animate { template: 'walk-8' }` refreshes one, and every direction then needs drawing again.
+
+Estimates were good on all eight live views, so step 3 can be a smaller editor than feared: dragging a joint is the repair for a rare bad estimate, not the normal path.
+
+**Ideas noticed while building 1–2:** quadruped skeletons (PixelLab's joints stay humanoid, so `templateId` only sets depth; a `quadruped` bone set with its own gait would map onto them); per-frame attachment points from the skeleton (a sword follows the hand, solving Phase 1's "per-frame keyframes" for free); PixelLab's `/interpolation-v2` as a second `animate_from_keyframes` provider.
 
 ---
 

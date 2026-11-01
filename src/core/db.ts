@@ -10,7 +10,7 @@ import type { ProviderName } from './env.js';
  * art/.atelier/atelier.db (gitignored). Uses node:sqlite, so no native build.
  */
 
-export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers' | 'tileset';
+export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers' | 'tileset' | 'skeleton';
 export type JobStatus = 'pending' | 'done' | 'failed' | 'cancelled';
 
 /** Where a job's images go when it finishes */

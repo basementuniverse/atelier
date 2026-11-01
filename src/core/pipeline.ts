@@ -23,6 +23,7 @@ import { fitToCanvas } from '../image/fit.js';
 import { sliceGrid } from '../image/sheet.js';
 import { mirrorWarning } from './mirror.js';
 import { importTilesetOp } from './tiles.js';
+import { importEstimate } from './rig.js';
 
 /**
  * How provider work is tracked and how results land on disk. Every generation:
@@ -165,6 +166,8 @@ export type RunOpOptions = {
   timeoutSec: number;
   /** extra fields stored on the pending op (a function can read the submit response) */
   extra?: Partial<PendingOp> | ((sub: Submitted) => Partial<PendingOp>);
+  /** false when the result leaves the export as it was (see ProvenanceEntry) */
+  affectsExport?: boolean;
   /** called with the submit result before waiting (e.g. to store a character id) */
   onSubmitted?: (sub: Submitted, genId: string) => void;
 };
@@ -233,6 +236,7 @@ export async function runOp(project: Project, providers: Providers, o: RunOpOpti
     request,
     note: o.note,
     cost: sub.usage,
+    affectsExport: o.affectsExport,
   });
   const costRecorded = !!recordCost(project, { provider: o.provider.name, op: o.op, genId, assetId: o.asset.id, usage: sub.usage });
   o.onSubmitted?.(sub, genId);
@@ -382,6 +386,9 @@ async function importOp(
   }
   if (op.kind === 'layers') {
     return [...warnings, ...(await importLayers(project, provider, assetId, op, ok))];
+  }
+  if (op.kind === 'skeleton') {
+    return [...warnings, ...(await importEstimate(project, provider, assetId, op, ok))];
   }
   return [...warnings, ...(await importImages(project, provider, assetId, op, ok))];
 }

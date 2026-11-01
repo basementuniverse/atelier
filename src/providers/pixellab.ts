@@ -19,6 +19,7 @@ import {
   type BalanceMeter,
 } from './provider.js';
 import type { Usage } from '../core/costs.js';
+import { log } from '../core/env.js';
 import { fitWithin, imageSize } from '../image/raw.js';
 
 export type { JobState } from './provider.js';
@@ -134,6 +135,33 @@ export type AnimateRequest = {
   forceColors?: boolean;
 };
 
+/** One joint as /animate-with-skeleton-v3 takes it: x and y are fractions (0–1) of the image */
+export type SkeletonKeypoint = { x: number; y: number; label: string; z_index?: number };
+
+export type SkeletonAnimateRequest = {
+  /** the character: what it looks like, not the pose, motion or style */
+  description: string;
+  /** the motion's short label: 'walk', 'attack' */
+  action: string;
+  /** PixelLab direction name */
+  direction: string;
+  /** the sprite in its rest pose, up to 256×256; frames come back this size */
+  firstFrame: Buffer;
+  /** the pose firstFrame is in: all 18 joints */
+  firstFrameKeypoints: SkeletonKeypoint[];
+  /** one skeleton per frame wanted, 3 to 15 */
+  keypoints: SkeletonKeypoint[][];
+  view?: string;
+  /** the body a joint's missing depth comes from: mannequin (default), bear, cat, dog, horse, lion */
+  templateId?: string;
+  seed?: number;
+};
+
+/** /animate-with-skeleton-v3 charges by generation time: 3 frames = 2 generations, 8 = 3, 15 = 4 */
+export function skeletonGenerations(frames: number): number {
+  return Math.ceil(2 + (frames - 3) / 6);
+}
+
 export type TilesetRequest = {
   lower: string;
   /** top-down sets only */
@@ -178,6 +206,26 @@ export function tilesetTiles(payload: unknown): PixelLabTile[] {
     });
   });
   return out;
+}
+
+/** The account's job slots are full (the free tier has one) */
+export const isBusy = (e: unknown) => e instanceof PixelLabError && e.status === 429;
+
+/** Send a request, backing off and retrying while PixelLab refuses it as busy, until the deadline */
+export async function whileBusy<T>(
+  send: () => Promise<T>,
+  opts: { deadline: number; interval: number; label: string; onBusy?: () => Promise<void> }
+): Promise<T> {
+  for (let delay = opts.interval; ; delay = Math.min(delay * 2, 30_000)) {
+    try {
+      return await send();
+    } catch (e) {
+      if (!isBusy(e) || Date.now() + delay > opts.deadline) throw e;
+      log(`PixelLab is busy; retrying ${opts.label} in ${Math.round(delay / 1000)}s`);
+      await opts.onBusy?.();
+      await sleep(delay);
+    }
+  }
 }
 
 export type PixelLabClientOptions = {
@@ -239,6 +287,7 @@ export class PixelLabClient implements Provider {
     'character',
     'animate-character',
     'tileset',
+    'skeleton',
     'balance',
   ];
   private readonly apiKey: string;
@@ -404,6 +453,31 @@ export class PixelLabClient implements Provider {
   }
 
   /** A Wang corner tileset (two terrains) or, with sidescroller, a platform tileset. One background job. */
+  /** POST /estimate-skeleton: synchronous, 0.1 generations; keypoints are fractions of the image sent */
+  async estimateSkeleton(image: Buffer): Promise<Submitted> {
+    return this.post('/estimate-skeleton', { image: b64(image) });
+  }
+
+  /** Body for /animate-with-skeleton-v3 (exported for tests). */
+  static skeletonBody(req: SkeletonAnimateRequest): Record<string, unknown> {
+    return stripUndefined({
+      description: req.description,
+      action: req.action,
+      direction: req.direction,
+      view: req.view,
+      first_frame: b64(req.firstFrame),
+      first_frame_keypoints: req.firstFrameKeypoints,
+      keypoints: req.keypoints,
+      template_id: req.templateId,
+      seed: req.seed,
+      no_background: true,
+    });
+  }
+
+  async animateWithSkeleton(req: SkeletonAnimateRequest): Promise<Submitted> {
+    return this.post('/animate-with-skeleton-v3', PixelLabClient.skeletonBody(req));
+  }
+
   async createTileset(req: TilesetRequest): Promise<Submitted> {
     return this.post(req.sidescroller ? '/create-tileset-sidescroller' : '/create-tileset', PixelLabClient.tilesetBody(req, this.imageStyle));
   }

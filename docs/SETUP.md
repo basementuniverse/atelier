@@ -273,6 +273,18 @@ Once an asset is normalised, ask for finishing touches, e.g. "give `hero` a dark
 
 **If something didn't work the first time,** keep `art/assets/<id>/sources/` and ask Claude in Code mode to fix the parsing from it. Every request, response and job payload is saved there.
 
+### 7f. Skeletons (Phase 3, PixelLab)
+
+This is the Phase 3 gate: two characters of different builds share one walk. A 4-way character generates three directions (`e` is a flip), so two of them cost 0.6 generations for the estimates and 18 for the walks, plus the characters themselves. Each direction takes about 2 to 5 minutes. Check your generations with `usage_balance` first, and try one character if you're short.
+
+> Using Atelier, create characters `knight` (tall) and `goblin` (short and stocky), 64×64, 4 directions, with PixelLab. Make the humanoid skeleton and estimate both characters' joints, and show me the sheets.
+
+Check the joints are on the body and that left (blue) and right (orange) aren't swapped, then:
+
+> Show me the walk on both with `skeleton_render_guides`. If it looks right, animate both with `animate_from_skeleton`, normalise, run `qa_report`, and lay the skeletons over the frames (`over: raw`) so we can see how closely PixelLab followed them.
+
+Keep the `sources/<genId>/` folders: their responses settle the open questions in SPEC.md §9.1.
+
 ## 8. Use the export in the game
 
 Merge `art/exports/hero/hero.content.json` (three items) into the game's content list, then:

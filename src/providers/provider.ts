@@ -24,6 +24,8 @@ export type Capability =
   | 'layers'
   /** a connected set of tiles (PixelLab Wang tilesets) */
   | 'tileset'
+  /** read a character's joints from an image, and draw frames that follow posed joints (PixelLab) */
+  | 'skeleton'
   | 'balance';
 
 export type JobState = {

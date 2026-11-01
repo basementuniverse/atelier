@@ -98,3 +98,17 @@ export function generatedDirections(
 ): string[] {
   return directions.filter(d => !(d in mirror));
 }
+
+/** Directions to generate for a request: non-mirrored, plus the source of any requested mirror target */
+export function directionsToGenerate(
+  asset: { directions: string[]; mirror: Record<string, string> },
+  requested?: string[]
+): string[] {
+  const req = (requested ?? asset.directions).filter(d => asset.directions.includes(d));
+  const out = generatedDirections(req, asset.mirror);
+  for (const d of req) {
+    const src = asset.mirror[d];
+    if (src && !out.includes(src)) out.push(src);
+  }
+  return out;
+}

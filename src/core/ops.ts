@@ -4,7 +4,7 @@ import { Project, type FrameStage } from './project.js';
 import type { AnimationSpec, AssetRecord, PixelLabProportions } from './schema.js';
 import { log, type ProviderName } from './env.js';
 import { ROUTES, type Providers } from '../providers/registry.js';
-import { fromProviderDirection, generatedDirections, toProviderDirection } from './directions.js';
+import { directionsToGenerate, fromProviderDirection, generatedDirections, toProviderDirection } from './directions.js';
 import {
   DEFAULT_STAND_ANIMATION,
   applyMirror,
@@ -18,8 +18,7 @@ import {
 import { generateCharacterFromImage } from './generate.js';
 import { readFrameRef, readReferences, readStyleReferences } from './references.js';
 import { applyAssetEffects } from './effects.js';
-import { PixelLabError, characterEndpoint, extractCharacterId } from '../providers/pixellab.js';
-import { sleep } from '../providers/provider.js';
+import { PixelLabError, characterEndpoint, extractCharacterId, isBusy, whileBusy } from '../providers/pixellab.js';
 import { normaliseFrames, type NormaliseReport } from '../image/normalise.js';
 import { decode, encode } from '../image/raw.js';
 import { findStrays, removeComponents } from '../image/strays.js';
@@ -173,17 +172,6 @@ export type AnimateOptions = {
   fromAnimation?: string;
 };
 
-/** Directions to generate for a request: non-mirrored, plus the source of any requested mirror target */
-function directionsToGenerate(asset: AssetRecord, requested?: string[]) {
-  const req = (requested ?? asset.directions).filter(d => asset.directions.includes(d));
-  const out = generatedDirections(req, asset.mirror);
-  for (const d of req) {
-    const src = asset.mirror[d];
-    if (src && !out.includes(src)) out.push(src);
-  }
-  return out;
-}
-
 /**
  * Animate an asset. PixelLab animates its stored character by id; Ludo
  * animates each direction's still pose (raw/<fromAnimation>/<dir>) into a
@@ -241,13 +229,10 @@ async function animatePixelLab(project: Project, providers: Providers, asset: As
   const timeoutSec = opts.timeoutSec ?? 180;
   const deadline = Date.now() + timeoutSec * 1000;
 
-  // 429 means another job is still running (the free tier runs one at a time):
-  // back off and retry until the deadline
-  const isBusy = (e: unknown) => e instanceof PixelLabError && e.status === 429;
-  const send = async (dirs: string[], animationGroupId?: string) => {
-    for (let delay = client.pollInterval; ; delay = Math.min(delay * 2, 30_000)) {
-      try {
-        return await client.animateCharacter({
+  const send = (dirs: string[], animationGroupId?: string) =>
+    whileBusy(
+      () =>
+        client.animateCharacter({
           characterId,
           mode: opts.template ? 'template' : 'v3',
           // the character already carries the style, so the prompt describes only the motion
@@ -259,14 +244,9 @@ async function animatePixelLab(project: Project, providers: Providers, asset: As
           animationGroupId,
           keepFirstFrame: opts.keepFirstFrame,
           seed: opts.seed,
-        });
-      } catch (e) {
-        if (!isBusy(e) || Date.now() + delay > deadline) throw e;
-        log(`PixelLab is busy; retrying ${labelOf(dirs)} in ${Math.round(delay / 1000)}s`);
-        await sleep(delay);
-      }
-    }
-  };
+        }),
+      { deadline, interval: client.pollInterval, label: labelOf(dirs) }
+    );
 
   // Redoing directions joins the animation's existing group (PixelLab then lists
   // them as one animation); if PixelLab refuses, the direction starts a new one.

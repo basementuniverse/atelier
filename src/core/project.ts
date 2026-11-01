@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import {
   AssetRecord,
   ProjectConfig,
+  Skeleton,
   StyleGuide,
   type AnimationSpec,
 } from './schema.js';
@@ -18,9 +19,10 @@ export type FrameStage = 'raw' | 'frames';
  * directions the asset mirrors (PixelLab always draws every rotation), for the
  * symmetry check and for switching mirroring off without paying again.
  * 'base' keeps the normalised frames before the asset's effects (only when it
- * has some), for walk QA and collision shapes.
+ * has some), for walk QA and collision shapes. 'guides' holds the skeleton
+ * drawn per frame (skeleton_render_guides).
  */
-export type FrameStore = FrameStage | 'unmirrored' | 'base';
+export type FrameStore = FrameStage | 'unmirrored' | 'base' | 'guides';
 
 export type ProvenanceEntry = {
   id: string;
@@ -67,7 +69,7 @@ export function resolveMirror(m: boolean | 'flip' | 'generate' | Record<string, 
 }
 
 /** Asset fields whose changes leave the export as it was */
-const NO_EXPORT_EFFECT = /^(status|reviewNotes|description|kind|history|provider)(\.|$)|^animations\.[^.]+\.(contacts|action)$/;
+const NO_EXPORT_EFFECT = /^(status|reviewNotes|description|kind|history|provider|rig)(\.|$)|^animations\.[^.]+\.(contacts|action|skeleton)$/;
 
 /** Whether changes at these asset paths (from changedPaths) alter the exported output */
 export function affectsExport(paths: string[]): boolean {
@@ -159,6 +161,12 @@ export class Project {
   }
   masksDir(id: string) {
     return path.join(this.assetDir(id), 'masks');
+  }
+  get skeletonsDir() {
+    return path.join(this.art, 'skeletons');
+  }
+  skeletonFile(id: string) {
+    return path.join(this.skeletonsDir, `${id}.json`);
   }
   get dbFile() {
     return path.join(this.internalDir, 'atelier.db');
@@ -378,6 +386,34 @@ export class Project {
       .filter(e => e.affectsExport !== false && e.op !== 'export_asset')
       .map(e => (e.note ? `${e.op} (${e.note.length > 60 ? e.note.slice(0, 57) + '…' : e.note})` : e.op));
     return { exported: true, exportedAt: history[last].time, stale: changesSince.length > 0, changesSince };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Skeletons
+  // ---------------------------------------------------------------------------
+
+  listSkeletons(): string[] {
+    if (!fs.existsSync(this.skeletonsDir)) return [];
+    return fs
+      .readdirSync(this.skeletonsDir)
+      .filter(f => f.endsWith('.json'))
+      .map(f => f.slice(0, -'.json'.length))
+      .sort();
+  }
+
+  hasSkeleton(id: string): boolean {
+    return fs.existsSync(this.skeletonFile(id));
+  }
+
+  skeleton(id: string): Skeleton {
+    if (!this.hasSkeleton(id)) throw new Error(`No skeleton "${id}". Run skeleton_create first.`);
+    return Skeleton.parse(readJson(this.skeletonFile(id)));
+  }
+
+  saveSkeleton(skeleton: Skeleton): Skeleton {
+    const parsed = Skeleton.parse(skeleton);
+    writeJson(this.skeletonFile(parsed.id), parsed);
+    return parsed;
   }
 
   // ---------------------------------------------------------------------------
