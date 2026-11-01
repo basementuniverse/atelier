@@ -22,7 +22,7 @@ import type { ImageRequest } from '../providers/provider.js';
 import { blank, decode, encode } from '../image/raw.js';
 import { readPaletteFile, hex } from '../image/palette.js';
 import { readReferences, readStyleReferences } from './references.js';
-import { proxyRotation, type ProxyOptions } from './proxy.js';
+import { largestSource, proxyRotation, type ProxyOptions } from './proxy.js';
 
 /** How to describe a facing in a prompt */
 const FACING: Record<string, string> = {
@@ -223,7 +223,11 @@ export async function generateRotation(
     if (!p) throw new Error(`Direction "${d}" has no compass equivalent for rotation`);
     return p;
   });
-  return runOp(project, providers, {
+  // PixelLab draws at the size of the frame it's given, so it keeps the still
+  const warnings: string[] = [];
+  const still = fs.readFileSync(source);
+  const image = provider.name === 'ludo' ? await largestSource(project, asset, still, warnings, 'Import a larger picture of the character as this still.') : still;
+  const result = await runOp(project, providers, {
     asset,
     provider,
     op: 'generate_rotation',
@@ -233,7 +237,7 @@ export async function generateRotation(
     note: `${animation}: ${from} → ${wanted.join(', ')}`,
     submit: async () => {
       const sub = await provider.rotate!({
-        image: fs.readFileSync(source),
+        image,
         size: workingSize(project, asset),
         description: buildPrompt(project, asset),
         directions: providerDirs,
@@ -242,6 +246,7 @@ export async function generateRotation(
       return { ...sub, body: { ...(sub.body as object), wanted } };
     },
   });
+  return { ...result, warnings: [...warnings, ...result.warnings] };
 }
 
 /** Our masks are white = change. OpenAI wants the image itself with alpha 0 where it may edit. */

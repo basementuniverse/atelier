@@ -30,6 +30,7 @@ The same prompt works in a `painted` or `prerendered-3d` game. The differences:
 - `animate_from_prompt` animates each direction's standing pose. Describe the motion only ("walking forward, arms swinging"), not the character again.
 - **Ludo chooses the frame count** (4, 9, 16…). Keep it, and change `fps` for timing. Resampling to another count can make the loop hitch.
 - Use a bigger canvas (128–256 px) and `workingScale` 2+, so detail survives the downscale.
+- Rotations work from the full-size image Ludo drew, not the small still on the canvas. If there isn't one, as with a small imported still, Claude warns you: import a larger picture, because a small one comes back blurred. Check the diagonals on the sheet: they sometimes barely turn, and the side view can come out slimmer than the front. Run `generate_rotation` again for that direction, or try the [3D model route](#recipe-directions-that-agree-from-a-3d-model-ludo).
 
 ## Recipe: directions that agree, from a 3D model (Ludo)
 
@@ -43,7 +44,7 @@ The default rotation redraws each direction, which keeps a painted look but can 
 
 **What it looks like:** a tidy 3D figurine of your character, not a painting. In a test on one painted dwarf:
 
-- Details and scale held in every direction, and the back matched the front's build. The side view wasn't any wider than the default's.
+- Details and scale held in every direction, the diagonals turned, and the back matched the front's build. The side view wasn't any wider than the default's on that character.
 - The brushwork was gone, and colours came out brighter. `plain_3d`, the default style, stayed closest. `hero` was closer in colour, with a softer face.
 - The other styles repaint the character, including the one called `painted` (heavy ink, bleached colours). Use them if the game is built around that look, not to preserve a drawing.
 - The back is invented: all these models grew a backpack. Pass a back view to control it: "use `raw:stand/n` as the back" (`proxy.backImage`, `prop` models only).

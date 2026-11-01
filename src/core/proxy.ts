@@ -84,17 +84,24 @@ async function originalOf(project: Project, asset: AssetRecord, still: Buffer): 
   return undefined;
 }
 
-/** What to model from a still: itself when large enough, else the larger image it came from */
-async function modelSource(project: Project, asset: AssetRecord, still: Buffer, warnings: string[]): Promise<Buffer> {
+/**
+ * What to send a model that works from a picture, as a PNG: the still when it's
+ * large enough, else the larger image it came from. A canvas-sized still throws
+ * away the detail the model needs (QA: Ludo's rotations from a 64×64 still came
+ * back pixelated; from the 768 px original they're as crisp as it).
+ */
+export async function largestSource(project: Project, asset: AssetRecord, still: Buffer, warnings: string[], advice: string): Promise<Buffer> {
   const size = await imageSize(still);
-  if (Math.max(size.width, size.height) >= GOOD_SOURCE_SIZE) return still;
+  if (Math.max(size.width, size.height) >= GOOD_SOURCE_SIZE) return asPng(still);
   const original = await originalOf(project, asset, still);
-  if (original) return original;
+  if (original) return asPng(original);
   if (Math.max(size.width, size.height) < SMALL_SOURCE_SIZE) {
-    warnings.push(`Modelling from a ${size.width}×${size.height} still, which is small for this. Pass proxy.image for a larger picture of the character.`);
+    warnings.push(`Working from a ${size.width}×${size.height} still, which is small for this. ${advice}`);
   }
-  return still;
+  return asPng(still);
 }
+
+const PROXY_SOURCE_ADVICE = 'Pass proxy.image for a larger picture of the character.';
 
 /** Camera height for the game's projection */
 function perspectiveFor(project: Project): LudoViewPerspective {
@@ -238,7 +245,7 @@ export async function proxyRotation(project: Project, providers: Providers, opts
   });
 
   if (!hasModel()) {
-    const source = await asPng(opts.image ? input : await modelSource(project, asset, input, warnings));
+    const source = opts.image ? await asPng(input) : await largestSource(project, asset, input, warnings, PROXY_SOURCE_ADVICE);
     if (needsRedraw) {
       const r = await runOp(project, providers, {
         asset,
@@ -281,7 +288,8 @@ export async function proxyRotation(project: Project, providers: Providers, opts
 
   const glb = usable()!.model!;
   const ref = await modelRef(project, client, glb);
-  const yaw = glb.yaw ?? (await measureYaw(client, ref, await asPng(opts.image ? input : await modelSource(project, asset, input, warnings)), warnings));
+  const front = async () => (opts.image ? asPng(input) : largestSource(project, asset, input, warnings, PROXY_SOURCE_ADVICE));
+  const yaw = glb.yaw ?? (await measureYaw(client, ref, await front(), warnings));
   if (glb.yaw === undefined) project.updateAsset(asset.id, { proxy: { model: { yaw } } });
   if (yaw) warnings.push(`The ${glb.generator} model came back turned ${yaw}° from facing the viewer; the directions are corrected for that.`);
   const views = providerDirs.map(d => turnDirection(d, yaw));

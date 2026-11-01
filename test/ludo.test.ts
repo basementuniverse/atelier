@@ -3,18 +3,19 @@ import { describe, expect, it } from 'vitest';
 import { Project } from '../src/core/project.js';
 import { Providers } from '../src/providers/registry.js';
 import { LudoClient, LudoError } from '../src/providers/ludo.js';
+import type { Provider, RotateRequest } from '../src/providers/provider.js';
 import { animateFromKeyframes, animateFromPrompt, generateCharacter, normaliseAsset } from '../src/core/ops.js';
 import { generateImage, generateRotation, listCandidates, removeBackground, selectCandidate } from '../src/core/generate.js';
-import { decode } from '../src/image/raw.js';
+import { decode, imageSize } from '../src/image/raw.js';
 import { BudgetError } from '../src/core/costs.js';
-import { tempDir } from './helpers.js';
+import { figurePng, tempDir } from './helpers.js';
 import { fakeLudo } from './fakes.js';
 
-function setup(render: 'painted' | 'pixel' = 'painted') {
+function setup(render: 'painted' | 'pixel' = 'painted', fake: Parameters<typeof fakeLudo>[0] = {}) {
   const project = new Project(tempDir());
   project.init({ name: 'test', render });
   project.createAsset({ id: 'hero', description: 'a red fox adventurer', canvas: { width: 32, height: 32 }, directions: '8' });
-  const ludo = fakeLudo();
+  const ludo = fakeLudo(fake);
   return { project, ...ludo, providers: Providers.of({ ludo: ludo.client }) };
 }
 
@@ -83,6 +84,45 @@ describe('Ludo pipeline (mocked API)', () => {
     expect(rotations).toEqual([-135, -90, -45, 180]);
     expect(Object.keys(project.framesOnDisk('hero', 'raw').stand).sort()).toEqual(['e', 'n', 'ne', 'nw', 's', 'se', 'sw', 'w']);
     expect(project.provenance('hero').map(e => e.op)).toEqual(['generate_image', 'generate_rotation']);
+  });
+
+  it('rotates from the original, not the small still on the canvas', async () => {
+    const { project, providers, calls } = setup('painted', { imageSize: 768 });
+    await generateImage(project, providers, { assetId: 'hero', timeoutSec: 5 });
+    const r = await generateRotation(project, providers, { assetId: 'hero', directions: ['w'], timeoutSec: 5 });
+    expect(r.warnings).toEqual([]);
+    const sent = Buffer.from(String(calls.find(c => c.url.endsWith('/assets/sprite/rotate'))!.body.image).split(',')[1], 'base64');
+    expect(await imageSize(sent)).toEqual({ width: 768, height: 768 });
+    expect(sent.subarray(1, 4).toString()).toBe('PNG'); // Ludo's own images are WebP
+    const [raw] = project.listFrameFiles('hero', 'raw', 'stand', 'w');
+    expect(await imageSize(raw)).toEqual({ width: 32, height: 32 });
+  });
+
+  it('leaves PixelLab the exact still: it draws at the size of the frame it is given', async () => {
+    const { project, client } = setup('painted', { imageSize: 768 });
+    let sent: Buffer | undefined;
+    const pixellab = {
+      name: 'pixellab',
+      capabilities: ['rotate'],
+      rotate: async (req: RotateRequest) => {
+        sent = req.image;
+        throw new Error('sent');
+      },
+    } as unknown as Provider;
+    const providers = Providers.of({ ludo: client, pixellab });
+    await generateImage(project, providers, { assetId: 'hero', provider: 'ludo', timeoutSec: 5 });
+    await expect(generateRotation(project, providers, { assetId: 'hero', provider: 'pixellab', timeoutSec: 5 })).rejects.toThrow('sent');
+    expect(sent).toEqual(fs.readFileSync(project.listFrameFiles('hero', 'raw', 'stand', 's')[0]));
+  });
+
+  it('warns when the only picture to rotate from is a small still', async () => {
+    const { project, providers, calls } = setup();
+    const still = await figurePng({ size: 32 });
+    project.writeFrames('hero', 'raw', 'stand', 's', [still]);
+    const r = await generateRotation(project, providers, { assetId: 'hero', directions: ['w'], timeoutSec: 5 });
+    expect(r.warnings.join()).toMatch(/32×32 still, which is small for this\. Import a larger picture/);
+    const sent = Buffer.from(String(calls.find(c => c.url.endsWith('/assets/sprite/rotate'))!.body.image).split(',')[1], 'base64');
+    expect(await imageSize(sent)).toEqual({ width: 32, height: 32 });
   });
 
   it('animates each direction from its still pose and slices the sheets', async () => {
