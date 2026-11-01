@@ -32,6 +32,7 @@ import {
   removeBackground,
   selectCandidate,
 } from '../core/generate.js';
+import { proxyPreview } from '../core/proxy.js';
 import { budgetStatus } from '../core/costs.js';
 import { balances, formatBalances } from '../core/balance.js';
 import { formatIssues, qaReport, qaWalkCycle } from '../core/qa.js';
@@ -543,18 +544,37 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Generate rotations',
       description:
-        "Turn one still (raw/<animation>/<from>) into the asset's other non-mirrored directions. PixelLab returns 8 rotations in one job; Ludo makes one camera-rotated image per direction.",
+        "Turn one still (raw/<animation>/<from>) into the asset's other non-mirrored directions. method 'redraw' (default): an image model draws each direction, which keeps a painted look best (PixelLab returns 8 rotations in one job; Ludo makes one camera-rotated image per direction, 0.5 credits each). method 'proxy' (Ludo Directional Sprites): builds a 3D model from the front view (prop 4 credits, hero 15), then renders each direction from it (0.5 credits each), so body shape, scale and details agree between directions. It reads as a 3D render, not a painting, and the back is invented unless proxy.backImage is given; try it with the user's approval when consistency matters more than brushwork. The model is kept, so later calls only pay for stills. proxy.preview shows a style for free once a model exists. Waits up to timeoutSec, then leaves jobs pending for job_wait; after that, call this again and it carries on from the last step. Returns a contact sheet.",
       inputSchema: {
         assetId: z.string(),
         from: z.string().optional().describe("source direction (default 's')"),
         animation: z.string().optional().describe("default 'stand'"),
-        directions: z.array(z.string()).optional().describe('subset to generate'),
+        directions: z.array(z.string()).optional().describe("subset to generate. With method 'proxy', naming the source direction renders it too, replacing the still (the original stays in sources/), so every direction matches."),
+        method: z.enum(['redraw', 'proxy']).optional(),
+        proxy: z
+          .object({
+            model: z.enum(['prop', 'hero']).optional().describe("create3DModel generator. prop: 4 credits, brighter. hero: 15 credits, closer to the source's colours, softer on faces. Default prop."),
+            style: z.string().optional().describe('Directional Sprites style: plain_3d (default: the closest colours), painted, render_3d, stylized_3d, animated_3d, cel_anime, cel_soft, cel_cartoon, flat, watercolor, comic, pixel_retro, pixel_art, pixel_hd, retro_3d. Everything but plain_3d repaints the character.'),
+            styleParams: z.record(z.string(), z.unknown()).optional().describe("The style's settings, e.g. { ink: 'thin' } for painted"),
+            perspective: z.enum(['horizon', 'low', 'isometric', 'high', 'top']).optional().describe('Camera height. Default by projection: three-quarter low, top-down high, side horizon. high is nearly overhead.'),
+            image: z.string().optional().describe('The front view to model: a frame reference or a path. Default: the larger original behind the still'),
+            backImage: z.string().optional().describe('The same character from behind, same scale and pose (prop only): a frame reference or a path. The back follows it instead of being invented.'),
+            redraw: z.boolean().optional().describe('Redraw the image as a 3D render first (0.5 credits). Off by default: it came back in an A-pose, arms out.'),
+            rebuild: z.boolean().optional().describe('Build a new model even though one exists for this image'),
+            preview: z.boolean().optional().describe('Free: show the existing model in this style and camera, without writing frames or paying'),
+          })
+          .optional(),
         provider: providerArg,
         timeoutSec: timeoutArg,
       },
     },
     args =>
       run(async () => {
+        if (args.method === 'proxy' && args.proxy?.preview) {
+          const { method, proxy, ...shared } = args;
+          const p = await proxyPreview(project, providers, { ...shared, ...proxy });
+          return [text([`Preview of ${args.assetId}: nothing written, nothing charged.`, ...p.warnings].join('\n')), image(p.sheet)];
+        }
         const r = await generateRotation(project, providers, args);
         return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', args.animation ?? 'stand') : [])];
       })

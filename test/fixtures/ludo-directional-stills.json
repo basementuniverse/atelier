@@ -1,0 +1,48 @@
+{
+  "images": [
+    {
+      "direction": "SW",
+      "url": "https://storage.googleapis.com/ludo-assets/api/1f0d1ea40c7f2a8fdc7ce048facb75c6.webp",
+      "width": 639,
+      "height": 935,
+      "render_3d": {
+        "style_id": "plain_3d",
+        "perspective": "low",
+        "direction": "SW"
+      }
+    },
+    {
+      "direction": "W",
+      "url": "https://storage.googleapis.com/ludo-assets/api/fb34849aac3fe9617b8dc17a80d70f96.webp",
+      "width": 639,
+      "height": 935,
+      "render_3d": {
+        "style_id": "plain_3d",
+        "perspective": "low",
+        "direction": "W"
+      }
+    },
+    {
+      "direction": "NW",
+      "url": "https://storage.googleapis.com/ludo-assets/api/58d3a6b300dbd370bac74db6421fd4c3.webp",
+      "width": 639,
+      "height": 935,
+      "render_3d": {
+        "style_id": "plain_3d",
+        "perspective": "low",
+        "direction": "NW"
+      }
+    },
+    {
+      "direction": "N",
+      "url": "https://storage.googleapis.com/ludo-assets/api/800afeea98d6cc9113371753f9e3436f.webp",
+      "width": 639,
+      "height": 935,
+      "render_3d": {
+        "style_id": "plain_3d",
+        "perspective": "low",
+        "direction": "N"
+      }
+    }
+  ]
+}

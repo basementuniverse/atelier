@@ -19,11 +19,12 @@ import {
 import { redactImages } from '../providers/images.js';
 import { alphaBBox, decode, encode, flipAroundColumn, flipHorizontal, imageSize, resize } from '../image/raw.js';
 import sharp from 'sharp';
-import { fitToCanvas } from '../image/fit.js';
+import { fitToCanvas, sharedFitScale } from '../image/fit.js';
 import { sliceGrid } from '../image/sheet.js';
 import { mirrorWarning } from './mirror.js';
 import { importTilesetOp } from './tiles.js';
 import { importEstimate } from './rig.js';
+import { importProxyStep, sha256 } from './proxy.js';
 
 /**
  * How provider work is tracked and how results land on disk. Every generation:
@@ -117,7 +118,7 @@ export function workingSize(project: Project, asset: AssetRecord) {
  * and baseline. Tiles fill the whole cell instead: they're scaled to it
  * (cropping the longer side), never trimmed or padded.
  */
-export async function fitForAsset(project: Project, asset: AssetRecord, png: Buffer): Promise<Buffer> {
+export async function fitForAsset(project: Project, asset: AssetRecord, png: Buffer, fitScale?: number): Promise<Buffer> {
   const style = project.styleGuide();
   const scale = style.resolution.workingScale;
   if (asset.kind === 'tileset') {
@@ -130,6 +131,7 @@ export async function fitForAsset(project: Project, asset: AssetRecord, png: Buf
     kernel: style.resolution.downscaleKernel,
     pivotX: (asset.pivot.x + 0.5) * scale,
     baselineY: Math.round((asset.baselineY + 1) * scale) - 1,
+    scale: fitScale,
   });
 }
 
@@ -390,6 +392,9 @@ async function importOp(
   if (op.kind === 'skeleton') {
     return [...warnings, ...(await importEstimate(project, provider, assetId, op, ok))];
   }
+  if (op.kind === 'proxy') {
+    return [...warnings, ...(await importProxyStep(project, provider, assetId, op, ok))];
+  }
   return [...warnings, ...(await importImages(project, provider, assetId, op, ok))];
 }
 
@@ -399,7 +404,8 @@ async function resultsOf(provider: Provider, op: PendingOp, jobs: JobState[]): P
   for (const job of jobs) {
     const jobDir = op.jobs.find(j => j.jobId === job.id)?.direction;
     for (const r of await provider.resultImages(provider.jobPayload(job))) {
-      out.push({ ...r, direction: r.direction ?? jobDir });
+      const direction = r.direction ?? jobDir;
+      out.push({ ...r, direction: (direction && op.proxy?.turned?.[direction]) ?? direction });
     }
   }
   return out;
@@ -416,10 +422,16 @@ async function importImages(project: Project, provider: Provider, assetId: strin
   const results = await resultsOf(provider, op, jobs);
   if (!results.length) return [`${op.id}: ${provider.name} returned no images`];
 
+  // renders of one model share a scale: fitting each alone would lose it
+  const stills = op.proxy?.step === 'stills';
+  const style = project.styleGuide();
+  const sharedScale = stills
+    ? await sharedFitScale(results.map(r => r.png), workingSize(project, asset), { kernel: style.resolution.downscaleKernel })
+    : undefined;
   const fitted: Buffer[] = [];
   for (let i = 0; i < results.length; i++) {
     saveSource(project, assetId, op.id, `${results[i].direction ?? 'image'}-${String(i + 1).padStart(2, '0')}.png`, results[i].png);
-    fitted.push(await fitForAsset(project, asset, results[i].png));
+    fitted.push(await fitForAsset(project, asset, results[i].png, sharedScale));
   }
 
   if (target.stage === 'candidates') {
@@ -441,7 +453,7 @@ async function importImages(project: Project, provider: Provider, assetId: strin
     results.forEach((r, i) => {
       const pDir = r.direction ?? (unkeyed && results.length === 8 ? ROTATION_FALLBACK_ORDER[i] : undefined);
       const ours = pDir ? fromProviderDirection(pDir, asset.directions) : undefined;
-      if (!ours || ours === target.direction || written.includes(ours)) return;
+      if (!ours || (ours === target.direction && !stills) || written.includes(ours)) return;
       // a free real view of a flipped direction: kept for the mirror check
       if (ours in asset.mirror) {
         project.writeFrames(assetId, 'unmirrored', anim, ours, [fitted[i]]);
@@ -450,6 +462,8 @@ async function importImages(project: Project, provider: Provider, assetId: strin
       if (!wanted.has(ours)) return;
       project.writeFrames(assetId, 'raw', anim, ours, [fitted[i]]);
       written.push(ours);
+      // the source was asked for too and is now this render: the model still stands for it
+      if (ours === target.direction) project.updateAsset(assetId, { proxy: { sourceHash: sha256(fitted[i]) } });
     });
     const requested = ((op.request as Record<string, unknown>)?.wanted as string[] | undefined) ?? [];
     const missing = requested.filter(d => !written.includes(d));

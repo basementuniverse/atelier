@@ -1,0 +1,10 @@
+{
+  "model_url": "https://storage.googleapis.com/ludo-assets/api/75c006fcfa992f1d7e3203066159c63b.glb",
+  "snapshots": [
+    "https://storage.googleapis.com/ludo-assets/api/6adbc6cae07a1f3d5e25f355-820c57edce7ba1cc93e4b8c66280e667.png",
+    "https://storage.googleapis.com/ludo-assets/api/6adbc6cae07a1f3d5e25f355-0343de2bd07343f268f79c4dbbfb3d87.png",
+    "https://storage.googleapis.com/ludo-assets/api/6adbc6cae07a1f3d5e25f355-6fb44b1bc6c9d894609c1dfa14ebca22.png",
+    "https://storage.googleapis.com/ludo-assets/api/6adbc6cae07a1f3d5e25f355-e1121b99a10d4c8f63bcb0109dfc0401.png"
+  ],
+  "rigged": false
+}

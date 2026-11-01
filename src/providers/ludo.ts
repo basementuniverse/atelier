@@ -83,6 +83,56 @@ export const LUDO_CAMERA_ROTATION: Record<string, number> = {
 
 const DIRECTION_ORDER = Object.keys(LUDO_CAMERA_ROTATION);
 
+/**
+ * Directional Sprites names for our compass directions. The spec calls them
+ * where the camera stands, but seen live (1 Nov 2026) they are the way the
+ * figure faces on screen: W faces screen-left and E screen-right, as ours do.
+ */
+export const LUDO_VIEW: Record<string, string> = {
+  south: 'S',
+  'south-west': 'SW',
+  west: 'W',
+  'north-west': 'NW',
+  north: 'N',
+  'north-east': 'NE',
+  east: 'E',
+  'south-east': 'SE',
+};
+
+const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+
+/** A compass direction turned clockwise, in steps of 45° */
+export function turnDirection(direction: string, degrees: number): string {
+  const i = COMPASS.indexOf(direction);
+  if (i < 0) return direction;
+  return COMPASS[(i + Math.round(degrees / 45) + COMPASS.length * 8) % COMPASS.length];
+}
+
+/** create3DModel generators: credits per call */
+export const LUDO_MODEL_CREDITS = { prop: 4, hero: 15 } as const;
+export const LUDO_READY_IMAGE_CREDITS = 0.5;
+export const LUDO_STILL_CREDITS = 0.5;
+
+export type LudoModelRequest = {
+  /** the front view: a URL, or an image to send */
+  image: string | Buffer;
+  /** the same subject from behind (prop only) */
+  backImage?: Buffer;
+  model?: keyof typeof LUDO_MODEL_CREDITS;
+};
+
+export type LudoStillsRequest = {
+  /** the GLB: a URL, or the file to send */
+  model: string | Buffer;
+  /** provider direction names */
+  directions: string[];
+  styleId?: string;
+  styleParams?: Record<string, unknown>;
+  perspective?: LudoViewPerspective;
+};
+
+export type LudoViewPerspective = 'horizon' | 'low' | 'isometric' | 'high' | 'top';
+
 const KIND_TO_IMAGE_TYPE: Record<NonNullable<ImageRequest['kind']>, string> = {
   sprite: 'sprite',
   icon: 'item-icon',
@@ -143,6 +193,9 @@ function aspectRatio(w: number, h: number): string {
 }
 
 const dataUrl = (buf: Buffer) => `data:image/png;base64,${buf.toString('base64')}`;
+const glbDataUrl = (buf: Buffer) => `data:model/gltf-binary;base64,${buf.toString('base64')}`;
+
+export type LudoDirectionalStyle = { id: string; label?: string; description?: string; family?: string; pixel?: boolean; version?: number };
 
 export class LudoClient implements Provider {
   readonly name = 'ludo' as const;
@@ -153,6 +206,7 @@ export class LudoClient implements Provider {
     'rotate',
     'animate-image',
     'animate-keyframes',
+    'proxy',
     'balance',
   ];
   private readonly apiKey: string;
@@ -238,10 +292,11 @@ export class LudoClient implements Provider {
     return (job.raw as Record<string, unknown>)?.result ?? job.raw;
   }
 
-  /** ImageResult[] / RotateSpriteResult[] / PoseResult[] → images; SpriteResult → one sheet */
+  /** ImageResult[] / RotateSpriteResult[] / PoseResult[] / DirectionalStillsResult → images; SpriteResult → one sheet */
   async resultImages(payload: unknown): Promise<ResultImage[]> {
     const out: ResultImage[] = [];
-    const items = Array.isArray(payload) ? payload : [payload];
+    const stills = (payload as Record<string, unknown> | null)?.images;
+    const items = Array.isArray(payload) ? payload : Array.isArray(stills) ? stills : [payload];
     for (const item of items as Record<string, unknown>[]) {
       if (!item || typeof item !== 'object') continue;
       if (typeof item.spritesheet_url === 'string') {
@@ -256,7 +311,10 @@ export class LudoClient implements Provider {
         const rotation = typeof item.camera_rotation === 'number' ? item.camera_rotation : undefined;
         out.push({
           png: await download(item.url, this.fetchImpl, this.retryDelays),
-          direction: rotation === undefined ? undefined : DIRECTION_ORDER.find(d => LUDO_CAMERA_ROTATION[d] === rotation),
+          direction:
+            rotation !== undefined
+              ? DIRECTION_ORDER.find(d => LUDO_CAMERA_ROTATION[d] === rotation)
+              : DIRECTION_ORDER.find(d => LUDO_VIEW[d] === item.direction),
         });
       }
     }
@@ -341,6 +399,76 @@ export class LudoClient implements Provider {
         : undefined,
       warnings,
     };
+  }
+
+  /** create3DModelImage: redraw a character as a 3D render, ready for create3DModel. A new picture each time. */
+  async readyImageFor3D(image: Buffer): Promise<Submitted> {
+    return this.post('/assets/3d-model/image', { image: dataUrl(image) });
+  }
+
+  /** create3DModel: image → GLB, taking the image as the front view, as it is */
+  async create3DModel(req: LudoModelRequest): Promise<Submitted> {
+    return this.post(
+      '/assets/3d-model',
+      stripUndefined({
+        image: typeof req.image === 'string' ? req.image : dataUrl(req.image),
+        back_image: req.backImage ? dataUrl(req.backImage) : undefined,
+        model: req.model ?? 'prop',
+      })
+    );
+  }
+
+  static stillsBody(req: LudoStillsRequest): Record<string, unknown> {
+    return stripUndefined({
+      model: typeof req.model === 'string' ? req.model : glbDataUrl(req.model),
+      directions: req.directions.map(d => {
+        const view = LUDO_VIEW[d];
+        if (!view) throw new Error(`Directional Sprites has no view for "${d}"`);
+        return view;
+      }),
+      style_id: req.styleId,
+      style_params: req.styleParams,
+      perspective: req.perspective,
+    });
+  }
+
+  /** createDirectionalStills: one image per direction, rendered together on one floor and scale */
+  async directionalStills(req: LudoStillsRequest): Promise<Submitted> {
+    return this.post('/assets/sprite/directional-stills', LudoClient.stillsBody(req));
+  }
+
+  /** previewDirectionalSprites: free and synchronous; a newer preview cancels an older one (HTTP 204) */
+  async directionalPreview(req: LudoStillsRequest & { size?: number }): Promise<{ direction?: string; urls: string[]; raw: unknown }[]> {
+    const raw = (await this.request('POST', '/assets/sprite/directional-preview', {
+      ...LudoClient.stillsBody(req),
+      target_frame_size: req.size,
+    })) as { previews?: Record<string, unknown>[] } | undefined;
+    return (raw?.previews ?? []).map(p => ({
+      direction: DIRECTION_ORDER.find(d => LUDO_VIEW[d] === p.direction),
+      urls: Array.isArray(p.frame_urls) ? p.frame_urls.map(String) : [],
+      raw: p,
+    }));
+  }
+
+  /** listDirectionalSpriteStyles: free */
+  async directionalStyles(): Promise<LudoDirectionalStyle[]> {
+    const raw = (await this.request('GET', '/assets/sprite/directional-styles')) as { styles?: LudoDirectionalStyle[] } | undefined;
+    return raw?.styles ?? [];
+  }
+
+  /** Download a finished create3DModel's GLB, or a snapshot */
+  download(url: string): Promise<Buffer> {
+    return download(url, this.fetchImpl, this.retryDelays);
+  }
+
+  /** Whether a URL Ludo gave us still answers. They may expire */
+  async isReachable(url: string): Promise<boolean> {
+    try {
+      const res = await fetchWithRetry(this.fetchImpl, url, { method: 'HEAD' }, { provider: 'Ludo', endpoint: 'HEAD asset', delays: this.retryDelays });
+      return res.ok;
+    } catch {
+      return false;
+    }
   }
 
   static animateBody(req: AnimateImageRequest, style: LudoStyleArgs): Record<string, unknown> {

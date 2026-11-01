@@ -113,6 +113,7 @@ src/
     skeleton.ts          pure: humanoid bones, motion templates, track evaluation, forward kinematics, retargeting,
                          projection per direction, rest pose completion and fitting, boneEnds
     rig.ts               skeleton files, motions, rest poses (estimate/fit), guides, animateFromSkeleton
+    proxy.ts             generate_rotation { method: 'proxy' }: the Directional Sprites chain, facing check, previews
     cutout.ts            parts cut along the bones (depth order, trunk, fragments, hidden limbs), drawPart, baked
                          MultiAnimation options, packing; buildCutout, setCutout
     normals.ts           normal_map: the recipe, refreshNormals after each normalise, the review sheet
@@ -309,6 +310,7 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 - **`tileset`** (kind `tileset`): `{ terrains?, alignment, tiles: { <tile>: { corners?: { NW, NE, SW, SE }, fields } }, provider: { pixellab?: { tilesetId } } }`. Each tile is an animation of the asset (usually 1 frame) with direction `default`. `corners` are terrain names (Wang corner autotiling); `fields` are copied onto the tile definition for the game (`getLayerRectangles` tests them), set with `asset_update`. `alignment` is tile-map's `TileAlignment` (`bottom` for tiles taller than wide).
 - **`rig`** is how a skeleton fits this character: `{ skeleton, rest: { <direction>: { animation, size, joints, source } } }`, see §6.6.
 - **`cutout`** (`{ animations?, directions?, overlap?, samples }`) is how `export_cutout` cuts this character up; `export_asset` repeats it. **`normalMap`** (`{ strength?, bevel?, detail?, flipY? }`) is `normal_map`'s recipe.
+- **`proxy`** (`{ sourceHash, image?, model?: { file, url, generator, redrawn, back?, yaw? } }`) is the 3D stand-in `generate_rotation { method: 'proxy' }` built: what it was made from, the GLB in `sources/`, and which way it faces (§9.2).
 - **`animations.<a>.skeleton`** (`{ id, animation, pad }`) marks frames drawn by `animate_from_skeleton`: the motion they follow, and the transparent margin added around the raw frames so limbs had room.
 - **`derivedFrom`** marks a palette-swapped copy; `palette_swap` with the same `newId` refreshes its raw frames from the source.
 
@@ -641,18 +643,63 @@ The adapters were built from the providers' OpenAPI specs (fetched 24 Oct 2026) 
 | `POST /assets/sprite/rotate` | `generate_rotation`: one job per direction, `{ image, camera_rotation, n: 1 }` → `RotateSpriteResult[]` |
 | `POST /assets/sprite/animate` | `animate_from_prompt`: `{ motion_prompt, initial_image, loop, crop: false, frame_size: -9, frames ∈ {4,9,16,25,36,49,64}, model, duration?, image_type: 'sprite' }` → `SpriteResult { spritesheet_url, num_frames, num_cols, num_rows }` |
 | `POST /assets/sprite/animate-keyframes` | `animate_from_keyframes`: adds `middle_image`, `final_image` |
+| `POST /assets/3d-model` | `generate_rotation { method: 'proxy' }`: `{ image, model: 'prop' \| 'hero', back_image? (prop only) }` → `{ model_url, snapshots[4], rigged }`. The image is the front view, converted as it is. |
+| `POST /assets/3d-model/image` | the same, with `proxy.redraw`: `{ image }` → one `{ url }`, a redraw as a 3D render, off by default (see below) |
+| `POST /assets/sprite/directional-stills` | the same: `{ model (URL or `data:model/gltf-binary;base64,…`), directions, style_id, style_params?, perspective }` → `{ images: [{ direction, url, width, height, render_3d }] }`, in the order asked |
+| `POST /assets/sprite/directional-preview` | free and synchronous: `proxy.preview`, and the facing check. One or two directions come back at 384 px, eight at 192 px. |
+| `GET /assets/sprite/directional-styles` | free: checks a style id before anything is paid for |
 | `GET /assets/account` | balance: `{ credits: { available, plan_credits, used, extra, resets_at }, plan: { name, api_access }, billing_url }`. Seen live: `available = plan_credits − used + extra`, so the meter's total is `available + used`; `resets_at` is unix seconds. |
 
 **Behaviour:**
 
 - `frame_size: -9` ("True Size") with `crop: false` keeps every frame the size and position of the input still, so sheets line up with our canvas. Sheets are sliced by `num_cols` × `num_rows`, taking `num_frames` cells.
 - `frames` is a maximum. The model decides the count from `duration`, so `animations.<name>.frames` is set from what comes back. Seen live: asking for 8 gave 9 (square grids), and Claude resampled to 8 with `animate_retime`, which risks a hitch at the loop. The tool descriptions now say to keep the count and change fps instead.
-- **Seen live (rotation):** the 45° views came out nearly front-facing (sw/se looked like a blurrier s), and the side view much slimmer than the front. Ludo's "directional sprites" endpoint (3D-rendered 8-direction sheets) is worth evaluating in Phase 2 for consistent painted rotations.
+- **Seen live (rotation):** on 29 Oct the 45° views came out nearly front-facing (sw/se looked like a blurrier s), and the side view much slimmer than the front. Much of that was the input, not the endpoint: that run sent the 64×64 canvas still. From a 512 px image (1 Nov), `/assets/sprite/rotate` turned the diagonals properly and kept the painted look best of anything tried; the side view stayed narrow, as it did on a 3D model of the same character (see below). `generate_rotation`'s default method still sends the canvas still (§12, Phase 4).
 - The animate model defaults to `forge-pixel` for pixel art and `forge` otherwise (1.5 credits/s). `hydra` is the most capable, at 3 credits/s with a 3 s minimum.
 - **Camera rotation mapping (seen live, 1 Nov 2026):** s 0, sw −45, w −90, nw −135, n 180, ne 135, e 90, se 45, relative to the source direction. 90 turns the figure to face screen-right. The first mapping had this backwards, so painted `w`-side directions faced east, and their flipped `e` faced west, in anything generated before the fix: `generate_rotation` again, then redraw their animations.
 - **Seen live (cost, 1 Nov 2026):** a painted character (image 0.5 + two rotations 1) 1.5 credits in 38 s; a 3-direction walk 13.5 credits in 215 s, 16 frames each, with `duration` 2.25–2.625; a rotation 0.5; a background removal 0.5, in 9 s. A finished animate job adds `video_url`, `duration`, `loop`, `out_of_frame` and `bad_loop`: all three walks came back `bad_loop: true`, which Atelier doesn't surface yet.
 - **Tiles:** Ludo has no tileset endpoint. Single tiles come from `generate_image` on a tileset asset (`image_type: 'tile'`), with the prompt asking for a seamless, edge-to-edge tile and an opaque background; `qa_report` checks the seams.
-- **Not wrapped yet, and worth it** (read from the spec, 1 Nov 2026): `/assets/sprite/transfer-motion` puts a preset or a video's motion on a sprite, with `direction` and `perspective` (`listAnimationPresets`): the painted route for shared motions. The Directional Sprites pipeline is 2D → 3D proxy rotation as a service: `/assets/3d-model/image` readies a character image, `create3DModel` builds a GLB, `/assets/sprite/directional-stills` renders up to 8 directions in a style, on one floor and scale, and `/assets/sprite/directional` does the same with an animation (`preset_id`, or `animate3DModel`). Also `/assets/sprite/pose` (re-pose by name), spritesheet edit and adjust, and upscale.
+- **Not wrapped yet, and worth it** (read from the spec, 1 Nov 2026): `/assets/sprite/transfer-motion` puts a preset or a video's motion on a sprite, with `direction` and `perspective` (`listAnimationPresets`). `/assets/sprite/directional` renders a rigged model's animation from every direction (below). Also `/assets/sprite/pose` (re-pose by name), spritesheet edit and adjust, and upscale.
+- **Prices:** `GET /pricing` is free and needs no key: redraw 0.5, `prop` model 4, `hero` model 15, rig 1 (`rig: true` on the model adds 1), a still 0.5 per direction, a directional sheet 1 per direction, previews free. A credit is $0.05 on Pro ($50 for 1000) and $0.035 as a 1000-credit top-up.
+
+**Directional Sprites, seen live (1 Nov 2026).** One painted character, the 768×800 dwarf from the Phase 1 gate, in a scratch project. It cost 38.5 credits all told, from 981.01 to 942.51:
+
+| Run | Credits | Time |
+| --- | --- | --- |
+| Redraw, `prop` model, 4 stills in `painted` at `high` | 6.5 | 145 s |
+| `prop` model from the painted image, 1 still | 4.5 | 172 s |
+| `/assets/sprite/rotate`, 4 directions from a 512 px image | 2 | 36 s |
+| 4 stills from the existing model | 2 | 13 s |
+| `hero` model, 1 still | 15.5 | 171 s |
+| `prop` model with a back image, 1 still | 4.5 | 111 s |
+| Rig the `prop` model | 1 | 22 s |
+| The final code: 1 `hero` still, 4 `prop` stills | 2.5 | |
+
+Every price matched `/pricing`. So a 5-direction painted character costs 6 credits from a 0.5-credit image (prop model and 4 stills) against 2 with `/rotate`, and each later change of style or direction costs only the stills. Ludo's images are WebP, though `sources/` names them `.png`; `sharp` reads them, and Atelier re-encodes to PNG before sending one back.
+
+What the run found:
+
+- **Direction names:** the spec says they're "where the camera stands around a character facing S". Live, they're the way the figure faces on screen: `W` faces screen-left and `E` screen-right, as ours do, so `LUDO_VIEW` is the identity. Reading the spec literally would have swapped every side.
+- **Models can come back turned.** All three `prop` models faced S. The `hero` model of the same picture came back a quarter-turn round, its front in the `W` view. One sample can't say whether that's a rule, so nothing is hard-coded: after a model is built, `measureYaw` renders S, W, N and E as free previews and compares each with the source on a 12×16 grid, each colour channel relative to its own mean because a render is brighter than a painting. The closest is the front; `proxy.model.yaw` keeps the answer and the views asked for are turned to match. Tested on the four real models: right every time. The margin between front and back was as low as 1.09, so below 1.05 it warns that it's guessing, and if previews fail it warns and assumes no turn.
+- **The redraw changes the pose.** `/assets/3d-model/image` returned the character in an A-pose, arms out, and the stills inherit it: wrong for `stand`, and the width makes the shared scale small. The colours also got brighter. Modelling the painted image directly kept the real stance, so `proxy.redraw` is off by default. Whether a redraw helps a flat or pixel source is untested.
+- **Camera:** `high` is nearly overhead, and `isometric` is steeper than a three-quarter sprite. `low` matches, so three-quarter games default to `low`, top-down to `high` and side to `horizon`.
+- **Scale:** a set of stills shares one frame (815×734 or 639×935 here). Fitting each to the canvas alone would lose the scale they share, so a set is fitted with one scale (`sharedFitScale`). Their lowest pixels differ a little by direction at `low`, which `normalise_frames` evens out anyway.
+- **The source:** the canvas still is often too small to model (a 64×64 still against its 768×800 original), so Atelier uses the larger original it was fitted from, found by fitting each one and comparing bytes, and warns below 256 px. `proxy.image` overrides that.
+- **GLBs:** 6.6–7.3 MB. A base64 GLB is accepted (19 s against 8 s by URL in a preview). URLs are sent while they answer a `HEAD`; after that the file in `sources/` is. The URLs' lifetime is unknown.
+- **`back_image`** is accepted, and the back then follows the picture instead of the invented backpack. It wants the same scale and pose, and the `/rotate` north view was close enough.
+
+**Does a style keep the look?** Not fully, so proxy isn't the default. Judged against the source and `/rotate` output, side by side:
+
+- **`painted` doesn't keep it.** Bold ink, bleached colours: dark teal goes bright cyan and brass goes pale, at all three ink settings tried. `render_3d`, `stylized_3d`, `cel_soft` and `cel_cartoon` repaint it the same way. They might suit a game built around them, but they don't preserve a painted character.
+- **`plain_3d` keeps the colours best** and is the default style. It uses the model's own texture, and still reads as a smooth 3D figurine: the brushwork is gone, and brass is brighter than painted.
+- **`hero` is closest in colour** (dark teal and copper), at the cost of a softer face and beard. It's worth 15 credits only for a character who matters.
+- **`/assets/sprite/rotate` keeps the painted look best**, though it redraws details from view to view.
+- **The proxy wins on agreement, by less than expected.** Measured as width ÷ height of the figure: the front and back of the `prop` model are 0.65 and 0.65, against 0.68 and 0.60 for the painted front and `/rotate`'s back, and `/rotate`'s figures also varied in height. But the side view barely differs, 0.46 against `/rotate`'s 0.43, and the proxy's includes a backpack that isn't in the source. So it doesn't cure the slim side view, and part of that is simply what a side view is. What it does give is details, floor and scale that hold in every direction, and a fixed model to come back to.
+- **It invents what it can't see:** a backpack, on all of these models. A rendered direction next to the painted `s` also looks like a different medium, so naming the source in `directions` renders it too, for a set that matches.
+
+So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` games, or when details must agree between directions and a 3D look is acceptable. Pixel styles weren't tried. Only one character was.
+
+**Rotations and a walk from one model:** `/assets/sprite/directional` with a `preset_id` does give both, and this is the route for painted shared motions. The direct `prop` model rigged in 22 s for 1 credit (no A-pose needed), and a free preview of `walk_forward` retargeted properly in `SW` and `W`: 4 frames each, real strides. Sheets cost 1 credit per direction, so rig + 5 sheets is 6 credits on top of the model, with all the same looks and limits as the stills. The full sheets and their frame counts haven't been run; `animate_transfer_motion` isn't built.
 
 ### 9.3 OpenAI — live
 
@@ -708,7 +755,7 @@ The adapters were built from the providers' OpenAPI specs (fetched 24 Oct 2026) 
 | `generate_image` | One still into `raw/<anim>/<dir>`, with the facing added to the prompt. Takes `references` / `styleReferences` (§6.2), as does `generate_variations`. |
 | `generate_variations` | 2–8 candidates into `candidates/<genId>/`, plus a captioned sheet. |
 | `candidate_select` | Promote candidate #n into raw (defaults to where the set was aimed). |
-| `generate_rotation` | One still → the other non-mirrored directions (PixelLab 8-rotations, Ludo camera rotation). |
+| `generate_rotation` | One still → the other non-mirrored directions. `method: 'redraw'` (default): PixelLab 8-rotations, Ludo camera rotation. `method: 'proxy'`: Ludo Directional Sprites, §9.2: a 3D model of the front view (kept in `sources/`), rendered in each direction into `raw/<animation>/<dir>`, on the mirror map. `proxy`: `model`, `style`, `styleParams`, `perspective`, `image`, `backImage`, `redraw`, `rebuild`, `preview` (free, writes nothing); defaults in `providerStyle.ludo.proxy`. Each paid step is its own op, so a timeout leaves a step for `job_wait`, and calling again carries on without paying twice; a chain the budget can't finish doesn't start. Naming the source in `directions` renders it too. |
 | `edit_image` | Edit one raw frame, optionally with a mask. `n > 1` → candidates. |
 | `remove_background` | Per raw frame. |
 | `animate_from_prompt` | PixelLab (character id; v3 action or template) or Ludo (each direction's still → sprite sheet). Generates only non-mirrored directions. |
@@ -756,7 +803,7 @@ The adapters were built from the providers' OpenAPI specs (fetched 24 Oct 2026) 
 | Phase | Tools |
 | --- | --- |
 | 1 (left over) | `animate_transfer_motion` (Ludo presets/video, the painted route for shared motions), `pixelate`, `asset_revert`, `style_guide_derive` |
-| 4 | 2D → 3D proxy rotation (`generate_rotation` through Ludo's Directional Sprites); `normal_map { method: 'depth' }` |
+| 4 | `normal_map { method: 'depth' }` |
 
 ---
 
@@ -853,6 +900,37 @@ Estimates were good on all eight live views, so the editor is a small one: dragg
 
 1. ~~Cut-out export: parts on bones, baked `MultiAnimation` options, `CutoutSprite`, preview.~~ Built. A cut-out character walks in a webpack game through `content-manager` and the real `animation` package.
 2. ~~`normal_map`, local.~~ Built. The original plan's other half, ML depth, waits for Replicate credit: add it as `method: 'depth'`, feeding a depth image in as the height.
+3. ~~2D → 3D proxy rotation.~~ Built, as `generate_rotation { method: 'proxy' }` on Ludo's Directional Sprites, not a new tool, and **not the default**: checked by eye on one live character (§9.2), it keeps details and scale between directions, but no style keeps a painted look, it doesn't widen the side view, and `/assets/sprite/rotate` does better than it first seemed. `plain_3d` from a `prop` model built straight from the painted image is the closest route. It cost 38.5 credits to find out. Fixture tests hold the real responses.
+
+**Follow-ups from 3:** send the larger original to `/assets/sprite/rotate` too, since the default method still sends the canvas still and that explains much of what §9.2 first saw; `animate_transfer_motion` or `/assets/sprite/directional` for painted shared motions (§9.2); try a pixel source and pixel styles. `budgets.perSessionUnits` resets with each process, so a cap holds only as long as one server runs; the live run lowered it by hand between scripts.
+
+**Ideas noticed while building 4:** chaining tilesets so a shared terrain matches (PixelLab's `lower_reference_image` / base tile ids: water→sand then sand→grass); a tile picker page for setting fields such as `solid`; `/create-tiles-pro` for hex, isometric, roads and building kits; placing a scene's extracted props on a tile-map object layer at their mockup positions.
+
+**Ideas noticed while building 3:** per-direction or per-animation collision shapes (an attack's reach box); hit flashes for just the frames the game shows them on, to keep sheets small; showing effects and variants in the web app's asset page, with toggles.
+
+**Ideas noticed while building 1–2:** a layer picker page (choose which layers/objects to keep before extracting); keeping each prop's position in the scene (from the provenance note) for rebuilding the layout as a tile-map object layer; matting a fully opaque mockup with `remove_background` before `extract_objects` when layers aren't wanted.
+
+### Phase 3
+
+1. ~~Skeleton format, motion templates, retargeting, `skeleton_create`, `skeleton_animate`, `skeleton_render_guides`.~~ Built.
+2. ~~`skeleton_estimate` and `animate_from_skeleton` on PixelLab's `/estimate-skeleton` and `/animate-with-skeleton-v3`.~~ Built.
+3. ~~`human_pose` and the skeleton editor page.~~ Built.
+4. ~~Skeleton QA, and the painted route.~~ Built (§7, by limbs: joints alone can't tell). The painted route is Ludo's `transfer-motion` presets (§2).
+
+**The Phase 3 gate passed** on 1 Nov 2026 (SETUP.md §7f, §9.1): `hero` and a chibi goblin share one `walk`, and both get `pass` from `qa_report` with at most 1 px of contact-frame drift. Both exports play through the published `content-manager`, `texture-atlas` and `sprite`. It took 52.7 generations in all, including the goblin, a full redraw after `walk-8` was evened out, and redraws of single directions.
+
+What the pass rests on: QA changed during the run, in both directions. It got stricter (a near-identical step anywhere in a loop is flagged), and laxer for skeleton animations only (silhouette area 25% instead of 15%, and sway judged against what the motion asked for). The evidence for each is in §7. The frames were only checked in contact sheets and previews in this scratch project: they haven't been dropped into a game, and the known fringe pixels on `hero` `w` frame 8 (§9.1) remain.
+
+Skeletons already saved in a project keep their old motion: `skeleton_animate { template: 'walk-8' }` refreshes one, and every direction then needs drawing again.
+
+Estimates were good on all eight live views, so the editor is a small one: dragging a joint is the repair for a rare bad estimate, not the normal path.
+
+**Ideas noticed while building 1–2:** quadruped skeletons (PixelLab's joints stay humanoid, so `templateId` only sets depth; a `quadruped` bone set with its own gait would map onto them); per-frame attachment points from the skeleton (a sword follows the hand, solving Phase 1's "per-frame keyframes" for free); PixelLab's `/interpolation-v2` as a second `animate_from_keyframes` provider.
+
+### Phase 4
+
+1. ~~Cut-out export: parts on bones, baked `MultiAnimation` options, `CutoutSprite`, preview.~~ Built. A cut-out character walks in a webpack game through `content-manager` and the real `animation` package.
+2. ~~`normal_map`, local.~~ Built. The original plan's other half, ML depth, waits for Replicate credit: add it as `method: 'depth'`, feeding a depth image in as the height.
 3. **2D → 3D proxy rotation.** The original idea was a home-made proxy; Ludo now sells this. Take a character image through `/assets/3d-model/image`, `create3DModel`, then `/assets/sprite/directional-stills` for every direction on one floor and scale. It should fix what §9.2 saw of `/assets/sprite/rotate`: diagonals barely turned, and the side view slimmer than the front. Check the credit cost, and that a style can keep the character's look, on one live character first. `/assets/sprite/directional` with a preset would then give rotations and a matching walk in one call, which also answers painted shared motions.
 
 **Ideas noticed while building 4:** attachment points on cut-outs (a held sword as one more part, on the hand's bone); blending from one motion to the next; per-frame attachment points from the same baked tracks; surfacing Ludo's `bad_loop` as a QA warning; a lit preview page with a light that follows the mouse; normals for cut-out parts.
@@ -878,7 +956,7 @@ Estimates were good on all eight live views, so the editor is a small one: dragg
 ## 14. Open questions
 
 - PixelLab: the `last_response` shape for characters and rotations (see 9.1).
-- Ludo: the USD value of a credit on the user's plan. Whether Directional Sprites keeps a pixel or painted look (§12, Phase 4).
+- Ludo: whether Directional Sprites keeps a pixel look, and whether `hero` models always come back turned (§9.2). How long `model_url`s last.
 - Web app in-process vs. separate: in-process is built, and `atelier web` covers the "no MCP server running" case. Two MCP servers for the same game would both try to serve it; the second takes the next port.
 - Palette enforcement for painted styles: `warn` is probably right; `quantise` is better suited to pixel art.
 - Replicate: layer order and size from qwen-image-layered, large data-URL inputs, the `model` field used for pricing (see 9.4). All three need credit on the account.

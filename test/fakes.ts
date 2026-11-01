@@ -24,11 +24,19 @@ export function fakeLudo(
     rateLimit?: { polls: number; retryAfter: number };
     /** animate requests after this many succeed fail with HTTP 500 */
     failAnimateAfter?: number;
+    /** create3DModel jobs fail */
+    failModel?: boolean;
+    /** the view the model's front is in: S unless the model comes back turned */
+    frontView?: string;
+    /** figure height in the stills, by view (default 64) */
+    stillHeights?: Record<string, number>;
+    /** previews fail with this HTTP status */
+    failPreview?: number;
   } = {}
 ) {
   let rateLimited = 0;
   let animated = 0;
-  const jobs = new Map<string, { polls: number; result: unknown; credits: number; task: string }>();
+  const jobs = new Map<string, { polls: number; result: unknown; credits: number; task: string; fail?: boolean }>();
   const files = new Map<string, Buffer>();
   const calls: Call[] = [];
   let n = 0;
@@ -38,9 +46,9 @@ export function fakeLudo(
     files.set(name, buf);
     return `https://cdn.test/${name}`;
   };
-  const queue = (task: string, result: unknown, credits = opts.creditsPerCall ?? 2) => {
+  const queue = (task: string, result: unknown, credits = opts.creditsPerCall ?? 2, fail = false) => {
     const id = `ludo-job-${++n}`;
-    jobs.set(id, { polls: 0, result, credits, task });
+    jobs.set(id, { polls: 0, result, credits, task, fail });
     return json(202, { id, task_type: task, status: 'queued', created_at: Date.now(), credits_charged: credits });
   };
 
@@ -69,6 +77,41 @@ export function fakeLudo(
         { url: serve(`rot-${n}.png`, await figurePng({ size: 64, canvas: size, facing: body.camera_rotation < 0 ? 'left' : 'right' })), camera_rotation: body.camera_rotation },
       ]);
     }
+    if (path === '/assets/3d-model/image') {
+      return queue('create3DModelImage', { url: serve(`ready-${n}.png`, await figurePng({ size: 64, canvas: size })) }, 0.5);
+    }
+    if (path === '/assets/3d-model') {
+      if (body.model === 'hero' && body.back_image) return json(400, { message: 'hero takes the front image only' });
+      const glb = Buffer.from('glTF fake model');
+      return queue(
+        'create3DModel',
+        { model_url: serve(`model-${n}.glb`, glb), snapshots: [serve(`shot-${n}.png`, await figurePng({ size: 64, canvas: size }))] },
+        body.model === 'hero' ? 15 : 4,
+        opts.failModel
+      );
+    }
+    if (path === '/assets/sprite/directional-stills') {
+      const images = [];
+      for (const direction of body.directions) {
+        const figure = await figurePng({ size: opts.stillHeights?.[direction] ?? 64, canvas: 640 });
+        images.push({ direction, url: serve(`still-${n}-${direction}.png`, figure), width: 640, height: 640, render_3d: { style_id: body.style_id ?? 'render_3d', direction } });
+      }
+      return queue('createDirectionalStills', { images }, 0.5 * body.directions.length);
+    }
+    if (path === '/assets/sprite/directional-preview') {
+      if (opts.failPreview) return json(opts.failPreview, { message: 'preview unavailable' });
+      const previews = [];
+      for (const direction of body.directions) {
+        // the view holding the model's front looks like the picture it was made from; the others don't
+        const front = direction === (opts.frontView ?? 'S');
+        const figure = await figurePng({ size: 64, canvas: 256, colour: front ? [0, 120, 200] : [200, 60, 20], facing: front ? undefined : 'left' });
+        previews.push({ direction, frame_urls: [serve(`preview-${n++}.png`, figure)], width: 256, height: 256, num_frames: 1 });
+      }
+      return json(200, { previews });
+    }
+    if (path === '/assets/sprite/directional-styles') {
+      return json(200, { styles: [{ id: 'painted', label: 'Hand-painted', family: 'illustrated', pixel: false, version: 1 }, { id: 'render_3d', label: '3D render', pixel: false, version: 1 }], perspectives: ['horizon', 'low', 'isometric', 'high', 'top'] });
+    }
     if (path === '/assets/sprite/animate' || path === '/assets/sprite/animate-keyframes') {
       if (opts.failAnimateAfter !== undefined && animated >= opts.failAnimateAfter) return json(500, { message: 'internal error' });
       animated++;
@@ -95,6 +138,7 @@ export function fakeLudo(
       if (!job) return json(404, { message: 'not found' });
       if (method === 'DELETE') return json(200, { id: m[1], status: 'canceled', task_type: job.task, created_at: 0 });
       job.polls++;
+      if (job.polls >= 2 && job.fail) return json(200, { id: m[1], task_type: job.task, status: 'failed', created_at: 0, credits_charged: 0, error: { status: 500, message: 'could not build the model' } });
       return json(
         200,
         job.polls < 2

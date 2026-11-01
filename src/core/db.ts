@@ -10,7 +10,7 @@ import type { ProviderName } from './env.js';
  * art/.atelier/atelier.db (gitignored). Uses node:sqlite, so no native build.
  */
 
-export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers' | 'tileset' | 'skeleton';
+export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers' | 'tileset' | 'skeleton' | 'proxy';
 export type JobStatus = 'pending' | 'done' | 'failed' | 'cancelled';
 
 /** Where a job's images go when it finishes */
@@ -47,6 +47,17 @@ export type PendingOp = {
   terrains?: string[];
   /** layers: the image that was decomposed (project-relative) and its size, which every layer is brought to */
   source?: { file: string; width: number; height: number };
+  /** proxy: which step of the chain this is, and what it was built from (see core/proxy.ts) */
+  proxy?: {
+    step: 'image' | 'model' | 'stills';
+    sourceHash: string;
+    model: 'prop' | 'hero';
+    redrawn: boolean;
+    /** hash of the back image, when one was sent */
+    back?: string;
+    /** stills: the direction asked of the model → the way the figure faces there (a model can come back turned) */
+    turned?: Record<string, string>;
+  };
 };
 
 export type JobRow = {

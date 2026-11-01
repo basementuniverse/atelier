@@ -31,7 +31,7 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `generate_image` | One still (prop, icon, tile, one direction) | `prompt`, `animation`, `direction`, `transparent`, `seed`, `references`, `styleReferences` |
 | `generate_variations` | 2–8 candidates for one still | `n`, `prompt`, `direction`, `references`, `styleReferences` |
 | `candidate_select` | Promotes a candidate into `raw/` | `index`, `genId` |
-| `generate_rotation` | Turns one still into the other directions | `from`, `animation`, `directions` |
+| `generate_rotation` | Turns one still into the other directions. `method: 'proxy'` renders them from a 3D model (Ludo) | `from`, `animation`, `directions`, `method`, `proxy` (`model`, `style`, `styleParams`, `perspective`, `image`, `backImage`, `redraw`, `rebuild`, `preview`) |
 | `animate_from_prompt` | Animates a character or still | `animation`, `action` or `template`, `frames`, `fps`, `mode`, `directions` |
 | `animate_from_keyframes` | Interpolates between up to 3 key poses (Ludo) | `animation`, `direction`, `initial`, `middle`, `final` |
 | `animate_from_skeleton` | Draws a skeleton's motion on a character (PixelLab) | `animation`, `as`, `skeletonId`, `directions`, `frames`, `fps`, `mode`, `templateId` |

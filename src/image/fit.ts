@@ -8,7 +8,24 @@ export type FitOptions = {
   pivotX?: number;
   /** Row the content's lowest pixel lands on (default: canvas height - 1 - 5%) */
   baselineY?: number;
+  /** Use this scale rather than fitting this image alone: images that share a scale keep it */
+  scale?: number;
 };
+
+/** The largest scale that fits all of these images, each trimmed to its content, on the canvas */
+export async function sharedFitScale(pngs: Buffer[], size: { width: number; height: number }, opts: Pick<FitOptions, 'kernel' | 'fill'>): Promise<number> {
+  let width = 1;
+  let height = 1;
+  for (const png of pngs) {
+    const box = alphaBBox(await decode(png));
+    if (!box) continue;
+    width = Math.max(width, box.right - box.left + 1);
+    height = Math.max(height, box.bottom - box.top + 1);
+  }
+  const fill = opts.fill ?? 0.9;
+  const scale = Math.min((size.width * fill) / width, (size.height * fill) / height);
+  return scale > 1 && opts.kernel === 'nearest' ? Math.max(1, Math.floor(scale)) : scale;
+}
 
 /**
  * Bring a provider image of any size onto a canvas of the size we asked for:
@@ -30,8 +47,8 @@ export async function fitToCanvas(png: Buffer, size: { width: number; height: nu
   }
 
   const fill = opts.fill ?? 0.9;
-  let scale = Math.min((size.width * fill) / content.width, (size.height * fill) / content.height);
-  if (scale > 1 && opts.kernel === 'nearest') scale = Math.max(1, Math.floor(scale));
+  let scale = opts.scale ?? Math.min((size.width * fill) / content.width, (size.height * fill) / content.height);
+  if (opts.scale === undefined && scale > 1 && opts.kernel === 'nearest') scale = Math.max(1, Math.floor(scale));
   const w = Math.max(1, Math.round(content.width * scale));
   const h = Math.max(1, Math.round(content.height * scale));
   const scaled = w === content.width && h === content.height ? content : await resize(content, w, h, opts.kernel);

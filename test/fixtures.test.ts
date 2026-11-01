@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Project } from '../src/core/project.js';
 import { generateImage } from '../src/core/generate.js';
+import { importProxyStep } from '../src/core/proxy.js';
 import { budgetStatus } from '../src/core/costs.js';
 import { ensureTilesetAsset, importPixelLabTileset } from '../src/core/tiles.js';
 import { LudoClient } from '../src/providers/ludo.js';
@@ -34,6 +35,28 @@ describe('real responses', () => {
     const images = await client.resultImages(JSON.parse(fixture('ludo-animate-result.json')));
     expect(images).toHaveLength(1);
     expect(images[0].sheet).toEqual({ columns: 4, rows: 4, count: 16 });
+  });
+
+  it('Ludo: directional stills are one image per view, keyed by the way the figure faces', async () => {
+    const png = await figurePng({ size: 64 });
+    const client = new LudoClient({ apiKey: 't', fetch: (async () => new Response(new Uint8Array(png))) as unknown as typeof fetch });
+    const images = await client.resultImages(JSON.parse(fixture('ludo-directional-stills.json')));
+    expect(images.map(i => i.direction)).toEqual(['south-west', 'west', 'north-west', 'north']);
+  });
+
+  it('Ludo: a finished create3DModel job lands as a GLB in sources/, with its snapshots', async () => {
+    const project = new Project(tempDir());
+    project.init({ name: 'real', render: 'painted' });
+    project.createAsset({ id: 'dwarf', description: 'a dwarf', canvas: { width: 128, height: 128 }, directions: '8' });
+    const png = await figurePng({ size: 64 });
+    const client = new LudoClient({ apiKey: 't', fetch: (async () => new Response(new Uint8Array(png))) as unknown as typeof fetch });
+    const job = { id: 'j', status: 'completed', raw: { result: JSON.parse(fixture('ludo-3d-model.json')) } } as const;
+    const op = { id: 'gen_1', kind: 'proxy', provider: 'ludo', proxy: { step: 'model', sourceHash: 'h', model: 'prop', redrawn: false } };
+    expect(await importProxyStep(project, client, 'dwarf', op as never, [job])).toEqual([]);
+    const model = project.asset('dwarf').proxy!.model!;
+    expect(model.file).toMatch(/sources\/gen_1\/model\.glb$/);
+    expect(model.url).toMatch(/\.glb$/);
+    expect(fs.readdirSync(project.sourcesDir('dwarf', 'gen_1')).filter(f => f.startsWith('snapshot-'))).toHaveLength(4);
   });
 
   it('PixelLab: a tileset read from GET /tilesets/{id}, tiles named by their corners', async () => {

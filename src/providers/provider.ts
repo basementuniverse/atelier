@@ -26,6 +26,8 @@ export type Capability =
   | 'tileset'
   /** read a character's joints from an image, and draw frames that follow posed joints (PixelLab) */
   | 'skeleton'
+  /** build a 3D model from an image and render it from every direction (Ludo Directional Sprites) */
+  | 'proxy'
   | 'balance';
 
 export type JobState = {
@@ -275,7 +277,7 @@ export async function fetchWithRetry(
   init: RequestInit,
   opts: { provider: string; endpoint: string; delays?: number[] }
 ): Promise<Response> {
-  const idempotent = !init.method || init.method === 'GET' || init.method === 'DELETE';
+  const idempotent = !init.method || init.method === 'GET' || init.method === 'HEAD' || init.method === 'DELETE';
   const delays = opts.delays ?? DEFAULT_RETRY_DELAYS;
   for (let attempt = 0; ; attempt++) {
     try {

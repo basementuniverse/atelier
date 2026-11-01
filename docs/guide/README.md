@@ -2,7 +2,7 @@
 
 These pages teach you to use Atelier, from your first character to a finished, exported tileset. Read them in order the first time. After that, use them as recipes: each page opens with what it covers and gives prompts you can copy.
 
-> **Covers Phases 0–3 and the start of Phase 4** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, cut-outs, normal maps, export). PixelLab, Ludo and OpenAI have been run live and the exports played in a real game. Replicate hasn't run a layer split yet, so `decompose_layers` may hit a response-format detail that needs fixing; SETUP.md §7 explains what to do then. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
+> **Covers Phases 0–4** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, cut-outs, normal maps, 3D proxy rotation, export). PixelLab, Ludo and OpenAI have been run live and the exports played in a real game. Replicate hasn't run a layer split yet, so `decompose_layers` may hit a response-format detail that needs fixing; SETUP.md §7 explains what to do then. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
 
 **Before you start:** install Atelier, add at least one API key and connect it to Claude, following [SETUP.md](../SETUP.md) steps 1–6.
 
@@ -85,8 +85,8 @@ The prompts in these pages use `<angle brackets>` for the parts you fill in.
 Planned and **not built yet**, so don't expect these to work:
 
 - **Taking mockups apart for real:** `decompose_layers` is built, but the Replicate account needs credit before it can be tested. Until then, `extract_objects` works on any image with transparency, as long as the objects in it don't touch.
-- **The rest of Phase 4:** 2D → 3D rotation, for painted characters whose directions line up.
-- **Shared motions for painted characters:** `animate_transfer_motion`, using Ludo's presets. Skeleton animation is PixelLab-only.
+- **Depth-based normal maps:** `normal_map { method: 'depth' }`, which needs Replicate credit.
+- **Shared motions for painted characters:** `animate_transfer_motion`, using Ludo's presets, or a walk rendered from the 3D model `generate_rotation { method: 'proxy' }` builds. Skeleton animation is PixelLab-only.
 - **Smaller gaps:** web app pages for the style guide and history; `style_guide_derive` (a style guide written from reference images); `asset_revert`; `pixelate`; chained tilesets that share a terrain.
 
 [SPEC.md](../SPEC.md) §10 and §12 have the full plan.

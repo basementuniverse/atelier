@@ -22,6 +22,7 @@ import type { ImageRequest } from '../providers/provider.js';
 import { blank, decode, encode } from '../image/raw.js';
 import { readPaletteFile, hex } from '../image/palette.js';
 import { readReferences, readStyleReferences } from './references.js';
+import { proxyRotation, type ProxyOptions } from './proxy.js';
 
 /** How to describe a facing in a prompt */
 const FACING: Record<string, string> = {
@@ -193,8 +194,22 @@ export async function selectCandidate(
 export async function generateRotation(
   project: Project,
   providers: Providers,
-  opts: { assetId: string; from?: string; animation?: string; directions?: string[]; provider?: ProviderName; timeoutSec?: number }
+  opts: {
+    assetId: string;
+    from?: string;
+    animation?: string;
+    directions?: string[];
+    provider?: ProviderName;
+    timeoutSec?: number;
+    /** redraw: an image model draws each direction. proxy: render every direction from a 3D model (Ludo) */
+    method?: 'redraw' | 'proxy';
+    proxy?: Omit<ProxyOptions, 'assetId' | 'from' | 'animation' | 'directions' | 'provider' | 'timeoutSec'>;
+  }
 ): Promise<OpResult> {
+  if (opts.method === 'proxy') {
+    const { method, proxy, ...shared } = opts;
+    return proxyRotation(project, providers, { ...shared, ...proxy });
+  }
   const asset = project.asset(opts.assetId);
   const provider = providers.choose(project, 'rotate', opts.provider);
   const from = opts.from ?? primaryDirection(asset);

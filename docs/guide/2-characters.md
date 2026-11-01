@@ -31,6 +31,39 @@ The same prompt works in a `painted` or `prerendered-3d` game. The differences:
 - **Ludo chooses the frame count** (4, 9, 16…). Keep it, and change `fps` for timing. Resampling to another count can make the loop hitch.
 - Use a bigger canvas (128–256 px) and `workingScale` 2+, so detail survives the downscale.
 
+## Recipe: directions that agree, from a 3D model (Ludo)
+
+The default rotation redraws each direction, which keeps a painted look but can change details from view to view. For a character whose details and scale must hold in every direction, Ludo can build a 3D model from the front view and render the directions from it:
+
+> Rotate `**<id>**` with a 3D proxy, and show me the sheet.
+
+`generate_rotation { method: 'proxy' }` builds the model, then renders each direction not flipped on the mirror map, into `raw/stand/<dir>` like any rotation.
+
+**What it costs:** 4 credits for the model and 0.5 per direction, so 6 for a 5-direction character, against 2 for the default. About 2–3 minutes the first time. The model is kept in `sources/`, so changing the style or adding a direction later costs only the 0.5 per direction, in seconds. `hero` models cost 15 credits. If it runs past the timeout, Claude collects the step with `job_wait`, then runs it again to carry on; nothing is paid twice.
+
+**What it looks like:** a tidy 3D figurine of your character, not a painting. In a test on one painted dwarf:
+
+- Details and scale held in every direction, and the back matched the front's build. The side view wasn't any wider than the default's.
+- The brushwork was gone, and colours came out brighter. `plain_3d`, the default style, stayed closest. `hero` was closer in colour, with a softer face.
+- The other styles repaint the character, including the one called `painted` (heavy ink, bleached colours). Use them if the game is built around that look, not to preserve a drawing.
+- The back is invented: all these models grew a backpack. Pass a back view to control it: "use `raw:stand/n` as the back" (`proxy.backImage`, `prop` models only).
+
+So for painted art, try the default first. The proxy suits `prerendered-3d` games, or characters whose directions must agree more than they must look hand-painted.
+
+**Try a style for free** once a model exists:
+
+> Preview `**<id>**`'s model in `cel_soft` with a thin outline, at an `isometric` camera.
+
+`proxy: { preview: true, style, styleParams, perspective }` shows a sheet, writes nothing and costs nothing. Set favourites for the game in the style guide: `providerStyle.ludo.proxy`.
+
+**Good to know:**
+
+- **Match the source:** the painted `s` next to rendered directions looks like two mediums. Name it to render it too: "rotate with the proxy, including `s`" (`directions`). The still is replaced; the original stays in `sources/`.
+- **Use a big front view:** Atelier finds the larger image a small still came from and warns if there's none. Pass one with `proxy.image`: "model it from `art/style/refs/<id>-concept.png`". It must face the viewer.
+- **Rebuild:** a new front view builds a new model by itself. For another try at the same image, ask for `proxy.rebuild`.
+- **Camera:** `perspective` defaults by the game's projection. `high` is nearly overhead.
+- **`proxy.redraw`** redraws the image as a 3D render first (0.5 credits). It's off because it put the character in an A-pose, arms out.
+
 ## Recipe: choose the look first
 
 Rather than accepting the first design, compare several:
@@ -65,7 +98,7 @@ Start from a design made elsewhere: ChatGPT, an artist or a sketch. Save the fro
 
 > Using Atelier, create a character `**<id>**` (**<128×128>**, **<8>** directions) described as "**<description>**". Import `art/style/refs/<id>-concept.png` as its `stand` pose facing `s`, remove the background, normalise, and show me. Then rotate it into the other directions.
 
-1. Claude runs `import_frames` → `remove_background` → `normalise_frames` → `generate_rotation`.
+1. Claude runs `import_frames` → `remove_background` → `normalise_frames` → `generate_rotation` ([or from a 3D model](#recipe-directions-that-agree-from-a-3d-model-ludo)).
 2. Animate it with Ludo: `animate_from_prompt` animates each direction's still pose, and `animate_from_keyframes` interpolates between key poses.
 3. To get a *new* drawing based on the concept rather than the concept itself, use `generate_image { references: [...] }` with OpenAI. Ludo can't take subject references.
 

@@ -176,6 +176,17 @@ export const LudoStyle = z.object({
   animateModel: z.enum(['hydra', 'hydra-plus', 'forge', 'forge-pixel', 'blitz', 'standard', 'eagle']).optional(),
   /** Seconds of animation per request (the model decides the frame count up to `frames`) */
   animateDuration: z.number().positive().optional(),
+  /** generate_rotation { method: 'proxy' } defaults */
+  proxy: z
+    .object({
+      model: z.enum(['prop', 'hero']).optional(),
+      /** a Directional Sprites style id (default plain_3d) */
+      style: z.string().optional(),
+      styleParams: z.record(z.string(), z.unknown()).optional(),
+      /** default by projection: three-quarter → low, top-down → high, side → horizon */
+      perspective: z.enum(['horizon', 'low', 'isometric', 'high', 'top']).optional(),
+    })
+    .optional(),
 });
 
 export const OpenAIStyle = z.object({
@@ -504,6 +515,28 @@ export const TilesetInfo = z.object({
 });
 export type TilesetInfo = z.infer<typeof TilesetInfo>;
 
+/** A 3D stand-in for the character, built by generate_rotation { method: 'proxy' } (Ludo Directional Sprites) */
+export const ProxyModel = z.object({
+  /** sha256 of the image it was built from, so a changed still builds a new one */
+  sourceHash: z.string(),
+  /** the character redrawn as a 3D render, when that step ran: the file in sources/, and the URL it came back on */
+  image: z.object({ file: z.string(), url: z.string().optional() }).optional(),
+  /** the GLB in sources/, and the URL it came back on */
+  model: z
+    .object({
+      file: z.string(),
+      url: z.string().optional(),
+      generator: z.enum(['prop', 'hero']),
+      redrawn: z.boolean(),
+      /** hash of the back image it was built with */
+      back: z.string().optional(),
+      /** degrees clockwise the model is turned from facing the viewer, measured from free previews */
+      yaw: z.number().optional(),
+    })
+    .optional(),
+});
+export type ProxyModel = z.infer<typeof ProxyModel>;
+
 export const AssetRecord = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/, 'lowercase letters, digits, - and _'),
   kind: AssetKind.default('character'),
@@ -529,6 +562,7 @@ export const AssetRecord = z.object({
   rig: Rig.optional(),
   cutout: CutoutConfig.optional(),
   normalMap: NormalMapConfig.optional(),
+  proxy: ProxyModel.optional(),
   /** kind 'tileset': its tiles' metadata */
   tileset: TilesetInfo.optional(),
   /** palette_swap copies: the asset this one's raw frames come from */
