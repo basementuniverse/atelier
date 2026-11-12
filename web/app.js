@@ -1084,14 +1084,21 @@ function AssetEditor({ assetId, review, onReviewed }) {
   const k = (s * W) / iw; // screen px per source px (raw images are shown at the asset canvas width)
   const cw = iw * k;
   const ch = ih * k;
-  const sizerW = Math.max(vp.w, Math.ceil(cw + 2 * VIEW_PAD));
-  const sizerH = Math.max(vp.h, Math.ceil(ch + 2 * VIEW_PAD));
-  const x0 = Math.round((sizerW - cw) / 2);
-  const y0 = Math.round((sizerH - ch) / 2);
+  // The sizer depends only on the frame, never on the viewport: sizing it to the viewport made a loop in
+  // browsers whose scrollbars take up room (a fractional viewer height rounds up in clientHeight, so the
+  // sizer overflowed by a fraction of a pixel, scrollbars appeared, the viewport shrank, they vanished...).
+  // A frame smaller than the viewport is centred by its offset instead.
+  const sizerW = Math.ceil(cw + 2 * VIEW_PAD);
+  const sizerH = Math.ceil(ch + 2 * VIEW_PAD);
+  const x0 = Math.round(Math.max(VIEW_PAD, (vp.w - cw) / 2));
+  const y0 = Math.round(Math.max(VIEW_PAD, (vp.h - ch) / 2));
   const editable = stage === 'frames' && !candidate;
 
   const fitScale = (cap = Infinity) => {
-    let f = Math.min((vp.w - 2 * VIEW_PAD) / W, (vp.h - 2 * VIEW_PAD) / ((ih * W) / iw));
+    // 2px spare so a fitted frame can't overflow a viewport whose real size is a fraction smaller than
+    // clientWidth/clientHeight say (that would bring in scrollbars, shrink the viewport and refit, in a loop)
+    const spare = 2 * VIEW_PAD + 2;
+    let f = Math.min((vp.w - spare) / W, (vp.h - spare) / ((ih * W) / iw));
     if (d?.pixel && f >= 1) f = Math.floor(f);
     return clampZoom(Math.min(f, cap));
   };
