@@ -50,9 +50,11 @@ Claude reviews the contact sheets itself, and tells you about warnings before go
 
 `human_review` opens the asset page in the built-in browser, and Claude waits for you. On the page you can:
 
-- play each animation and direction, scrub through frames, use onion skin and zoom;
+- play each animation and direction, scrub through frames and use onion skin;
+- zoom and pan around the frame: the mouse wheel zooms around the cursor, the **Zoom** tool (Z) zooms in on a click (Alt- or Shift-click zooms out), and the **Pan** tool (H) drags the view (hold Space to pan with any tool). The slider, the % box (relative to the asset canvas) and **Fit** set the zoom directly;
+- click a **candidate** at the bottom of the page to view it in the preview (**Back to frames** or Esc returns);
 - **tick the contact frames** (feet planted), which improves normalising and QA;
-- click to place the **pivot**, **baseline** and **attachment points**;
+- click with the **Place** tool (V) to place the **pivot**, **baseline** and **attachment points**;
 - change fps and mode;
 - **Approve**, **Request changes** (with a note) or **Reject**.
 

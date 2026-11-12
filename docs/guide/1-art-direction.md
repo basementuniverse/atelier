@@ -63,7 +63,7 @@ If you have an image of the look you want (concept art, a ChatGPT render, a scre
 1. Save it in the game, for example as **`art/style/refs/<name>.png`**. PNG, JPEG and WebP all work, and you can give several images.
 2. Ask:
 
-   > Using Atelier, derive a style guide from `art/style/refs/look.png` with a **<16 | 24 | 32>**-colour palette, then generate 4 variations of a simple test prop (**<wooden barrel>**) so I can judge the match.
+   > Using Atelier, derive a style guide from `art/style/refs/look.png` with a **<16 | 24 | 32>**-colour palette, then generate 4 variations of a simple test prop (**\<example\>**) so I can judge the match.
 
 `style_guide_derive` works in two halves, and costs nothing:
 

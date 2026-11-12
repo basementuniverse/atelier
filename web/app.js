@@ -1,6 +1,6 @@
 // Atelier companion web app. Preact + htm, served without a build step.
 import { h, render } from 'preact';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import htm from 'htm';
 
 const html = htm.bind(h);
@@ -971,6 +971,22 @@ function loadImages(urls) {
   );
 }
 
+const ZOOM_MIN = 0.1;
+const ZOOM_MAX = 64;
+/** Space around the frame inside the viewer, so its edges can be scrolled clear of the border. */
+const VIEW_PAD = 24;
+const clampZoom = s => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, s));
+const isTyping = el =>
+  !!el && (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'range', 'button'].includes(el.type)));
+
+/** Zoom by a factor. Pixel art snaps to whole multiples at 100% and above, moving at least one step. */
+function stepZoom(s, factor, pixel) {
+  let next = s * factor;
+  if (pixel && next >= 1) next = factor > 1 ? Math.max(Math.round(next), Math.floor(s) + 1) : Math.min(Math.round(next), Math.ceil(s) - 1);
+  if (pixel && factor < 1 && s > 1 && next < 1) next = 1;
+  return clampZoom(next);
+}
+
 function AssetEditor({ assetId, review, onReviewed }) {
   const data = useApi(`assets/${assetId}`);
   const [stage, setStage] = useState();
@@ -979,7 +995,23 @@ function AssetEditor({ assetId, review, onReviewed }) {
   const [frame, setFrame] = useState(0);
   const [playing, setPlaying] = useState(true);
   const [onion, setOnion] = useState(false);
-  const [scale, setScale] = useState(6);
+  // display scale relative to the asset canvas (1 = 100%); fitted to the viewer when the asset loads
+  const [scale, setScale] = useState();
+  const [viewTool, setViewTool] = useState('place');
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const [outHeld, setOutHeld] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [vp, setVp] = useState({ w: 0, h: 0 });
+  const [candidate, setCandidate] = useState(); // { gi, fi }: a candidate shown instead of the frames
+  const [candImg, setCandImg] = useState();
+  const scrollRef = useRef();
+  const viewerRef = useRef();
+  const anchorRef = useRef();
+  const dragRef = useRef();
+  const fittedRef = useRef();
+  const wheelRef = useRef(0);
+  const drawRef = useRef();
+  const liveRef = useRef();
   const [tool, setTool] = useState('pivot');
   const [pointName, setPointName] = useState('hand-right');
   const [draft, setDraft] = useState();
@@ -1023,62 +1055,204 @@ function AssetEditor({ assetId, review, onReviewed }) {
     return () => (live = false);
   }, [urls.join('|')]);
 
+  const candSrc = candidate ? d?.candidates?.[candidate.gi]?.files?.[candidate.fi] : undefined;
+  useEffect(() => {
+    if (!candSrc) return setCandImg(undefined);
+    let live = true;
+    loadImages([candSrc]).then(([img]) => live && setCandImg(img));
+    return () => (live = false);
+  }, [candSrc]);
+
   const spec = draft?.animations?.[anim];
   // playback
   useEffect(() => {
-    if (!playing || images.length < 2) return;
+    if (!playing || candidate || images.length < 2) return;
     const t = setInterval(() => setFrame(f => (f + 1) % images.length), 1000 / (spec?.fps ?? 10));
     return () => clearInterval(t);
-  }, [playing, images.length, spec?.fps]);
+  }, [playing, candidate, images.length, spec?.fps]);
 
-  // draw
+  // viewer geometry: the frame is drawn into a viewport-sized canvas laid over a scrolling "sizer",
+  // so the scrollbars match the zoomed frame at any zoom without a huge canvas
+  const ready = !!(d && draft);
+  const shown = candidate ? candImg : images[frame];
+  const rawView = !!candidate || stage === 'raw';
+  const W = asset?.canvas.width ?? 1;
+  const H = asset?.canvas.height ?? 1;
+  const iw = rawView && shown ? shown.naturalWidth : W;
+  const ih = rawView && shown ? shown.naturalHeight : H;
+  const s = scale ?? 1;
+  const k = (s * W) / iw; // screen px per source px (raw images are shown at the asset canvas width)
+  const cw = iw * k;
+  const ch = ih * k;
+  const sizerW = Math.max(vp.w, Math.ceil(cw + 2 * VIEW_PAD));
+  const sizerH = Math.max(vp.h, Math.ceil(ch + 2 * VIEW_PAD));
+  const x0 = Math.round((sizerW - cw) / 2);
+  const y0 = Math.round((sizerH - ch) / 2);
+  const editable = stage === 'frames' && !candidate;
+
+  const fitScale = (cap = Infinity) => {
+    let f = Math.min((vp.w - 2 * VIEW_PAD) / W, (vp.h - 2 * VIEW_PAD) / ((ih * W) / iw));
+    if (d?.pixel && f >= 1) f = Math.floor(f);
+    return clampZoom(Math.min(f, cap));
+  };
+
+  /** Zoom to `next`, keeping the point under (mx, my) in the viewer still (the centre by default). */
+  const zoomTo = (next, mx = vp.w / 2, my = vp.h / 2) => {
+    const el = scrollRef.current;
+    next = clampZoom(next);
+    fittedRef.current = assetId; // the user has chosen a zoom: stop auto-fitting
+    if (!el || next === s) return;
+    anchorRef.current = { px: (mx + el.scrollLeft - x0) / s, py: (my + el.scrollTop - y0) / s, mx, my };
+    setScale(next);
+  };
+  liveRef.current = { zoomTo, s, pixel: d?.pixel };
+
+  // fit the frame (no bigger than 800%, so small sprites aren't blown up) until the user picks a zoom;
+  // following the viewer's size covers layout settling after load and window resizes
   useEffect(() => {
-    const c = canvasRef.current;
-    if (!c || !asset || !draft) return;
-    const w = asset.canvas.width;
-    const hgt = asset.canvas.height;
-    const img = images[frame];
-    const sw = img && stage === 'raw' ? img.naturalWidth : w;
-    const sh = img && stage === 'raw' ? img.naturalHeight : hgt;
-    const k = stage === 'raw' ? (scale * w) / sw : scale;
-    c.width = Math.round(sw * k);
-    c.height = Math.round(sh * k);
-    const ctx = c.getContext('2d');
-    ctx.imageSmoothingEnabled = !d.pixel;
-    const cs = getComputedStyle(document.documentElement);
-    const tile = Math.max(4, scale * 2);
-    for (let y = 0; y < c.height; y += tile)
-      for (let x = 0; x < c.width; x += tile) {
-        ctx.fillStyle = ((x / tile + y / tile) % 2 ? cs.getPropertyValue('--cell2') : cs.getPropertyValue('--cell')).trim();
-        ctx.fillRect(x, y, tile, tile);
+    if (!vp.w || !shown || fittedRef.current === assetId) return;
+    setScale(fitScale(8));
+  }, [vp.w, vp.h, shown, assetId]);
+
+  // the viewport size, which shrinks when scrollbars appear
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setVp({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ready]);
+
+  // the mouse wheel zooms around the cursor
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onWheel = e => {
+      e.preventDefault();
+      const { zoomTo, s, pixel } = liveRef.current;
+      const dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 800 : 1);
+      const r = el.getBoundingClientRect();
+      if (!pixel) return zoomTo(s * Math.exp(-dy * 0.002), e.clientX - r.left, e.clientY - r.top);
+      // pixel art moves in whole steps: one per wheel notch, or per ~notch of trackpad travel
+      wheelRef.current += dy;
+      if (Math.abs(wheelRef.current) < 50) return;
+      const factor = wheelRef.current < 0 ? 1.25 : 0.8;
+      wheelRef.current = 0;
+      zoomTo(stepZoom(s, factor, true), e.clientX - r.left, e.clientY - r.top);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [ready]);
+
+  // keys: hold Space to pan, Alt/Shift turns the zoom tool to zoom out, V/H/Z pick tools, Esc leaves a candidate
+  useEffect(() => {
+    const down = e => {
+      if (e.key === 'Alt' || e.key === 'Shift') setOutHeld(true);
+      if (isTyping(e.target) || e.ctrlKey || e.metaKey) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setSpaceHeld(true);
+      } else if (e.key === 'Escape') setCandidate(undefined);
+      else if (!e.altKey && !e.repeat) {
+        const t = { v: 'place', h: 'pan', z: 'zoom' }[e.key.toLowerCase()];
+        if (t) setViewTool(t);
       }
-    if (onion && images.length > 1) {
+    };
+    const up = e => {
+      if (e.key === 'Alt' || e.key === 'Shift') setOutHeld(false);
+      if (e.code === 'Space') {
+        if (!isTyping(e.target)) e.preventDefault(); // stops a focused button from being pressed
+        setSpaceHeld(false);
+      }
+    };
+    const blur = () => (setSpaceHeld(false), setOutHeld(false));
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    window.addEventListener('blur', blur);
+    return () => (window.removeEventListener('keydown', down), window.removeEventListener('keyup', up), window.removeEventListener('blur', blur));
+  }, []);
+
+  // after a zoom, scroll so the anchor point stays under the cursor
+  useLayoutEffect(() => {
+    const a = anchorRef.current;
+    const el = scrollRef.current;
+    anchorRef.current = undefined;
+    if (!a || !el) return;
+    el.scrollLeft = a.px * s + x0 - a.mx;
+    el.scrollTop = a.py * s + y0 - a.my;
+  }, [scale]);
+
+  // draw the visible part of the frame
+  drawRef.current = () => {
+    const c = canvasRef.current;
+    const el = scrollRef.current;
+    if (!c || !el || !asset || !draft) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = vp.w;
+    const h = vp.h;
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+      c.width = Math.round(w * dpr);
+      c.height = Math.round(h * dpr);
+      c.style.width = `${w}px`;
+      c.style.height = `${h}px`;
+    }
+    const ctx = c.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    if (!shown) return;
+    const left = x0 - el.scrollLeft;
+    const top = y0 - el.scrollTop;
+    ctx.imageSmoothingEnabled = !d.pixel;
+    // checkerboard behind the frame, only where it's visible
+    const vx0 = Math.max(0, left);
+    const vy0 = Math.max(0, top);
+    const vx1 = Math.min(w, left + cw);
+    const vy1 = Math.min(h, top + ch);
+    if (vx1 > vx0 && vy1 > vy0) {
+      const cs = getComputedStyle(document.documentElement);
+      const tile = d.pixel ? Math.max(8, Math.round(2 * k)) : 12;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(vx0, vy0, vx1 - vx0, vy1 - vy0);
+      ctx.clip();
+      ctx.fillStyle = cs.getPropertyValue('--cell').trim();
+      ctx.fillRect(vx0, vy0, vx1 - vx0, vy1 - vy0);
+      ctx.fillStyle = cs.getPropertyValue('--cell2').trim();
+      for (let j = Math.floor((vy0 - top) / tile); j < Math.ceil((vy1 - top) / tile); j++)
+        for (let i = Math.floor((vx0 - left) / tile); i < Math.ceil((vx1 - left) / tile); i++)
+          if ((i + j) & 1) ctx.fillRect(left + i * tile, top + j * tile, tile, tile);
+      ctx.restore();
+    }
+    if (!candidate && onion && images.length > 1) {
       const prev = images[(frame - 1 + images.length) % images.length];
       if (prev) {
         ctx.globalAlpha = 0.3;
-        ctx.drawImage(prev, 0, 0, c.width, c.height);
+        ctx.drawImage(prev, left, top, cw, ch);
         ctx.globalAlpha = 1;
       }
     }
-    if (img) ctx.drawImage(img, 0, 0, c.width, c.height);
-    if (stage === 'frames') {
+    ctx.drawImage(shown, left, top, cw, ch);
+    if (editable) {
       ctx.fillStyle = 'rgba(229,72,77,0.85)';
-      ctx.fillRect(0, (draft.baselineY + 1) * k, c.width, 1);
-      const px = (draft.pivot.x + 0.5) * k;
-      const py = (draft.pivot.y + 0.5) * k;
+      ctx.fillRect(left, top + (draft.baselineY + 1) * k, cw, 1);
+      const px = left + (draft.pivot.x + 0.5) * k;
+      const py = top + (draft.pivot.y + 0.5) * k;
       ctx.fillStyle = 'rgba(0,144,255,0.95)';
       ctx.fillRect(px - 6, py, 13, 1.5);
       ctx.fillRect(px, py - 6, 1.5, 13);
       ctx.font = '11px system-ui';
       for (const [name, p] of Object.entries(draft.attachmentPoints)) {
+        const ax = left + (p.x + 0.5) * k;
+        const ay = top + (p.y + 0.5) * k;
         ctx.fillStyle = 'rgba(47,170,90,0.95)';
         ctx.beginPath();
-        ctx.arc((p.x + 0.5) * k, (p.y + 0.5) * k, 3.5, 0, Math.PI * 2);
+        ctx.arc(ax, ay, 3.5, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillText(name, (p.x + 0.5) * k + 6, (p.y + 0.5) * k - 4);
+        ctx.fillText(name, ax + 6, ay - 4);
       }
     }
-  }, [images, frame, onion, scale, draft, stage, asset]);
+  };
+  useLayoutEffect(() => drawRef.current());
 
   if (data.error) return html`<p class="error-box">${data.error}</p>`;
   if (!d || !draft) return html`<p class="muted">Loading…</p>`;
@@ -1086,13 +1260,13 @@ function AssetEditor({ assetId, review, onReviewed }) {
   const set = d[stage] ?? {};
   const anims = Object.keys(set);
   const dirs = anim ? asset.directions.filter(x => set[anim]?.[x]) : [];
-  const editable = stage === 'frames';
 
-  const onCanvasClick = e => {
-    if (!editable) return;
-    const rect = e.target.getBoundingClientRect();
-    const x = Math.floor(((e.clientX - rect.left) / rect.width) * asset.canvas.width);
-    const y = Math.floor(((e.clientY - rect.top) / rect.height) * asset.canvas.height);
+  const place = (mx, my) => {
+    const el = scrollRef.current;
+    if (!editable || !shown) return;
+    const x = Math.floor((mx + el.scrollLeft - x0) / k);
+    const y = Math.floor((my + el.scrollTop - y0) / k);
+    if (x < 0 || y < 0 || x >= W || y >= H) return;
     setDraft(prev => {
       const next = JSON.parse(JSON.stringify(prev));
       if (tool === 'pivot') next.pivot = { x, y };
@@ -1101,6 +1275,49 @@ function AssetEditor({ assetId, review, onReviewed }) {
       return next;
     });
   };
+
+  const onPointerDown = e => {
+    const el = scrollRef.current;
+    const r = el.getBoundingClientRect();
+    const mx = e.clientX - r.left;
+    const my = e.clientY - r.top;
+    if (mx >= el.clientWidth || my >= el.clientHeight) return; // on a scrollbar
+    const mode = e.button === 1 || spaceHeld || viewTool === 'pan' ? 'pan' : e.button === 0 ? viewTool : undefined;
+    if (mode === 'pan') {
+      e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+      dragRef.current = { x: e.clientX, y: e.clientY, sl: el.scrollLeft, st: el.scrollTop };
+      setDragging(true);
+    } else if (mode === 'zoom') zoomTo(stepZoom(s, e.altKey || e.shiftKey ? 0.5 : 2, d.pixel), mx, my);
+    else if (mode === 'place') place(mx, my);
+  };
+  const onPointerMove = e => {
+    const g = dragRef.current;
+    if (!g) return;
+    scrollRef.current.scrollLeft = g.sl - (e.clientX - g.x);
+    scrollRef.current.scrollTop = g.st - (e.clientY - g.y);
+  };
+  const endDrag = () => {
+    dragRef.current = undefined;
+    setDragging(false);
+  };
+  const cursor = dragging
+    ? 'grabbing'
+    : spaceHeld || viewTool === 'pan'
+      ? 'grab'
+      : viewTool === 'zoom'
+        ? outHeld
+          ? 'zoom-out'
+          : 'zoom-in'
+        : editable
+          ? 'crosshair'
+          : 'default';
+
+  const viewCandidate = (gi, fi) => {
+    setCandidate({ gi, fi });
+    viewerRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  };
+  const viewing = candidate && d.candidates?.[candidate.gi];
 
   const toggleContact = i => {
     setDraft(prev => {
@@ -1180,8 +1397,11 @@ function AssetEditor({ assetId, review, onReviewed }) {
 
   return html`
     ${!review &&
-    html`<div class="row" style="justify-content:space-between">
-      <h1>${asset.id}</h1>
+    html`<div class="row" style="justify-content:space-between;margin-bottom:12px">
+      <div class="row">
+        <a class="back" href="#/assets" title="Back to assets" aria-label="Back to assets">‹</a>
+        <h1 style="margin:0">${asset.id}</h1>
+      </div>
       <div class="row">
         <a href=${`#/history/${encodeURIComponent(asset.id)}`}>History</a>
         <span class=${`pill ${asset.status}`}>${asset.status}</span>
@@ -1197,23 +1417,82 @@ function AssetEditor({ assetId, review, onReviewed }) {
           <div class="row">
             <span class="seg">
               ${['frames', 'raw'].map(
-                s => html`<button class=${stage === s ? 'on' : ''} disabled=${!Object.keys(d[s]).length} onClick=${() => setStage(s)}>${s === 'frames' ? 'normalised' : 'raw'}</button>`
+                s => html`<button class=${stage === s && !candidate ? 'on' : ''} disabled=${!Object.keys(d[s]).length} onClick=${() => (setCandidate(undefined), setStage(s))}>${s === 'frames' ? 'normalised' : 'raw'}</button>`
               )}
             </span>
-            <select value=${anim} onChange=${e => setAnim(e.target.value)}>${anims.map(a => html`<option value=${a}>${a}</option>`)}</select>
-            <select value=${dir} onChange=${e => setDir(e.target.value)}>
+            <select value=${anim} onChange=${e => (setCandidate(undefined), setAnim(e.target.value))}>${anims.map(a => html`<option value=${a}>${a}</option>`)}</select>
+            <select value=${dir} onChange=${e => (setCandidate(undefined), setDir(e.target.value))}>
               ${dirs.map(x => html`<option value=${x}>${x}${asset.mirror[x] ? ` (⇋${asset.mirror[x]})` : ''}</option>`)}
             </select>
             <button onClick=${() => setPlaying(p => !p)}>${playing ? 'Pause' : 'Play'}</button>
             <label class="row" style="gap:4px"><input type="checkbox" checked=${onion} onChange=${e => setOnion(e.target.checked)} /> onion skin</label>
-            <label class="row" style="gap:4px">zoom <input type="range" min="1" max="12" value=${scale} onInput=${e => setScale(Number(e.target.value))} /></label>
           </div>
-          <div class="stage">
-            ${images.length ? html`<canvas ref=${canvasRef} onClick=${onCanvasClick}></canvas>` : html`<p class="muted">No frames here yet.</p>`}
+          <div class="row" style="margin-top:8px">
+            <span class="seg">
+              ${[
+                ['place', 'Place', 'Click to place the pivot, baseline or point (V)'],
+                ['pan', 'Pan', 'Drag to move around (H, or hold Space)'],
+                ['zoom', 'Zoom', 'Click to zoom in, Alt- or Shift-click to zoom out (Z)'],
+              ].map(([t, label, title]) => html`<button class=${viewTool === t ? 'on' : ''} title=${title} onClick=${() => setViewTool(t)}>${label}</button>`)}
+            </span>
+            <label class="row" style="gap:6px">
+              zoom
+              <input
+                type="range"
+                min=${Math.log2(ZOOM_MIN)}
+                max=${Math.log2(ZOOM_MAX)}
+                step="0.01"
+                value=${Math.log2(s)}
+                onInput=${e => {
+                  const v = 2 ** Number(e.target.value);
+                  zoomTo(d.pixel && v >= 1 ? Math.round(v) : v);
+                }}
+              />
+            </label>
+            <label class="row" style="gap:4px" title="Zoom, relative to the asset canvas">
+              <input
+                type="number"
+                class="zoom-pct"
+                aria-label="Zoom percent"
+                min=${ZOOM_MIN * 100}
+                max=${ZOOM_MAX * 100}
+                step="1"
+                value=${Math.round(s * 100)}
+                onChange=${e => {
+                  const v = Number(e.target.value);
+                  const next = v > 0 ? clampZoom(v / 100) : s;
+                  e.target.value = Math.round(next * 100);
+                  zoomTo(next);
+                }}
+              />%
+            </label>
+            <button title="Fit the frame in the viewer" onClick=${() => zoomTo(fitScale())}>Fit</button>
+          </div>
+          ${viewing &&
+          html`<div class="row viewing">
+            <span>Viewing candidate ${candidate.fi + 1} of ${viewing.files.length} from <span class="mono">${viewing.genId}</span>${candImg ? ` · ${candImg.naturalWidth}×${candImg.naturalHeight}` : ''}</span>
+            <button onClick=${() => setCandidate(undefined)}>Back to frames</button>
+          </div>`}
+          <div class="viewer" ref=${viewerRef}>
+            <div
+              class="viewer-scroll"
+              ref=${scrollRef}
+              style=${{ cursor }}
+              onScroll=${() => drawRef.current()}
+              onPointerDown=${onPointerDown}
+              onPointerMove=${onPointerMove}
+              onPointerUp=${endDrag}
+              onPointerCancel=${endDrag}
+              onMouseDown=${e => e.button === 1 && e.preventDefault()}
+            >
+              <div style=${{ width: `${sizerW}px`, height: `${sizerH}px` }}></div>
+            </div>
+            <canvas ref=${canvasRef}></canvas>
+            ${!shown && html`<p class="muted empty">${candidate ? 'Loading…' : 'No frames here yet.'}</p>`}
           </div>
           <div class="strip">
             ${urls.map(
-              (src, i) => html`<div class=${`f ${i === frame ? 'cur' : ''} ${spec?.contacts?.includes(i) ? 'contact' : ''}`} onClick=${() => (setPlaying(false), setFrame(i))}>
+              (src, i) => html`<div class=${`f ${i === frame && !candidate ? 'cur' : ''} ${spec?.contacts?.includes(i) ? 'contact' : ''}`} onClick=${() => (setCandidate(undefined), setPlaying(false), setFrame(i))}>
                 <img class="pix checker" src=${src} alt="" />
                 <span>${i + 1}</span>
                 ${editable && html`<label style="display:block"><input type="checkbox" checked=${spec?.contacts?.includes(i)} onClick=${e => (e.stopPropagation(), toggleContact(i))} /> contact</label>`}
@@ -1224,10 +1503,21 @@ function AssetEditor({ assetId, review, onReviewed }) {
         ${d.candidates?.length > 0 &&
         html`<div class="card">
           <h2>Candidates</h2>
+          <p class="muted" style="margin-top:0">Click one to view it in the preview.</p>
           ${d.candidates.map(
-            c => html`<div style="margin-bottom:8px">
+            (c, gi) => html`<div style="margin-bottom:8px">
               <div class="muted">${c.genId} → ${c.target.animation ?? ''}/${c.target.direction ?? ''}</div>
-              <div class="row">${c.files.map(f => html`<img class="pix checker" src=${f} style="width:72px;height:72px;object-fit:contain;border-radius:4px" />`)}</div>
+              <div class="row" style="gap:6px">
+                ${c.files.map(
+                  (f, fi) => html`<button
+                    class=${`cand-thumb${candidate?.gi === gi && candidate?.fi === fi ? ' sel' : ''}`}
+                    title=${`View candidate ${fi + 1} in the preview`}
+                    onClick=${() => viewCandidate(gi, fi)}
+                  >
+                    <img class="pix checker" src=${f} alt=${`Candidate ${fi + 1}`} />
+                  </button>`
+                )}
+              </div>
             </div>`
           )}
         </div>`}
@@ -1248,7 +1538,7 @@ function AssetEditor({ assetId, review, onReviewed }) {
           <h2>Geometry</h2>
           ${!editable && html`<p class="muted" style="margin:0">Switch to normalised frames to edit.</p>`}
           <span class="seg">
-            ${['pivot', 'baseline', 'point'].map(t => html`<button class=${tool === t ? 'on' : ''} onClick=${() => setTool(t)}>${t}</button>`)}
+            ${['pivot', 'baseline', 'point'].map(t => html`<button class=${tool === t ? 'on' : ''} onClick=${() => (setTool(t), setViewTool('place'))}>${t}</button>`)}
           </span>
           ${tool === 'point' &&
           html`<label class="row">name <input type="text" value=${pointName} onInput=${e => setPointName(e.target.value.trim())} /></label>`}
@@ -1259,7 +1549,7 @@ function AssetEditor({ assetId, review, onReviewed }) {
               ([n, p]) => html`<dt>${n}</dt><dd>${p.x}, ${p.y} <a href="javascript:void 0" onClick=${() => removePoint(n)}>remove</a></dd>`
             )}
           </dl>
-          <p class="muted" style="margin:0">Click the frame to place the selected tool. Blue cross = pivot (sprite origin), red line = baseline.</p>
+          <p class="muted" style="margin:0">With the Place tool (V), click the frame to place the selected item. Blue cross = pivot (sprite origin), red line = baseline.</p>
         </div>
         ${spec &&
         html`<div class="card stack">
