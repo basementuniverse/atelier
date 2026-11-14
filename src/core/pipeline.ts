@@ -225,8 +225,9 @@ function combine(list: Submitted[]): Submitted & { syncPayloads: unknown[] } {
 }
 
 export async function runOp(project: Project, providers: Providers, o: RunOpOptions): Promise<OpResult> {
-  assertBudget(project, o.provider.name, o.estimate);
+  assertBudget(project, o.provider.name, o.estimate, o.asset.id);
   const genId = newId('gen');
+  const task = project.taskFor(o.asset.id);
   const raw = await o.submit();
   const sub = combine(Array.isArray(raw) ? raw : [raw]);
   const request = redactImages(sub.body);
@@ -255,6 +256,7 @@ export async function runOp(project: Project, providers: Providers, o: RunOpOpti
     request,
     target: o.target,
     costRecorded,
+    ...(task ? { task } : {}),
     ...(typeof o.extra === 'function' ? o.extra(sub) : o.extra),
   };
 
@@ -310,6 +312,7 @@ export async function collectPending(
           op: op.kind,
           genId: op.id,
           assetId,
+          task: op.task,
           usage: {
             amount: usages.reduce((t, u) => t + u.amount, 0),
             unit: usages[0].unit,

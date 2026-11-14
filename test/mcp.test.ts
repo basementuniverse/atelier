@@ -98,6 +98,13 @@ describe('MCP server', () => {
         'skeleton_animate',
         'skeleton_render_guides',
         'animate_from_skeleton',
+        // Phase 5
+        'task_list',
+        'task_get',
+        'task_claim',
+        'task_update',
+        'task_complete',
+        'task_create',
       ].sort()
     );
   });

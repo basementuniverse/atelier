@@ -19,6 +19,31 @@ import { listInstances, registerInstance, type Instance } from './registry.js';
 import { IMAGE_PROVIDERS } from '../providers/registry.js';
 import { redactImages } from '../providers/images.js';
 import { z } from 'zod';
+import {
+  acceptTask,
+  addNote,
+  addReference,
+  answerTask,
+  cancelTask,
+  claimLive,
+  createTask,
+  editTask,
+  hasTask,
+  listTasks,
+  modeOf,
+  queueTask,
+  readTask,
+  reopenTask,
+  reorderTasks,
+  scopeKeys,
+  scopeStage,
+  snapshotFrames,
+  TaskConflictError,
+  TaskInput,
+  TaskPatch,
+} from '../core/tasks.js';
+import { batchEstimate, estimateTask, formatEstimate } from '../core/estimate.js';
+import type { Task } from '../core/schema.js';
 
 /**
  * The companion web app: a small JSON API over the same Project and database
@@ -169,6 +194,110 @@ export async function startWebServer(
     };
   };
 
+  const has = (p: Parameters<Providers['has']>[0]) => providers.has(p);
+  const estimateOf = (t: Task) => {
+    const e = estimateTask(project, has, t);
+    return { ...e, text: formatEstimate(e) };
+  };
+  const depsReady = (t: Task) => t.dependsOn.every(d => hasTask(project, d) && ['review', 'done'].includes(readTask(project, d).status));
+
+  /** A task as the Queue page lists it */
+  const taskRow = (t: Task) => ({
+    id: t.id,
+    rev: t.rev,
+    kind: t.kind,
+    title: t.title,
+    status: t.status,
+    priority: t.priority,
+    assetId: t.assetId,
+    createdAt: t.createdAt,
+    updatedAt: t.updatedAt,
+    createdBy: t.createdBy,
+    mode: modeOf(project, t),
+    maxUsd: t.policy.maxUsd,
+    dependsOn: t.dependsOn,
+    ready: depsReady(t),
+    claimLive: claimLive(t),
+    estimate: estimateOf(t),
+    last: t.thread.at(-1),
+    thumbnail: t.assetId && project.hasAsset(t.assetId) ? thumbnail(t.assetId) : undefined,
+  });
+
+  /** One task with everything the Task page shows: file URLs, the frames before and after, linked requests and generations */
+  const taskView = (t: Task) => {
+    const dir = project.taskDir(t.id);
+    const url = (rel?: string) => (rel && fs.existsSync(path.join(dir, rel)) ? fileUrl(path.join(dir, rel)) : undefined);
+    const stage = scopeStage(project, t);
+    const frames =
+      t.assetId && project.hasAsset(t.assetId)
+        ? scopeKeys(project, t).map(({ animation, direction }) => ({
+            key: `${animation}/${direction}`,
+            before: snapshotFrames(project, t.id, animation, direction).map(fileUrl),
+            now: project.listFrameFiles(t.assetId!, stage, animation, direction).map(fileUrl),
+          }))
+        : [];
+    const ids = new Set([...(t.result?.generations ?? [])]);
+    const history = project.provenance().filter(e => e.task === t.id || ids.has(e.id));
+    return {
+      ...taskRow(t),
+      task: t,
+      stage,
+      files: {
+        mask: url(t.attachments.mask),
+        paintover: url(t.attachments.paintover),
+        references: t.attachments.references.map(r => ({ file: r, url: url(r) })),
+      },
+      frames,
+      requests: (t.result?.requests ?? [])
+        .concat(db().requests({ limit: 500 }).filter(r => r.payload.task === t.id).map(r => r.id))
+        .filter((id, i, all) => all.indexOf(id) === i)
+        .map(id => db().request(id))
+        .filter(Boolean)
+        .map(r => ({ id: r!.id, kind: r!.kind, status: r!.status, title: r!.title })),
+      history: history.map(e => ({ id: e.id, time: e.time, op: e.op, provider: e.provider, note: e.note, cost: e.cost })),
+      dependencies: t.dependsOn.map(d => (hasTask(project, d) ? { id: d, title: readTask(project, d).title, status: readTask(project, d).status } : { id: d, missing: true })),
+    };
+  };
+  const db = () => project.db();
+
+  /** /api/tasks…: the Queue and Task pages */
+  async function tasksApi(method: string, id: string | undefined, sub: string | undefined, query: URLSearchParams, body: unknown): Promise<unknown> {
+    const b = (body ?? {}) as Record<string, unknown>;
+    const rev = typeof b.rev === 'number' ? b.rev : undefined;
+    if (!id && method === 'GET') {
+      const status = query.get('status');
+      return listTasks(project, { status: status ? (status.split(',') as Task['status'][]) : undefined, assetId: query.get('assetId') ?? undefined }).map(taskRow);
+    }
+    if (!id && method === 'POST') return taskView(createTask(project, TaskInput.parse(body), 'you'));
+    if (id === 'order' && method === 'POST') {
+      const ids = z.object({ ids: z.array(z.string()) }).parse(body).ids;
+      return reorderTasks(project, ids).map(taskRow);
+    }
+    if (id === 'estimate' && method === 'GET') {
+      const ids = (query.get('ids') ?? '').split(',').filter(Boolean);
+      const list = ids.map(i => readTask(project, i));
+      return { batch: batchEstimate(list.map(t => estimateTask(project, has, t))), tasks: list.map(t => ({ id: t.id, estimate: estimateOf(t) })) };
+    }
+    if (!id || !hasTask(project, id)) throw new HttpError(404, `No task ${id}`);
+    if (!sub && method === 'GET') return taskView(readTask(project, id));
+    if (!sub && method === 'PATCH') {
+      const { rev: _rev, ...patch } = b;
+      return taskView(editTask(project, id, TaskPatch.parse(patch), rev));
+    }
+    if (method === 'POST') {
+      const text = typeof b.text === 'string' ? b.text : typeof b.note === 'string' ? b.note : '';
+      const done = (t: Task) => taskView(t);
+      if (sub === 'queue') return done(queueTask(project, id, rev));
+      if (sub === 'cancel') return done(cancelTask(project, id, 'you', text || undefined));
+      if (sub === 'accept') return done(acceptTask(project, id, text || undefined));
+      if (sub === 'reopen') return done(reopenTask(project, id, text));
+      if (sub === 'answer') return done(answerTask(project, id, text));
+      if (sub === 'note') return done(addNote(project, id, 'you', text));
+      if (sub === 'refs') return done(addReference(project, id, z.object({ name: z.string(), data: z.string() }).parse(b), rev));
+    }
+    throw new HttpError(404, `No route ${method} /api/tasks${id ? `/${id}` : ''}${sub ? `/${sub}` : ''}`);
+  }
+
   async function api(method: string, parts: string[], query: URLSearchParams, body: unknown): Promise<unknown> {
     const [resource, id, sub] = parts;
     if (resource === 'instances' && method === 'GET') return instances();
@@ -185,7 +314,23 @@ export async function startWebServer(
         pendingJobs: db.jobs({ status: 'pending' }).length,
         openRequests: db.requests({ status: 'pending' }).length,
         assets: project.listAssets().length,
+        tasks: {
+          /** review or blocked: waiting for you */
+          waiting: listTasks(project, { status: ['review', 'blocked'] }).length,
+          /** queued or claimed: waiting for Claude */
+          queued: listTasks(project, { status: ['queued', 'claimed'] }).length,
+        },
       };
+    }
+
+    if (resource === 'tasks') {
+      try {
+        return await tasksApi(method, id, sub, query, body);
+      } catch (e) {
+        // a refused move (reopen with no note, queue a done task) is the caller's mistake, not the server's
+        if (e instanceof Error && !(e instanceof HttpError) && !(e instanceof TaskConflictError) && !(e instanceof z.ZodError)) throw new HttpError(400, e.message);
+        throw e;
+      }
     }
     if (resource === 'balance' && method === 'GET') {
       if (!balanceCache || Date.now() - balanceCache.time > 60_000 || query.get('refresh')) {
@@ -363,7 +508,8 @@ export async function startWebServer(
       if (url.pathname === '/' || url.pathname === '/index.html') return sendFile(res, path.join(STATIC_DIR, 'index.html'));
       return sendFile(res, within(STATIC_DIR, url.pathname.slice(1)));
     } catch (e) {
-      const status = e instanceof HttpError ? e.status : e instanceof z.ZodError || e instanceof SyntaxError ? 400 : 500;
+      const status =
+        e instanceof HttpError ? e.status : e instanceof TaskConflictError ? 409 : e instanceof z.ZodError || e instanceof SyntaxError ? 400 : 500;
       const message = e instanceof z.ZodError ? z.prettifyError(e) : e instanceof Error ? e.message : String(e);
       if (status === 500) log('web:', message);
       send(res, status, JSON.stringify({ error: message }), MIME['.json']);

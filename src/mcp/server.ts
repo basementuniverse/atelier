@@ -50,6 +50,10 @@ import { setNormalMap } from '../core/normals.js';
 import { DEFAULT_MAX_COLOURS, deriveStyle } from '../core/style.js';
 import { DEFAULT_COLOURS, setPixelate } from '../core/pixelate.js';
 import { listGenerations, revertAsset } from '../core/revert.js';
+import { claimLive, claimTask, completeTask, createTask, hasTask, listTasks, modeOf, OPEN_STATUSES, readTask, updateTask } from '../core/tasks.js';
+import { batchEstimate, estimateTask, formatEstimate } from '../core/estimate.js';
+import { beforeAfterSheet, taskImages, taskSummary } from '../core/taskview.js';
+import { TaskKind, TaskMode, TaskScope, TaskStatus, type Task } from '../core/schema.js';
 import { exportAsset, exportProject } from '../export/export.js';
 import { IMAGE_PROVIDERS, Providers } from '../providers/registry.js';
 import { redactImages } from '../providers/images.js';
@@ -129,9 +133,39 @@ const MIRROR_HELP =
 const sizeSchema = z.object({ width: z.number().int().positive(), height: z.number().int().positive() });
 const vecSchema = z.object({ x: z.number(), y: z.number() });
 
+/** Told to every client on connect: how the task queue works, so "complete any queued tasks" needs no prompt */
+export const INSTRUCTIONS = `Atelier makes 2D game art for one game project: a style guide, assets with fixed canvases, provider generation (paid, budgeted), local frame processing, QA and export.
+
+Human steps (human_pick, human_review, human_mask, human_pose) return a URL at once: give it to the user, open it in the browser, then job_wait.
+
+The task queue: the user writes tasks in the web app (Queue page) for you to do later. When asked to "complete queued tasks" (the complete-queued-tasks prompt has the full protocol): task_list (with the user's budgetUsd if they gave one), then for each ready task in order: task_claim, task_get (look at the images: they show what the user saw), do the work with the normal tools, normalise and QA, then task_complete with a summary. Policy "candidates": stop at a human_pick and complete with it. Policy "plan": spend nothing, task_update { plan }. Need an answer? task_update { block: "<question>" } and move on: don't ask in chat mid-run. Never rewrite a task's instructions; write in its thread.`;
+
+/** The processing protocol, as the complete-queued-tasks prompt hands it to Claude (SPEC §12, Phase 5) */
+function queuePrompt(args: { budgetUsd?: string; assetId?: string; limit?: string; tasks?: string }): string {
+  const budget = args.budgetUsd ? Number(args.budgetUsd) : undefined;
+  const ids = args.tasks?.split(/[\s,]+/).filter(Boolean);
+  const scope = [
+    ids?.length ? `only these tasks: ${ids.join(', ')}` : '',
+    args.assetId ? `only tasks for asset "${args.assetId}"` : '',
+    args.limit ? `at most ${args.limit} task(s)` : '',
+  ].filter(Boolean);
+  return `Using Atelier, complete the queued tasks${scope.length ? ` (${scope.join('; ')})` : ''}${budget ? ` within a budget of $${budget}` : ''}.
+
+1. Plan. Call task_list${budget ? ` with budgetUsd ${budget}` : ''}${args.assetId ? ` and assetId "${args.assetId}"` : ''}. Work in its order, which is the queue's. Skip tasks that aren't ready (a dependency unfinished) or that another live session holds. Add up the estimates${budget ? `; if the batch is over $${budget}, say which tasks fit and do only those` : ''}.
+2. Work. For each task:
+   - task_claim, then task_get. Look at every image: the annotations are numbered to match their notes, the mask shows what may change, the paint-over shows what the user wants.
+   - Do the work with the normal tools, then normalise_frames and qa_report for what changed. Finish with task_complete and a short summary of what you did and anything the user should check.
+   - Policy "candidates": generate variations, create a human_pick for them, and task_complete without waiting for the pick.
+   - Policy "plan": spend nothing. Write the plan and its estimate with task_update { plan }, which blocks the task for the user's go-ahead.
+   - A question you can't settle from the task: task_update { block: "<question>" }, then move on. Don't ask in chat: the user may not be there.
+   - Batch provider work: submit every task's generations first (timeoutSec 0 or a short one), then collect with job_wait, so rate limits overlap instead of adding up.
+   - Never rewrite a task's instructions. If a budget refuses a call, stop submitting and say so.
+3. Report. What's waiting for review, what's blocked and why, and the spend${budget ? ' against the budget' : ''}. Give the Queue page URL (web_app, then #/queue).`;
+}
+
 export function createServer(projectRoot: string, opts: ServerOptions = {}): McpServer {
   const project = new Project(projectRoot);
-  const server = new McpServer({ name: 'atelier', version: VERSION });
+  const server = new McpServer({ name: 'atelier', version: VERSION }, { instructions: INSTRUCTIONS });
   const providers = opts.providers ?? new Providers();
 
   let web: Promise<WebServer> | undefined;
@@ -251,8 +285,9 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
             assets,
             keys,
             envFile: envFilePath(),
-            spend: { session: budget.session, allTime: budget.allTime, caps: budget.caps, exceeded: budget.exceeded },
+            spend: { session: budget.session, today: budget.today, allTime: budget.allTime, caps: budget.caps, run: budget.run, exceeded: budget.exceeded },
             openHumanRequests: project.db().requests({ status: 'pending' }).length,
+            tasks: Object.fromEntries(OPEN_STATUSES.map(st => [st, listTasks(project, { status: [st] }).length]).filter(([, n]) => n)),
             webApp: webUrl,
             directionPresets: PRESETS,
           }),
@@ -1195,6 +1230,8 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         return [
           text({
             session: b.session,
+            today: b.today,
+            run: b.run,
             allTime: b.allTime,
             caps: b.caps,
             exceeded: b.exceeded,
@@ -1770,6 +1807,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     const web = await ensureWeb(); // before creating the request, so it's never orphaned
     const req = await create();
     const url = requestUrl(web.url, req);
+    const task = (project.db().request(req.id)?.payload as { task?: string } | undefined)?.task;
     return [
       text(
         [
@@ -1777,6 +1815,9 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
           `URL: ${url}`,
           'Next: give the user this URL in your reply and open it in the built-in browser; then call job_wait with',
           `id "${req.id}" to collect the answer. Don't wait before the user has the link.`,
+          ...(task
+            ? [`It's linked to task ${task}. In a queue run, don't wait for it: task_complete the task, and the user answers from the Queue page.`]
+            : []),
         ].join('\n')
       ),
     ];
@@ -1847,6 +1888,245 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       },
     },
     args => run(async () => humanReply(() => createPoseRequest(project, args), 'place the joints'))
+  );
+
+  // ---------------------------------------------------------------------------
+  // Task queue (Phase 5): work the user wrote in the web app for Claude to do
+  // ---------------------------------------------------------------------------
+
+  const has = (p: Parameters<Providers['has']>[0]) => providers.has(p);
+  const queueUrl = async () => {
+    try {
+      return `${(await ensureWeb()).url}/#/queue`;
+    } catch {
+      return undefined;
+    }
+  };
+  const taskUrl = async (id: string) => {
+    const q = await queueUrl();
+    return q ? q.replace('#/queue', `#/task/${id}`) : undefined;
+  };
+  const NEXT: Record<string, string> = {
+    auto: 'Do the work with the normal tools, normalise_frames and qa_report what changed, then task_complete with a summary.',
+    candidates: 'Generate variations, create a human_pick for them, then task_complete (don\'t wait for the pick: the user answers from the Queue page).',
+    plan: 'Spend nothing: write the plan and its estimate with task_update { plan }, which blocks the task for the user\'s go-ahead.',
+  };
+
+  server.registerTool(
+    'task_list',
+    {
+      title: 'List queued tasks',
+      description:
+        "Free. Tasks the user queued for you in the web app, in the queue's order, with an estimate for each and a batch total. Default: queued tasks (and claimed ones whose session has stopped). budgetUsd starts a run capped at that spend: paid calls are refused once the run's spend would pass it, and the list says which tasks fit. Start a queue run with this, then task_claim each ready task in order.",
+      inputSchema: {
+        status: z.enum([...TaskStatus.options, 'open', 'all']).optional().describe("default: claimable (queued, or claimed by a stopped session); 'open' is everything not done or cancelled"),
+        assetId: z.string().optional(),
+        budgetUsd: z.number().positive().optional().describe("the user's budget for this run, in USD"),
+        limit: z.number().int().positive().optional(),
+      },
+    },
+    ({ status, assetId, budgetUsd, limit }) =>
+      run(async () => {
+        if (budgetUsd && (!project.run || project.run.budgetUsd !== budgetUsd)) project.run = { startedAt: new Date().toISOString(), budgetUsd };
+        let tasks = listTasks(project, {
+          assetId,
+          status: status === 'all' ? undefined : status === 'open' ? OPEN_STATUSES : status ? [status] : ['queued', 'claimed'],
+        });
+        if (!status) tasks = tasks.filter(t => t.status === 'queued' || !claimLive(t));
+        tasks = tasks.slice(0, limit ?? 50);
+        const ready = (t: Task) => t.dependsOn.every(d => hasTask(project, d) && ['review', 'done'].includes(readTask(project, d).status));
+        const b = budgetStatus(project);
+        let left = b.run ? b.run.budgetUsd - b.run.spent.usd : undefined;
+        const rows = tasks.map(t => {
+          const e = estimateTask(project, has, t);
+          const isReady = ready(t);
+          let fits: boolean | string | undefined;
+          if (left !== undefined && isReady && t.status !== 'claimed') {
+            if (e.usd == null) fits = 'unknown: no USD figure';
+            else if (e.usd <= left) (fits = true), (left -= e.usd);
+            else fits = false;
+          }
+          return {
+            id: t.id,
+            kind: t.kind,
+            assetId: t.assetId,
+            title: t.title,
+            status: t.status,
+            mode: modeOf(project, t),
+            maxUsd: t.policy.maxUsd,
+            estimate: `${formatEstimate(e)} (${e.note})`,
+            dependsOn: t.dependsOn.length ? t.dependsOn.map(d => `${d}: ${hasTask(project, d) ? readTask(project, d).status : 'missing'}`) : undefined,
+            ready: isReady,
+            ...(fits !== undefined ? { fitsBudget: fits } : {}),
+            createdBy: t.createdBy,
+            reopened: t.thread.some(m => m.kind === 'reopen' || m.kind === 'answer') || undefined,
+          };
+        });
+        const batch = batchEstimate(tasks.filter(ready).map(t => estimateTask(project, has, t)));
+        return [
+          text({
+            tasks: rows,
+            batch: { ...batch, note: 'estimates, from recent spend or list prices' },
+            run: b.run && { budgetUsd: b.run.budgetUsd, spent: b.run.spent.usd, startedAt: b.run.startedAt },
+            caps: { perDayUsd: b.caps.perDayUsd, today: b.today.usd, exceeded: b.exceeded },
+            queue: await queueUrl(),
+          }),
+          ...(rows.length ? [] : [text('Nothing is queued. Tasks are written on the Queue page of the web app.')]),
+        ];
+      })
+  );
+
+  server.registerTool(
+    'task_get',
+    {
+      title: 'Read a task',
+      description:
+        "The whole task, with images: the scope's frames as they are now, each annotated frame with its marks numbered to match the notes, the mask over its frame, the paint-over beside and over its frame, and the references. This is how you see what the user saw. The instructions are the user's: never rewrite them.",
+      inputSchema: { id: z.string() },
+    },
+    ({ id }) =>
+      run(async () => {
+        const task = readTask(project, id);
+        const { images, missing } = await taskImages(project, task);
+        const e = estimateTask(project, has, task);
+        const out: Content[] = [
+          text({
+            ...taskSummary(project, task),
+            estimate: `${formatEstimate(e)} (${e.note})`,
+            files: project.rel(project.taskDir(id)),
+            url: await taskUrl(id),
+            ...(missing.length ? { missing } : {}),
+          }),
+        ];
+        for (const im of images) out.push(text(im.label), image(im.png));
+        return out;
+      })
+  );
+
+  server.registerTool(
+    'task_claim',
+    {
+      title: 'Claim a task',
+      description:
+        "Claim a queued task for this session before working on it. Records the generation each part of the scope came from (so the user can revert the result) and snapshots its frames for the before/after sheet. Until task_complete, every generation and cost this session records for the task's asset is tagged with the task. Refused while another live session holds it, while a dependency is unfinished, or when its estimate won't fit the run's budget.",
+      inputSchema: { id: z.string() },
+    },
+    ({ id }) =>
+      run(async () => {
+        const task = readTask(project, id);
+        const e = estimateTask(project, has, task);
+        const b = budgetStatus(project);
+        if (b.run && e.usd != null && b.run.spent.usd + e.usd > b.run.budgetUsd) {
+          throw new Error(
+            `Task ${id} is estimated at ${formatEstimate(e)}, and this run has $${(b.run.budgetUsd - b.run.spent.usd).toFixed(2)} of its $${b.run.budgetUsd} left. Leave it queued and say so in your report.`
+          );
+        }
+        const r = claimTask(project, id);
+        const mode = modeOf(project, r.task);
+        const lines = [
+          `Claimed ${id} (${r.task.kind}, ${mode}): ${r.task.title}`,
+          `Estimate: ${formatEstimate(e)} (${e.note})${r.task.policy.maxUsd != null ? `; the task's cap is $${r.task.policy.maxUsd}` : ''}.`,
+          r.task.baseline && Object.keys(r.task.baseline).length ? `Baseline: ${Object.entries(r.task.baseline).map(([k, g]) => `${k} ← ${g}`).join(', ')}.` : '',
+          ...r.warnings,
+          `Next: task_get { id: "${id}" } and look at the images. Then: ${NEXT[mode]}`,
+        ];
+        return [text(lines.filter(Boolean).join('\n'))];
+      })
+  );
+
+  server.registerTool(
+    'task_update',
+    {
+      title: 'Update a task',
+      description:
+        "Write in a task's thread, or change its state: block (a question for the user; the task waits for their answer and the claim is let go), plan (plan mode: the plan and its estimate, then blocked for the go-ahead), or release (back to the queue unfinished). Never use it to rewrite the user's instructions.",
+      inputSchema: {
+        id: z.string(),
+        message: z.string().optional().describe('a note in the thread'),
+        block: z.string().optional().describe('a question for the user'),
+        plan: z.string().optional().describe('plan mode: what you would do and what it would cost'),
+        release: z.boolean().optional(),
+      },
+    },
+    ({ id, ...u }) =>
+      run(async () => {
+        if (!u.message && !u.block && !u.plan && !u.release) throw new Error('Give message, block, plan or release');
+        const t = updateTask(project, id, u);
+        const url = await taskUrl(id);
+        const what = u.block ? 'Blocked: waiting for the user\'s answer' : u.plan ? 'Plan written; blocked for the user\'s go-ahead' : u.release ? 'Released to the queue' : 'Noted';
+        return [text(`${what} (${t.id} is ${t.status}).${url && t.status === 'blocked' ? ` The user answers at ${url}.` : ''}`)];
+      })
+  );
+
+  server.registerTool(
+    'task_complete',
+    {
+      title: 'Finish a task',
+      description:
+        "Hand a claimed task back for review, with a summary of what you did and anything to check. The generations, human requests and spend tagged with it are listed on the task. Returns a before/after sheet of its scope. The user accepts it or reopens it with a note in the web app.",
+      inputSchema: {
+        id: z.string(),
+        summary: z.string().min(1),
+        generations: z.array(z.string()).optional().describe('extra gen_ ids to list (tagged ones are found)'),
+        requests: z.array(z.string()).optional().describe('extra hum_ ids to list, e.g. a pick request left for the user'),
+      },
+    },
+    ({ id, ...input }) =>
+      run(async () => {
+        const t = completeTask(project, id, input);
+        const sheet = await beforeAfterSheet(project, t);
+        const r = t.result!;
+        const spent = r.usd != null ? `$${r.usd.toFixed(2)}` : Object.entries(r.units).map(([k, v]) => `${v} ${k}`).join(', ') || 'nothing';
+        return [
+          text(
+            [
+              `${id} is waiting for review: ${await taskUrl(id) ?? 'the Queue page'}`,
+              `Generations: ${r.generations.join(', ') || 'none'}. Requests: ${r.requests.join(', ') || 'none'}. Spent: ${spent}.`,
+            ].join('\n')
+          ),
+          ...(sheet ? [image(sheet)] : []),
+        ];
+      })
+  );
+
+  server.registerTool(
+    'task_create',
+    {
+      title: 'Add a task',
+      description:
+        'Add a task to the queue: a follow-up you noticed, or one big task split up. It starts as a draft the user queues, unless they asked you to queue it (queue: true). Free.',
+      inputSchema: {
+        kind: TaskKind,
+        title: z.string().min(1),
+        assetId: z.string().optional(),
+        scope: TaskScope.optional(),
+        instructions: z.string().optional(),
+        mode: TaskMode.optional(),
+        maxUsd: z.number().nonnegative().optional(),
+        dependsOn: z.array(z.string()).optional(),
+        queue: z.boolean().optional().describe('only when the user asked for it to be queued'),
+      },
+    },
+    ({ mode, maxUsd, queue, ...input }) =>
+      run(async () => {
+        const t = createTask(project, { ...input, policy: { mode, maxUsd }, status: queue ? 'queued' : 'draft' }, 'claude');
+        return [text(`Added ${t.id} as ${t.status}: ${t.title}${t.status === 'draft' ? ' (the user queues it from the Queue page)' : ''}. ${await taskUrl(t.id) ?? ''}`)];
+      })
+  );
+
+  server.registerPrompt(
+    'complete-queued-tasks',
+    {
+      title: 'Complete queued tasks',
+      description: 'Work through the tasks queued in the web app, within a budget, and report what needs review.',
+      argsSchema: {
+        budgetUsd: z.string().optional().describe('the most to spend on this run, in USD'),
+        assetId: z.string().optional().describe('only tasks for this asset'),
+        limit: z.string().optional().describe('at most this many tasks'),
+        tasks: z.string().optional().describe('only these task ids, comma-separated'),
+      },
+    },
+    args => ({ messages: [{ role: 'user', content: { type: 'text', text: queuePrompt(args) } }] })
   );
 
   server.registerTool(

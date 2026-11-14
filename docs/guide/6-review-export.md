@@ -58,7 +58,7 @@ Claude reviews the contact sheets itself, and tells you about warnings before go
 - change fps and mode;
 - **Approve**, **Request changes** (with a note) or **Reject**.
 
-Changing geometry re-normalises the frames. Your notes go back to Claude, which acts on them ("make the shield bigger" → an edit or regeneration). Approved assets get `status: "approved"`, which `export_project { onlyApproved: true }` filters by.
+Changing geometry re-normalises the frames. If the conversation stopped waiting before you answered, **Request changes** queues your notes as a task instead (see [the task queue](9-tasks.md)). Otherwise your notes go back to Claude, which acts on them ("make the shield bigger" → an edit or regeneration). Approved assets get `status: "approved"`, which `export_project { onlyApproved: true }` filters by.
 
 ### The web app
 
@@ -66,10 +66,12 @@ Each game's web app runs at a fixed local address, e.g. `http://127.0.0.1:4903`.
 
 | Page | For |
 | --- | --- |
-| Dashboard | Spend this session and overall, budget caps, provider balances, jobs, the cost ledger |
-| Inbox | Everything waiting for you, including in other games |
+| Dashboard | Spend this session, today and overall, budget caps, provider balances, jobs, the cost ledger |
+| Inbox | Waiting for you (requests, tasks to review, Claude's questions, including in other games) and what's queued for Claude |
+| Queue | Tasks for Claude: order them, price a batch, copy the prompt for a run |
+| Task | Write and edit a task, read Claude's thread, accept or reopen the result |
 | Assets | Every asset, with "changed since export" marks |
-| Asset | Playback and the review tools above, at any time, not only when asked |
+| Asset | Playback and the review tools above, at any time, not only when asked. **New task** starts a task for what you're looking at |
 | Gallery | Picking from variations (`human_pick`) |
 | Mask painter | Painting the area an edit may change (`human_mask`) |
 | Style guide | The palette and references; editing the prompt prefix, negatives and notes |

@@ -56,6 +56,20 @@ export const ProjectConfig = z.object({
        * against perSessionUsd (perSessionUnits still applies).
        */
       usdPerUnit: z.record(z.string(), z.number().nonnegative()).default({}),
+      /**
+       * Max provider spend per calendar day (local time), in USD, summed from
+       * the ledger, so unlike the per-session caps it holds across restarts.
+       */
+      perDayUsd: z.number().nonnegative().optional(),
+      /** Per-day caps per provider unit, keyed like perSessionUnits */
+      perDayUnits: z.record(z.string(), z.number().nonnegative()).default({}),
+    })
+    .prefault({}),
+  /** The task queue (art/tasks/) */
+  tasks: z
+    .object({
+      /** How far Claude goes on its own for tasks that don't say: auto, candidates or plan */
+      defaultMode: z.enum(['auto', 'candidates', 'plan']).default('auto'),
     })
     .prefault({}),
   /** Defaults for new assets */
@@ -600,3 +614,101 @@ export const AssetRecord = z.object({
   history: z.array(z.string()).default([]),
 });
 export type AssetRecord = z.infer<typeof AssetRecord>;
+
+// -----------------------------------------------------------------------------
+// tasks/<id>/task.json — work you ask Claude for (the reverse of a human request)
+// -----------------------------------------------------------------------------
+
+export const TaskKind = z.enum(['brief', 'edit', 'regenerate', 'animate', 'pose', 'variations', 'note']);
+export type TaskKind = z.infer<typeof TaskKind>;
+export const TaskStatus = z.enum(['draft', 'queued', 'claimed', 'review', 'done', 'blocked', 'cancelled']);
+export type TaskStatus = z.infer<typeof TaskStatus>;
+export const TaskMode = z.enum(['auto', 'candidates', 'plan']);
+export type TaskMode = z.infer<typeof TaskMode>;
+
+/** Which part of the asset a task covers. Frames are 1-based and inclusive. */
+export const TaskScope = z
+  .object({
+    stage: z.enum(['raw', 'frames']).default('frames'),
+    animation: z.string().optional(),
+    directions: z.array(z.string()).optional(),
+    frames: z.tuple([z.number().int().positive(), z.number().int().positive()]).optional(),
+  })
+  .refine(s => !s.frames || s.frames[0] <= s.frames[1], 'frames: [first, last] with first ≤ last');
+export type TaskScope = z.infer<typeof TaskScope>;
+
+/** "<animation>/<direction>/<frame>": a frame reference without the stage (that's scope.stage) */
+const FrameAt = z.string().regex(/^[^/]+\/[^/]+\/\d+$/, 'animation/direction/frame');
+const Point = z.tuple([z.number(), z.number()]);
+
+export const Annotation = z.discriminatedUnion('type', [
+  z.object({ id: z.number().int().positive(), type: z.literal('box'), at: FrameAt, rect: z.object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() }), note: z.string().default(''), colour: Hex.optional() }),
+  z.object({ id: z.number().int().positive(), type: z.literal('pin'), at: FrameAt, x: z.number(), y: z.number(), note: z.string().default(''), colour: Hex.optional() }),
+  z.object({ id: z.number().int().positive(), type: z.literal('stroke'), at: FrameAt, points: z.array(Point).min(2), arrow: z.boolean().default(false), note: z.string().default(''), colour: Hex.optional() }),
+]);
+export type Annotation = z.infer<typeof Annotation>;
+
+export const ThreadEntry = z.object({
+  from: z.enum(['you', 'claude']),
+  at: z.string(),
+  text: z.string(),
+  /** what the entry did: a question blocks the task, an answer or a reopen queues it again */
+  kind: z.enum(['note', 'question', 'answer', 'plan', 'reopen', 'status']).default('note'),
+});
+export type ThreadEntry = z.infer<typeof ThreadEntry>;
+
+export const Task = z.object({
+  version: z.literal(1).default(1),
+  id: z.string().regex(/^tsk_[a-z0-9]+$/),
+  /** goes up on every write; a write based on an older rev is refused */
+  rev: z.number().int().nonnegative().default(0),
+  kind: TaskKind,
+  title: z.string().min(1),
+  status: TaskStatus.default('draft'),
+  /** queue position: lower first, then oldest */
+  priority: z.number().default(0),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  /** who wrote it: tasks Claude creates start as drafts */
+  createdBy: z.enum(['you', 'claude']).default('you'),
+  assetId: z.string().optional(),
+  scope: TaskScope.optional(),
+  /** the user's words: Claude never rewrites them */
+  instructions: z.string().default(''),
+  annotations: z.array(Annotation).default([]),
+  attachments: z
+    .object({
+      mask: z.string().optional(),
+      /** the frame the mask was painted on (default: the scope's first frame) */
+      maskAt: FrameAt.optional(),
+      paintover: z.string().optional(),
+      paintoverAt: FrameAt.optional(),
+      references: z.array(z.string()).default([]),
+    })
+    .prefault({}),
+  policy: z
+    .object({
+      mode: TaskMode.optional(),
+      maxUsd: z.number().nonnegative().optional(),
+    })
+    .prefault({}),
+  dependsOn: z.array(z.string()).default([]),
+  claim: z.object({ session: z.string(), pid: z.number().int(), at: z.string() }).optional(),
+  /** "<animation>/<direction>" → the generation it came from when the task was claimed */
+  baseline: z.record(z.string(), z.string()).optional(),
+  /** a review request that left these notes, when the task came from Request changes */
+  fromRequest: z.string().optional(),
+  result: z
+    .object({
+      summary: z.string(),
+      generations: z.array(z.string()).default([]),
+      requests: z.array(z.string()).default([]),
+      usd: z.number().nullable().default(null),
+      /** raw amounts per "<provider>:<unit>" */
+      units: z.record(z.string(), z.number()).default({}),
+      at: z.string(),
+    })
+    .optional(),
+  thread: z.array(ThreadEntry).default([]),
+});
+export type Task = z.infer<typeof Task>;

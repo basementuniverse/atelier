@@ -2,7 +2,7 @@
 
 These pages teach you to use Atelier, from your first character to a finished, exported tileset. Read them in order the first time. After that, use them as recipes: each page opens with what it covers and gives prompts you can copy.
 
-> **Covers Phases 0–4** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, cut-outs, normal maps, 3D proxy rotation, export). All four providers have been run live and the exports played in a real game. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
+> **Covers Phases 0–5** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, cut-outs, normal maps, 3D proxy rotation, export, and the task queue). All four providers have been run live and the exports played in a real game. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
 
 **Before you start:** install Atelier, add at least one API key and connect it to Claude, following [SETUP.md](../SETUP.md) steps 1–6.
 
@@ -16,6 +16,7 @@ These pages teach you to use Atelier, from your first character to a finished, e
 | 6 | [Review and export](6-review-export.md) | Normalise, QA, review in the web app, export and load the art in a game |
 | 7 | [Jobs, costs and fixing things](7-jobs-costs.md) | Handle slow jobs, budgets, balances and failures, and go back to an earlier generation |
 | 8 | [Skeletons](8-skeletons.md) | Share one walk between characters, write your own motions, fix joints by hand, and animate characters at runtime as cut-outs |
+| 9 | [The task queue](9-tasks.md) | Write tasks in the web app while no conversation is running, then have Claude do them all with one prompt and a budget |
 | — | [Tool reference](reference.md) | Look up every tool by task, plus frame references and the CLI |
 
 ## How Atelier works, in two minutes
@@ -68,6 +69,7 @@ Effects, mirroring and the palette are reapplied every time you normalise, so yo
 | **Rest pose** | Where one character's joints are in a direction's still, kept on the asset. |
 | **Cut-out** | A character as separate parts on bones, moved by the game at runtime rather than played as frames. |
 | **Normal map** | An image the same shape as a frame whose colours say which way each pixel faces, so a game can light it. |
+| **Task** | Work you write in the web app for Claude to do later (`tsk_…`). It waits in the queue until a conversation runs it. |
 
 ## Asking Claude well
 
@@ -84,6 +86,8 @@ The prompts in these pages use `<angle brackets>` for the parts you fill in.
 
 Planned and **not built yet**, so don't expect these to work:
 
+- **Visual tasks:** annotations, masks and paint-overs drawn on frames in the web app, joint changes and new-asset briefs as tasks, and one-click revert of a result. The [task queue](9-tasks.md) itself is built.
+- **Widgets in the conversation:** pick variations, review assets and play exports inline in Claude Desktop, without switching to the browser.
 - **Smaller gaps:** an atlas preview page in the web app; chained tilesets that share a terrain.
 
 [SPEC.md](../SPEC.md) §10 and §12 have the full plan.

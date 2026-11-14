@@ -108,6 +108,20 @@ All effect tools take `remove: true` to undo.
 | `human_mask` | The mask painter | Paint the area an edit may change |
 | `human_pose` | The skeleton editor | Drag joints on each direction's still; try a motion on them |
 
+## Task queue
+
+Tasks are written in the web app; Claude works through them. See [The task queue](9-tasks.md).
+
+| Tool | Does | Key parameters |
+| --- | --- | --- |
+| `task_list` | Queued tasks in order, with estimates and a batch total (free). `budgetUsd` starts a run capped at that spend | `status` (default: claimable; `open`, `all`), `assetId`, `budgetUsd`, `limit` |
+| `task_get` | The whole task, with the scope's frames, annotations, mask, paint-over and references drawn | `id` |
+| `task_claim` | Claims a task for this session: baseline, snapshot, and tags everything done for it | `id` |
+| `task_update` | Writes in the thread, or blocks with a question, writes a plan, or releases the task | `id`, `message`, `block`, `plan`, `release` |
+| `task_complete` | Hands the task back for review, with a before/after sheet | `id`, `summary`, `generations`, `requests` |
+| `task_create` | Adds a task, as a draft unless you asked for it to be queued | `kind`, `title`, `assetId`, `scope`, `instructions`, `mode`, `maxUsd`, `dependsOn`, `queue` |
+| prompt `complete-queued-tasks` | The queue run's protocol, for clients that list prompts | `budgetUsd`, `assetId`, `limit`, `tasks` |
+
 ## Jobs and money
 
 | Tool | Does |
@@ -115,7 +129,7 @@ All effect tools take `remove: true` to undo.
 | `job_status` | Pending jobs and requests (or one by id) |
 | `job_wait` / `asset_collect` | Waits for and imports a job, or all of an asset's jobs |
 | `job_cancel` | Cancels a job or request |
-| `usage_report` | Spend, caps and the ledger |
+| `usage_report` | Spend this session, today and overall, caps, the queue run's budget, and the ledger |
 | `usage_balance` | Provider balances (free) |
 
 ## Export
@@ -165,11 +179,12 @@ atelier balance [provider] [--json]
 ## Files
 
 ```
-art/atelier.json                      settings: export, budgets, defaults, web
+art/atelier.json                      settings: export, budgets, defaults, tasks, web
 art/style/style-guide.json            the look
 art/style/refs/                       reference images and mockups (convention)
 art/style/palette.hex, palette.png    palette (from palette_extract)
 art/skeletons/<id>.json               a skeleton: bones and motions, shared by characters
+art/tasks/<id>/task.json              a task: what you asked, its thread and result (+ refs/)
 art/assets/<id>/asset.json            the asset record
 art/assets/<id>/raw/<anim>/<dir>/     frames as generated or imported
 art/assets/<id>/frames/<anim>/<dir>/  normalised frames

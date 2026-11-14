@@ -37,11 +37,16 @@ export type ProvenanceEntry = {
   cost?: unknown;
   /** false for changes that leave exported output as it was (status, notes, QA bookkeeping) */
   affectsExport?: boolean;
+  /** the task (tsk_…) this session held a claim for when it did this */
+  task?: string;
 };
+
+/** Ops a person does in the web app: never tagged with the task Claude is working on */
+const UNTAGGED_OPS = new Set(['web_edit', 'task_create', 'task_update']);
 
 export const ART_DIR = 'art';
 
-const GITIGNORE_LINES = ['assets/*/sources/', '.atelier/*.db*'];
+const GITIGNORE_LINES = ['assets/*/sources/', '.atelier/*.db*', '.atelier/snapshots/'];
 
 export function newId(prefix: string): string {
   const t = Date.now().toString(36);
@@ -110,6 +115,10 @@ export class Project {
   readonly art: string;
   private _db?: AtelierDb;
   private _sessionId?: string;
+  /** tasks this session has claimed (newest last), for tagging provenance and the ledger */
+  private _claims: { task: string; assetId?: string }[] = [];
+  /** a run of the task queue: spend since it started is capped by budgetUsd */
+  run?: { startedAt: string; budgetUsd: number };
 
   constructor(root: string) {
     this.root = path.resolve(root);
@@ -167,6 +176,20 @@ export class Project {
   }
   skeletonFile(id: string) {
     return path.join(this.skeletonsDir, `${id}.json`);
+  }
+  get tasksDir() {
+    return path.join(this.art, 'tasks');
+  }
+  taskDir(id: string) {
+    if (!/^tsk_[a-z0-9]+$/.test(id)) throw new Error(`Not a task id: ${id}`);
+    return path.join(this.tasksDir, id);
+  }
+  taskFile(id: string) {
+    return path.join(this.taskDir(id), 'task.json');
+  }
+  /** frames as they were when a task was claimed, for its before/after sheet (gitignored) */
+  snapshotDir(taskId: string) {
+    return path.join(this.internalDir, 'snapshots', taskId);
   }
   get dbFile() {
     return path.join(this.internalDir, 'atelier.db');
@@ -504,6 +527,34 @@ export class Project {
     return this._sessionId;
   }
 
+  /** Start tagging this session's provenance and ledger rows with a task */
+  holdClaim(task: string, assetId?: string): void {
+    this._claims = [...this._claims.filter(c => c.task !== task), { task, assetId }];
+  }
+
+  releaseClaim(task: string): void {
+    this._claims = this._claims.filter(c => c.task !== task);
+  }
+
+  /**
+   * The task a change to this asset is being made for: the newest claim this
+   * session holds on the asset, else its newest claim. A claim released
+   * elsewhere (the web app cancelled the task) stops counting at once.
+   */
+  taskFor(assetId?: string): string | undefined {
+    if (!this._claims.length || !this._sessionId) return undefined;
+    this._claims = this._claims.filter(c => {
+      try {
+        const t = readJson<{ status?: string; claim?: { session?: string } }>(this.taskFile(c.task));
+        return t.status === 'claimed' && t.claim?.session === this._sessionId;
+      } catch {
+        return false;
+      }
+    });
+    const mine = this._claims.filter(c => assetId && c.assetId === assetId);
+    return (mine.length ? mine : this._claims).at(-1)?.task;
+  }
+
   close(): void {
     this._db?.close();
     this._db = undefined;
@@ -540,10 +591,12 @@ export class Project {
   // ---------------------------------------------------------------------------
 
   record(entry: Omit<ProvenanceEntry, 'id' | 'time'> & { id?: string }): ProvenanceEntry {
+    const task = entry.task ?? (UNTAGGED_OPS.has(entry.op) ? undefined : this.taskFor(entry.assetId));
     const full: ProvenanceEntry = {
       ...entry,
       id: entry.id ?? newId(entry.provider ? 'gen' : 'op'),
       time: new Date().toISOString(),
+      ...(task ? { task } : {}),
     };
     fs.mkdirSync(this.internalDir, { recursive: true });
     fs.appendFileSync(this.provenanceFile, JSON.stringify(full) + '\n');

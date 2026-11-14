@@ -55,6 +55,8 @@ export type PendingOp = {
   layerCount?: number;
   /** depth: the hash of the frame it was asked for, and that frame's size */
   depth?: { hash: string; width: number; height: number };
+  /** the task this op was submitted for (Phase 5), so a cost recorded when it's collected is tagged too */
+  task?: string;
   /** proxy: which step of the chain this is, and what it was built from (see core/proxy.ts) */
   proxy?: {
     step: 'image' | 'model' | 'stills';
@@ -96,6 +98,8 @@ export type LedgerEntry = {
   usd: number | null;
   estimated: boolean;
   note?: string;
+  /** the task (tsk_…) a claim was held for when it was spent */
+  task?: string;
 };
 
 export type HumanKind = 'pick' | 'review' | 'mask' | 'pose';
@@ -111,6 +115,8 @@ export type HumanRequest = {
   updatedAt: string;
   payload: Record<string, unknown>;
   result?: Record<string, unknown>;
+  /** until when a job_wait is polling it: a conversation is waiting for the answer */
+  watchedUntil?: string;
 };
 
 const SCHEMA = `
@@ -179,6 +185,15 @@ export class AtelierDb {
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
     this.db.exec(SCHEMA);
     this.db.prepare(`INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', '1')`).run();
+    this.addColumn('ledger', 'task', 'TEXT');
+    this.addColumn('human_requests', 'watched_until', 'TEXT');
+    this.db.exec('CREATE INDEX IF NOT EXISTS ledger_task ON ledger (task)');
+  }
+
+  /** Columns added after a table was first created (Phase 5) */
+  private addColumn(table: string, column: string, type: string): void {
+    const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as Row[];
+    if (!cols.some(c => c.name === column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   }
 
   close(): void {
@@ -262,8 +277,8 @@ export class AtelierDb {
     const time = now();
     const r = this.db
       .prepare(
-        `INSERT INTO ledger (time, session_id, provider, op, gen_id, asset_id, amount, unit, usd, estimated, note)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO ledger (time, session_id, provider, op, gen_id, asset_id, amount, unit, usd, estimated, note, task)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         time,
@@ -276,17 +291,21 @@ export class AtelierDb {
         e.unit,
         e.usd,
         e.estimated ? 1 : 0,
-        e.note ?? null
+        e.note ?? null,
+        e.task ?? null
       );
     return { ...e, id: Number(r.lastInsertRowid), time };
   }
 
-  ledger(filter: { sessionId?: string; limit?: number } = {}): LedgerEntry[] {
-    const rows = (
-      filter.sessionId
-        ? this.db.prepare('SELECT * FROM ledger WHERE session_id = ? ORDER BY id DESC LIMIT ?').all(filter.sessionId, filter.limit ?? 500)
-        : this.db.prepare('SELECT * FROM ledger ORDER BY id DESC LIMIT ?').all(filter.limit ?? 500)
-    ) as Row[];
+  ledger(filter: { sessionId?: string; task?: string; provider?: string; limit?: number } = {}): LedgerEntry[] {
+    const where: string[] = [];
+    const args: (string | number)[] = [];
+    if (filter.sessionId) (where.push('session_id = ?'), args.push(filter.sessionId));
+    if (filter.task) (where.push('task = ?'), args.push(filter.task));
+    if (filter.provider) (where.push('provider = ?'), args.push(filter.provider));
+    const rows = this.db
+      .prepare(`SELECT * FROM ledger ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`)
+      .all(...args, filter.limit ?? 500) as Row[];
     return rows.map(r => ({
       id: Number(r.id),
       time: String(r.time),
@@ -300,6 +319,7 @@ export class AtelierDb {
       usd: r.usd == null ? null : Number(r.usd),
       estimated: !!r.estimated,
       note: str(r.note),
+      task: str(r.task),
     }));
   }
 
@@ -313,15 +333,22 @@ export class AtelierDb {
     return Number(row?.u ?? 0);
   }
 
-  /** Spend totals: USD (estimated where needed) and raw amounts per "<provider>:<unit>" */
-  spend(sessionId?: string): { usd: number; units: Record<string, number>; calls: number } {
-    const rows = (
-      sessionId
-        ? this.db
-            .prepare('SELECT provider, unit, SUM(amount) a, SUM(COALESCE(usd, 0)) u, COUNT(*) n FROM ledger WHERE session_id = ? GROUP BY provider, unit')
-            .all(sessionId)
-        : this.db.prepare('SELECT provider, unit, SUM(amount) a, SUM(COALESCE(usd, 0)) u, COUNT(*) n FROM ledger GROUP BY provider, unit').all()
-    ) as Row[];
+  /**
+   * Spend totals: USD (estimated where needed) and raw amounts per "<provider>:<unit>".
+   * A string is a session id; an object filters by session, a start time and/or a task.
+   */
+  spend(filter?: string | { sessionId?: string; since?: string; task?: string }): { usd: number; units: Record<string, number>; calls: number } {
+    const f = typeof filter === 'string' ? { sessionId: filter } : (filter ?? {});
+    const where: string[] = [];
+    const args: string[] = [];
+    if (f.sessionId) (where.push('session_id = ?'), args.push(f.sessionId));
+    if (f.since) (where.push('time >= ?'), args.push(f.since));
+    if (f.task) (where.push('task = ?'), args.push(f.task));
+    const rows = this.db
+      .prepare(
+        `SELECT provider, unit, SUM(amount) a, SUM(COALESCE(usd, 0)) u, COUNT(*) n FROM ledger ${where.length ? `WHERE ${where.join(' AND ')}` : ''} GROUP BY provider, unit`
+      )
+      .all(...args) as Row[];
     const units: Record<string, number> = {};
     let usd = 0;
     let calls = 0;
@@ -348,6 +375,7 @@ export class AtelierDb {
       updatedAt: String(r.updated_at),
       payload: JSON.parse(String(r.payload)),
       result: r.result == null ? undefined : JSON.parse(String(r.result)),
+      watchedUntil: str(r.watched_until),
     };
   }
 
@@ -374,6 +402,11 @@ export class AtelierDb {
         : this.db.prepare('SELECT * FROM human_requests ORDER BY created_at DESC LIMIT ?').all(filter.limit ?? 100)
     ) as Row[];
     return rows.map(r => this.toRequest(r));
+  }
+
+  /** A job_wait is polling this request until `until`: a conversation is still waiting for the answer */
+  watchRequest(id: string, until: string): void {
+    this.db.prepare('UPDATE human_requests SET watched_until = ? WHERE id = ?').run(until, id);
   }
 
   /** Mark a request finished. Returns false if it was no longer pending. */

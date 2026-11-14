@@ -34,8 +34,11 @@ Budgets are in `art/atelier.json` and apply **per session**, which is one run of
 - `perSessionUsd` caps the estimated dollar spend.
 - `perSessionUnits` caps raw units: `ludo:credits`, `pixellab:generations`.
 - `usdPerUnit` turns units into dollars for the USD cap and the dashboard. Work it out as plan price ÷ credits.
+- `perDayUsd` and `perDayUnits` cap a calendar day. They're added up from the ledger, so unlike the per-session caps they hold across restarts.
 
-A call that would go over a cap is refused **before** it's sent. Raise the cap, or restart the session.
+A call that would go over a cap is refused **before** it's sent. Raise the cap, or restart the session (the per-day caps wait for tomorrow).
+
+A queue run has its own budget, and each task can have a cap: see [the task queue](9-tasks.md#estimates-and-budgets).
 
 > What has Atelier spent? / What's left at each provider?
 
@@ -71,7 +74,7 @@ That's a code change to Atelier, so do it in a Claude session in the Atelier rep
 
 | Message | Meaning |
 | --- | --- |
-| "Budget reached for this session" | Raise `budgets` or restart |
+| "Budget reached" | Raise `budgets` or restart. For a per-day cap, raise it or wait until tomorrow; for a queue run, start another run with a bigger budget |
 | "…still pending" / "Still running" | Normal. `job_wait` later. |
 | `HTTP 401` / `402` / `403` | Wrong key / out of credits / plan has no API access (Ludo) or the organisation isn't verified (OpenAI) |
 | `HTTP 429` | Rate-limited. Atelier backs off and retries until the timeout. |

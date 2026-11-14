@@ -1,6 +1,6 @@
 # Atelier: notes for Claude
 
-Atelier is a local MCP server for 2D game art. Read **docs/SPEC.md** before making changes. It covers the architecture, the data model, what Phases 0–2 built, the provider details (and what is still unverified live) and the Phase 3+ plan. **docs/SETUP.md** is the user-facing install guide; update it whenever setup steps change. **docs/guide/** holds the user-facing tutorials and recipes. When you add, rename or change a tool, its parameters or a workflow, update the matching guide page and `docs/guide/reference.md`, and move features from "What's coming" in `docs/guide/README.md` once they're built.
+Atelier is a local MCP server for 2D game art. Read **docs/SPEC.md** before making changes. It covers the architecture, the data model, what Phases 0–5 built, the provider details (and what is still unverified live) and the Phase 6+ plan. **docs/SETUP.md** is the user-facing install guide; update it whenever setup steps change. **docs/guide/** holds the user-facing tutorials and recipes. When you add, rename or change a tool, its parameters or a workflow, update the matching guide page and `docs/guide/reference.md`, and move features from "What's coming" in `docs/guide/README.md` once they're built.
 
 - **Commands:** `npm test` (vitest, no network), `npm run typecheck`, `npm run build`, `npm run dev -- <cmd> --project <game>`.
 - **stdout is the MCP transport.** Log via `log()` from `src/core/env.ts` (stderr) only.

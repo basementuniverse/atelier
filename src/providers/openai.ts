@@ -44,7 +44,7 @@ export const OPENAI_IMAGE_PRICES: Record<string, { textIn: number; imageIn: numb
 };
 
 /** Rough per-image cost before a call, for the budget check only */
-const ROUGH_PER_IMAGE: Record<string, number> = { low: 0.02, medium: 0.07, high: 0.19, auto: 0.07, xhigh: 0.3, max: 0.4 };
+export const ROUGH_PER_IMAGE: Record<string, number> = { low: 0.02, medium: 0.07, high: 0.19, auto: 0.07, xhigh: 0.3, max: 0.4 };
 
 function priceFor(model: string) {
   const key = Object.keys(OPENAI_IMAGE_PRICES)

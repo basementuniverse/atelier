@@ -1,8 +1,12 @@
 # Atelier — Specification
 
-Status as of 1 Nov 2026: **Phases 0–3 complete, including their gates. Phase 4 built** (§12). All four providers have now run live, Replicate's three models included. Exports have been played in a real webpack game: a pixel and a painted character, a cut-out character moved by `MultiAnimation`, and a tavern taken apart from one mockup and rebuilt from its background plate and props. The Phase 1 leftovers `pixelate`, `asset_revert`, `style_guide_derive` and the Style guide and History pages are built too. Phase 4 has the cut-out export, `normal_map` (a free bevel, or measured depth) and 2D → 3D proxy rotation on Ludo's Directional Sprites, which is built but not the default (§9.2).
+Status as of 14 Nov 2026: **Phases 0–4 complete, including their gates. Phase 5 built** (§12), with its gate still to run live. All four providers have now run live, Replicate's three models included. Exports have been played in a real webpack game: a pixel and a painted character, a cut-out character moved by `MultiAnimation`, and a tavern taken apart from one mockup and rebuilt from its background plate and props. The Phase 1 leftovers `pixelate`, `asset_revert`, `style_guide_derive` and the Style guide and History pages are built too. Phase 4 has the cut-out export, `normal_map` (a free bevel, or measured depth) and 2D → 3D proxy rotation on Ludo's Directional Sprites, which is built but not the default (§9.2).
 
-This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–4 are built so far, and the plan for the rest. For installing and configuring Atelier, see [SETUP.md](./SETUP.md); for using it, see [the guide](./guide/README.md).
+**Phase 5, built 14 Nov 2026:** the task queue. You write tasks in the web app (Queue and Task pages, New task on an asset, Request changes with nobody waiting), and Claude works through them later with the `task_*` tools and the `complete-queued-tasks` prompt, within a run budget, per-task caps and per-day caps. §6.7 has the format, §12 the details. 360 offline tests.
+
+**Scoped, not started:** Phase 6 (visual tasks: annotations, paint-overs, poses and briefs drawn in the web app) and Phase 7 (MCP Apps: widgets inline in the conversation).
+
+This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–5 are built so far, and the plan for the rest. For installing and configuring Atelier, see [SETUP.md](./SETUP.md); for using it, see [the guide](./guide/README.md).
 
 ---
 
@@ -64,7 +68,8 @@ A companion web app is served from the same process. It handles the steps that n
 | Mockups | A mockup is a `scene` asset (one direction, `default`; canvas = the image). `decompose_layers` keeps its layers full-size in `layers/<genId>/`; `extract_objects` turns each object into its own single-direction `prop` asset (or into candidates for an existing asset), so props go through the normal normalise → export path. |
 | Web app | Runs inside the MCP process on `127.0.0.1`, one per project, each on a stable port derived from the project path (4870–4969) unless `web.port` is set. Running instances register themselves, so a second MCP server or `atelier web` for the same project reuses the running one, and the header can switch between projects. `atelier web` runs it on its own when no MCP server is up. The client is Preact + htm loaded through an import map, with no build step. This replaces the earlier Vite plan: one less toolchain, and `npm install` still builds everything. |
 | Deriving a style | `style_guide_derive` measures what can be measured and leaves the words to the MCP client's own vision: the images come back in the result, and Claude writes `promptPrefix` and the rest with `style_guide_update`. Decided with the user over two alternatives: local analysis alone leaves the most important field empty, and vision alone judges a palette and a pixel size by eye. A model call from the server would need a key and a cost for something the client can already do. |
-| Budgets | A session is one `Project` instance, i.e. one MCP server process or one CLI run. Caps are `budgets.perSessionUsd` and `budgets.perSessionUnits` (`"ludo:credits"`, `"pixellab:generations"`). Non-USD units convert to USD through `budgets.usdPerUnit`. |
+| Budgets | A session is one `Project` instance, i.e. one MCP server process or one CLI run. Caps are `budgets.perSessionUsd` and `budgets.perSessionUnits` (`"ludo:credits"`, `"pixellab:generations"`). Non-USD units convert to USD through `budgets.usdPerUnit`. Phase 5 adds caps that outlast a process: `perDayUsd` / `perDayUnits`, summed from the ledger since local midnight; a queue run's `budgetUsd` (from `task_list`), counted from the run's start in this session; and a task's `policy.maxUsd`, counted from the ledger rows tagged with it. |
+| Tasks | Work you ask Claude for (§6.7) is files in `art/tasks/<id>/`, checked in with the game, attachments included: a task is art direction, like `reviewNotes`, and small. Decided 14 Nov 2026 (§14). Two writers share a file, so every write checks `rev` and is renamed into place. The default `policy.mode` is `auto` (`tasks.defaultMode`), since you can always reopen; `plan` is there when spend needs a go-ahead. Request changes with no conversation waiting always becomes a queued `edit` task: the feedback is otherwise lost, and cancelling a task you didn't want is one click. |
 
 ---
 
@@ -127,7 +132,15 @@ src/
     effects.ts           asset effects/variants applied after normalising, setEffect, palette-swapped copies,
                          collision shapes (box, feet, circle, convex polygon), collision export + preview image
     qa.ts                qaWalkCycle, qaReport
-    human.ts             pick / review / mask requests: create, submit (applies the result), wait, cancel
+    human.ts             pick / review / mask / pose requests: create, submit (applies the result), wait (marks the request
+                         watched), cancel; Request changes with nobody waiting → a queued task
+    tasks.ts             the task queue: files with rev checks and atomic writes, queue order, the user's moves (queue,
+                         cancel, accept, reopen, answer, references), claims (pid liveness, baseline, snapshot), Claude's
+                         moves (update, block, plan, complete), the task's tagged generations, requests and spend
+    estimate.ts          estimateTask / estimateWork: median ledger cost per direction for the job kind and provider, list
+                         prices, "unknown"; batch totals
+    taskview.ts          what task_get shows: the scope's sheet, annotated frames, mask and paint-over, references;
+                         the before/after sheet
     directions.ts        presets, provider direction mapping, default mirror map
   providers/
     provider.ts          Provider interface, capabilities, request types, pollJobs, ProviderError
@@ -153,6 +166,7 @@ src/
     gif.ts               animated GIF (sharp join)
     skeleton.ts          draws a skeleton, alone or over a frame
     sheet.ts             grid slicing/assembly, contact sheets
+    annotate.ts          numbered boxes, pins and strokes on a frame; a mask tinted over its frame; a paint-over beside and over it
   export/
     export.ts            sheet + texture-atlas/sprite options + content list fragment; exportProject
     preview.ts           standalone preview HTML using the real packages
@@ -161,7 +175,7 @@ web/                     client: index.html (import map), app.js (Preact + htm),
                          cutout-runtime.js + .d.ts: CutoutSprite, copied to exports/ for games
 test/                    vitest, no network: fakes.ts (Ludo, OpenAI, Replicate, PixelLab skeleton endpoints), pixellab, ludo, openai,
                          replicate, objects, qa, web, export, normalise, mcp, resilience, mirror, balance, history, skeleton,
-                         cutout, normals, pixelate, revert, fixtures (real responses from the live runs, in fixtures/)
+                         cutout, normals, pixelate, revert, tasks, fixtures (real responses from the live runs, in fixtures/)
 scripts/verify-preview.mjs   headless check of a preview page (needs Playwright)
 ```
 
@@ -198,10 +212,12 @@ Stack: Node ≥ 22.13 (`node:sqlite`), ESM, TypeScript (strict, NodeNext), `@mod
                                    pre-effect frame it was made from. Checked in, because it was paid for.
   exports/<id>/                    <id>.png, <id>.content.json, <id>.preview.html, <id>_<anim>_<dir>.gif,
                                    <id>-normals.png (normal_map), <id>-cutout.png (export_cutout)
+  tasks/<tsk id>/                  task.json, refs/, mask.png, paintover.png: work queued for Claude (§6.7), checked in
   exports/content.json             export_project: every exported asset's items
   exports/cutout-runtime.js, .d.ts CutoutSprite, for games that play cut-outs
   .atelier/provenance.jsonl        one JSON line per generation/operation (checked in)
   .atelier/atelier.db              jobs, cost ledger, sessions, human requests (gitignored)
+  .atelier/snapshots/<tsk id>/     a task's frames when it was claimed, for its before/after (gitignored)
 ```
 
 **Pipeline stages:**
@@ -231,9 +247,12 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
   "budgets": {
     "perSessionUsd": 5,
     "perSessionUnits": { "ludo:credits": 200, "pixellab:generations": 40 },
-    "usdPerUnit": { "ludo:credits": 0.02 }
+    "usdPerUnit": { "ludo:credits": 0.02 },
+    "perDayUsd": 10,
+    "perDayUnits": { "ludo:credits": 400 }
   },
   "defaults": { "mirror": "flip" },
+  "tasks": { "defaultMode": "auto" },
   "web": { "enabled": true }
 }
 ```
@@ -242,7 +261,8 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 - `processors` holds the names the game registered in `ContentManager.initialise({ processors })`.
 - `web.port` is optional. Unset, each project gets a stable port from its path (4870–4969); the next free one up to +20 is used if it's taken. Projects created before 29 Oct 2026 have `"port": 4870` written in; delete it to get the per-project default.
 - `defaults.mirror`: `flip` (default) or `generate`, for new assets' east-facing directions (`atelier init --mirror`, `project_init { mirror }`).
-- `budgets` are enforced per session (see §2). Units without a `usdPerUnit` rate count as $0 against `perSessionUsd`, but `perSessionUnits` still caps them. `project_config_update` edits this file.
+- `budgets` are enforced per session (see §2). Units without a `usdPerUnit` rate count as $0 against `perSessionUsd`, but `perSessionUnits` still caps them. `perDayUsd` / `perDayUnits` cap the calendar day (local time) across sessions. `project_config_update` edits this file.
+- `tasks.defaultMode`: `auto` (default), `candidates` or `plan`, for tasks whose `policy.mode` is unset (§6.7).
 
 ### 6.2 `style/style-guide.json` (StyleGuide)
 
@@ -329,14 +349,14 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 | Table | Holds |
 | --- | --- |
 | `jobs` | One row per op (`gen_…`): asset, provider, kind (`character`, `animation`, `image`, `rotation`, `edit`, `remove-background`, `layers`, `tileset`, `skeleton`, `proxy`, `depth`), status (`pending`, `done`, `failed`, `cancelled`), and the `PendingOp` JSON (provider job ids with directions, character id, animation group, frame count, `target`). Synchronous ops are stored as `done` too, for history. |
-| `ledger` | One row per paid call: session, provider, op, asset, `amount` + `unit` (`usd`, `credits`, `generations`), estimated `usd` (null when there's no rate), `estimated` flag. |
+| `ledger` | One row per paid call: session, provider, op, asset, `amount` + `unit` (`usd`, `credits`, `generations`), estimated `usd` (null when there's no rate), `estimated` flag, and `task` (Phase 5: the task a claim was held for; the column is added to older databases on open). |
 | `sessions` | Session id, start time, pid. |
-| `human_requests` | `hum_…` rows: kind (`pick`, `review`, `mask`, `pose`), asset, status (`pending`, `done`, `cancelled`), title, payload, result. |
+| `human_requests` | `hum_…` rows: kind (`pick`, `review`, `mask`, `pose`), asset, status (`pending`, `done`, `cancelled`), title, payload (with `task` when made under a claim), result, and `watched_until`: a `job_wait` polling it pushes this a few seconds ahead, so the server knows whether a conversation is still waiting. |
 
 ```json
 { "id": "gen_…", "kind": "animation", "provider": "ludo", "animation": "walk",
   "jobs": [{ "jobId": "…", "direction": "south" }], "target": { "stage": "raw", "animation": "walk", "sheet": true },
-  "costRecorded": true, "request": { } }
+  "costRecorded": true, "task": "tsk_…", "request": { } }
 ```
 
 A pending op is written before polling starts, and `job_wait` (or `asset_collect`) resumes it, so a timeout never loses work. Phase 0's `assets/<id>/pending.json` files are imported into `jobs` the first time the DB opens, then deleted.
@@ -357,8 +377,10 @@ The cost is taken from the submit response when it's there, otherwise summed fro
 Each line looks like this:
 
 ```
-{ id, time, assetId?, op, provider?, endpoint?, request?, outputs?, note?, cost?, affectsExport? }
+{ id, time, assetId?, op, provider?, endpoint?, request?, outputs?, note?, cost?, affectsExport?, task? }
 ```
+
+`task` is set while the session holds a claim (§6.7), except on the web app's own edits (`web_edit`).
 
 The id is also appended to `asset.history`. Requests are stored with image payloads redacted. `cost` holds the provider's usage for generations.
 
@@ -410,6 +432,85 @@ The id is also appended to `asset.history`. Requests are stored with image paylo
 **Margins:** the skeleton endpoints need joints inside the image, and a stride can leave it (top-down, a heel reaches lower than a standing foot). `animate_from_skeleton` keeps joints 2 px inside the frame by padding the first frame with transparency, by one amount in all directions, recorded as `pad`. Normalising removes it. Guides are drawn with the same room.
 
 **Templates:** `walk-8` (contacts 0 and 4, left heel first), `run-6` (contacts 0 and 3; frames 2 and 5 have both feet off the ground) and `idle` (4 frames: the knees give and the arms settle). `skeleton_create` copies them into the file, so they can be edited like any motion.
+
+### 6.7 Tasks (`tasks/<id>/`, Phase 5, built)
+
+A task is work you ask Claude for. It's the reverse of a human request. You write it in the web app, it waits in a queue, and Claude does it in a later conversation ("Using Atelier, complete any queued tasks").
+
+| | Who asks | Who does it | Where it lives |
+| --- | --- | --- | --- |
+| Job (`gen_…`) | Claude | a provider | `jobs` in the DB |
+| Human request (`hum_…`) | Claude | you | `human_requests` in the DB |
+| Task (`tsk_…`) | you | Claude | `art/tasks/<id>/` (files) |
+
+```
+art/tasks/tsk_…/
+  task.json          Task
+  mask.png           area that may change: opaque, white = change (as masks/ today)          (drawn in Phase 6)
+  paintover.png      your rough paint, RGBA, the size of the frame it was painted on          (drawn in Phase 6)
+  refs/              images dropped onto the task (the Task page, as data URLs)
+```
+
+```json
+{
+  "version": 1,
+  "id": "tsk_…",
+  "rev": 4,
+  "kind": "edit",
+  "title": "Staff pops in on the w, n and nw walks",
+  "status": "queued",
+  "priority": 0,
+  "createdAt": "…", "updatedAt": "…",
+  "createdBy": "you",
+  "assetId": "hero",
+  "scope": { "stage": "frames", "animation": "walk", "directions": ["w", "n", "nw"], "frames": [3, 5] },
+  "instructions": "He holds the staff in his right hand on every frame. It must never appear mid-cycle.",
+  "annotations": [
+    { "id": 1, "type": "box", "at": "walk/w/3", "rect": { "x": 40, "y": 18, "width": 12, "height": 30 }, "note": "staff appears here" },
+    { "id": 2, "type": "pin", "at": "walk/w/3", "x": 44, "y": 40, "note": "this is the hand that holds it" },
+    { "id": 3, "type": "stroke", "at": "walk/n/4", "points": [[30, 20], [34, 12]], "arrow": true, "colour": "#ff3b30", "note": "tilt it this way" }
+  ],
+  "attachments": { "mask": "mask.png", "maskAt": "walk/w/3", "paintover": "paintover.png", "paintoverAt": "walk/w/3", "references": ["refs/staff.png"] },
+  "policy": { "mode": "auto", "maxUsd": 0.5 },
+  "dependsOn": [],
+  "claim": { "session": "ses_…", "pid": 4123, "at": "…" },
+  "baseline": { "walk/w": "gen_…", "walk/n": "gen_…", "walk/nw": "gen_…" },
+  "fromRequest": "hum_…",
+  "result": { "summary": "…", "generations": ["gen_…"], "requests": ["hum_…"], "usd": 0.12, "units": { "ludo:credits": 2.4 }, "at": "…" },
+  "thread": [{ "from": "you", "at": "…", "text": "…", "kind": "note" }, { "from": "claude", "at": "…", "text": "…", "kind": "question" }]
+}
+```
+
+- **`kind`** helps Claude and the Queue page; it isn't a dispatch table. Claude reads the whole task and picks the tools. The kinds are:
+  - `brief`: a new asset, from the brief form.
+  - `edit`: change existing frames, with notes, annotations, a mask and/or a paint-over.
+  - `regenerate`: redo an animation or a direction, with notes.
+  - `animate`: add an animation.
+  - `pose`: joints or a motion changed, so frames need redrawing.
+  - `variations`: more options to pick from.
+  - `note`: anything else, in words.
+- **`status`:** `draft → queued → claimed → review → done`, plus `blocked` and `cancelled`.
+  - `review` means Claude has finished. You accept it (→ `done`) or reopen it with a note (→ `queued`, and the thread grows).
+  - `blocked` means Claude needs an answer. The question is the last thread entry, and answering it re-queues the task.
+  - Tasks Claude creates start as `draft` unless you asked it to queue them.
+- **`scope`** says which part of the asset the task covers, from the whole asset down to a frame range of some directions. Frames are 1-based and inclusive, like mask requests and frame references (`frames:walk/w/3`). An unset animation leaves out variant animations, which follow their source.
+- **`priority`** is the queue position: lower first, then oldest. New tasks go to the end; the Queue page's drag sets 0, 1, 2…
+- **`thread`** entries have a `kind`: `note`, `question` (blocks the task), `plan` (plan mode; blocks it too), `answer` and `reopen` (yours; both queue it again), and `status` (Claude's summary on completion).
+- **`createdBy`**: `you` (the web app) or `claude` (`task_create`). **`fromRequest`**: the review whose Request changes made it.
+- **`at`** is a frame reference without the stage (the stage is `scope.stage`). Positions are in that frame's pixels; raw frames can be bigger than the canvas.
+- **`policy.mode`** sets how far Claude goes on its own. The default comes from `atelier.json` `tasks.defaultMode`.
+  - `auto`: generate, normalise and QA, then leave the result for review.
+  - `candidates`: stop at a pick. Claude generates variations and leaves a pick request linked to the task.
+  - `plan`: spend nothing. Claude writes a plan and an estimate in the thread and sets the task `blocked`.
+  - **`maxUsd`** caps one task: the estimate is checked before anything is submitted, and the ledger afterwards.
+- **`baseline`** records the generation each part of the scope came from when the task was claimed (the newest generation `asset_revert` can restore for that animation/direction). That makes rejecting a result one `asset_revert` per entry, which becomes one button on the task page in Phase 6. The claim also copies the scope's frames to `.atelier/snapshots/<id>/`, for the before/after on the Task page and from `task_complete`.
+- **`rev`** goes up on every write. A write that was based on an older `rev` is refused, because the web app and a Claude session can both write a task at the same time. Writes go to a temp file that is then renamed into place.
+- **`claim`** goes stale when its pid is no longer running (the same test as the web app registry), so a crashed session never holds a task: the next `task_claim` takes it over, with a warning.
+- **Tagging:** while a session holds a claim, every provenance entry and ledger row it writes carries `task: "tsk_…"`. History and the task's spend then list what was done for it, without every tool needing a `taskId` argument. With several claims (a batched run), an entry goes to the newest claim on its asset, else the newest claim. Pending ops carry the task too, so a cost recorded when `job_wait` collects later is still tagged. Human requests made under a claim store it in their payload, so `task_complete` lists them. The claim is checked against the file on every tag, so a task cancelled in the web app stops collecting at once.
+- **Dependencies:** `task_claim` refuses until every `dependsOn` task is in `review` or `done`.
+- **Who may change what:** the brief (kind, title, asset, scope, instructions, policy, dependencies, references) can be edited while the task is a draft, queued or blocked. Once claimed it's fixed; Claude writes only the thread and `result`.
+
+**Why files and not the DB** (decided 14 Nov 2026): a task is art direction, like `reviewNotes`. It's worth keeping in git next to what was made from it. The DB is gitignored and holds operational state that can be rebuilt or lost. A queue of a few dozen small JSON files is cheap to list.
 
 ---
 
@@ -847,6 +948,13 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | `export_cutout` | Local. Cuts a character into parts on its bones and bakes the skeleton's motions (`animations`, `directions`, `overlap`, `samples`, `remove`), stored on the asset so `export_asset` repeats it. Returns a sheet of the parts, the rest pose and the first motion. |
 | `normal_map` | Normal maps per frame (`method`, `strength`, `bevel`, `detail`, `relief`, `flipY`, `animations`, `remove`), stored on the asset, rebuilt by every normalise, exported as `<id>-normals.png`. `method: 'bevel'` is local and free; `'depth'` pays Replicate once per drawn frame and keeps the result (§7). Returns a sheet of the frame under three lights. |
 | `web_app` | The web app URL. |
+| `task_list` | Free. Claimable tasks by default (queued, or claimed by a stopped session), or `status` (one status, `open`, `all`), `assetId`, `limit`. In the queue's order: id, kind, asset, title, mode, cap, estimate (with its basis), dependencies, `ready`, and with `budgetUsd` whether each fits; a batch total of the ready ones. `budgetUsd` starts a run in this session capped at that spend (§2). |
+| `task_get` | The whole task as JSON (the brief, thread, result, claim, baseline, estimate), then images, each labelled: the scope's frames now; each annotated frame with its marks numbered (frames enlarged to about 512 px); the mask tinted over its frame (`maskAt`, else the scope's first frame); the paint-over alone and over its frame; the references. Missing files are listed, not fatal. |
+| `task_claim` | Refused while another live session holds it, while a dependency is unfinished, or when its estimate won't fit what's left of the run's budget. Records `baseline`, snapshots the scope and starts tagging. Says what the task's mode asks for next. |
+| `task_update` | `message` (thread), `block` (a question: blocked, claim let go), `plan` (plan mode: blocked for a go-ahead), `release` (back to the queue). |
+| `task_complete` | `summary` (and extra `generations` / `requests`): status `review`, `result` with the tagged generations, requests and spend, the claim let go. Returns a before/after sheet. |
+| `task_create` | A task from Claude: `draft` unless `queue: true` (only when the user asked). |
+| prompt `complete-queued-tasks` | `budgetUsd?`, `assetId?`, `limit?`, `tasks?` (ids). The processing protocol (§12, Phase 5). The server's `instructions` summarise the queue too, so "complete any queued tasks" works without the prompt. |
 
 **Conventions:**
 
@@ -856,7 +964,13 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 
 ### Planned
 
-Nothing is planned beyond the ideas in §12.
+| Phase | Tool | Notes |
+| --- | --- | --- |
+| 6 | `edit_image { paintover }` | Your paint is composited onto the raw frame and the edit is masked to the painted area, grown by a few px. The instruction is to make that area match the rest of the frame. OpenAI and Ludo take masks; PixelLab doesn't. |
+| 6 | `human_annotate` | A new request kind: Claude asks you to point at something on a frame. It uses the Phase 6 annotation editor and returns the annotations plus an overlay image. |
+| 6 | `annotate_frames` | Free. Claude (or `qa_report`) draws numbered boxes and notes on frames, to show you what it means. Reviews and task results can carry these. |
+| 7 | widgets on existing tools | `_meta.ui.resourceUri` on `contact_sheet`, `normalise_frames`, `preview_gif`, `qa_report`, `generate_variations`, `human_pick`, `human_review`, `task_list`, `usage_report`, `usage_balance`, `export_asset`. Their text and image content stays as it is (§12, Phase 7). |
+| 7 | app-only tools | `_meta.ui.visibility: ["app"]`, so they're hidden from the model and only widgets call them. `ui_frames` returns frames as data URLs for a scope, chunked. `ui_request_submit` is the same as `POST /api/requests/:id`. `ui_tasks_select` sets the order and selection for a run. `ui_state` lets a widget check whether what it shows has been superseded. |
 
 ---
 
@@ -868,9 +982,9 @@ Nothing is planned beyond the ideas in §12.
 - **Human-step protocol:**
   1. A `human_*` tool makes sure the web app is up, writes a `pending` request row and returns its URL (`/#/request/<id>`) straight away. It never waits: during a tool call the user sees nothing new, so waiting first hid the URL (QA: a 900 s wait had to be interrupted).
   2. Claude gives the user the URL and opens it in the built-in browser, then calls `job_wait`.
-  3. The person submits. The server applies the result (promotes the candidate; sets status, notes, pivot, baseline and attachment points, re-normalising if the geometry changed), records provenance, and marks the row `done`.
+  3. The person submits. The server applies the result (promotes the candidate; sets status, notes, pivot, baseline and attachment points, re-normalising if the geometry changed), records provenance, and marks the row `done`. A review answered with Request changes and notes after its `job_wait` stopped polling (`watched_until` has passed) also becomes a queued `edit` task; the result carries its id and the page says so.
   4. `job_wait { id }` returns the result and a contact sheet.
-- **API:** `GET /api/status | instances | balance | jobs | ledger | history | style | requests[/:id] | assets[/:id] | assets/:id/qa` (a mask request also carries the frame's `image` URL and, once done, the `mask` URL; a pose request carries `stills` and the skeleton's `motions`), `POST /api/requests/:id/preview` (a pose request: `{ direction, joints, motion }` → `{ frames, fps }`, the real retargeting on unsaved joints, so the client has no copy of it), `POST /api/requests/:id` (a pose is `{ poses: { <dir>: { <joint>: { x, y } } }, note? }`: every joint required; a mask is `{ mask: <PNG data URL>, note? }`: painted pixels are those with alpha > 127 and not black; saved opaque, white = change; refused if empty or the wrong size), `POST /api/requests/:id/cancel`, `PATCH /api/assets/:id`, `PATCH /api/style` (`promptPrefix`, `negative`, `notes`, `palette.enforce`, `references`, which must exist under `art/style/`; provider settings stay with `style_guide_update`; returns the same view as `GET`: the guide, the palette's colours, references and other images in `art/style/` with URLs, and a sample prompt), `POST /api/assets/:id/normalise`, `GET /files/<path under art/>`.
+- **API:** `GET /api/status | instances | balance | jobs | ledger | history | style | requests[/:id] | assets[/:id] | assets/:id/qa` (a mask request also carries the frame's `image` URL and, once done, the `mask` URL; a pose request carries `stills` and the skeleton's `motions`), `POST /api/requests/:id/preview` (a pose request: `{ direction, joints, motion }` → `{ frames, fps }`, the real retargeting on unsaved joints, so the client has no copy of it), `POST /api/requests/:id` (a pose is `{ poses: { <dir>: { <joint>: { x, y } } }, note? }`: every joint required; a mask is `{ mask: <PNG data URL>, note? }`: painted pixels are those with alpha > 127 and not black; saved opaque, white = change; refused if empty or the wrong size), `POST /api/requests/:id/cancel`, `PATCH /api/assets/:id`, `PATCH /api/style` (`promptPrefix`, `negative`, `notes`, `palette.enforce`, `references`, which must exist under `art/style/`; provider settings stay with `style_guide_update`; returns the same view as `GET`: the guide, the palette's colours, references and other images in `art/style/` with URLs, and a sample prompt), `POST /api/assets/:id/normalise`, `GET /files/<path under art/>`. Tasks (Phase 5): `GET /api/tasks?status=a,b&assetId=` (rows with estimate, readiness, live claim, thumbnail), `POST /api/tasks` (create as `you`, `status` draft or queued), `GET /api/tasks/:id` (plus file URLs, the scope's frames before (snapshot) and now, linked requests, tagged history, dependencies), `PATCH /api/tasks/:id` (the brief, with `rev`; 409 when it changed), `POST /api/tasks/:id/queue | cancel | accept | reopen | answer | note | refs`, `POST /api/tasks/order { ids }`, `GET /api/tasks/estimate?ids=`. A refused move is a 400. `GET /api/status` adds `tasks: { waiting, queued }`.
 - **Client:** `web/app.js`, Preact + htm through an import map (`/vendor/*.mjs` served from `node_modules`), hash routing, polling for status.
 
 | Page | Purpose | Status |
@@ -884,7 +998,13 @@ Nothing is planned beyond the ideas in §12.
 | Atlas preview | Reuses `preview.ts` | Not yet (open `exports/<id>/<id>.preview.html`) |
 | History | The latest 200 provenance entries, or an asset's (`#/history/<id>`, linked from the asset page), filtered by operation and text; ids are what `asset_revert` takes | Built (checked in a browser) |
 | Mask painter (`mask` request) | The raw frame at an integer zoom with a mask overlay: brush (size), erase (or Alt), whole sprite, invert, all, clear; overlay opacity; note; submit | Built (checked in a browser) |
-| Skeleton editor (`pose` request) | Each direction's still with its skeleton: drag joints, arrow keys to nudge, swap left and right, reset, play a motion on the unsaved pose; edited directions marked; note; save | Built (checked in a browser with real rest poses). Bone lengths and a keyframe timeline, in the original plan, aren't: `skeleton_animate` covers motions. |
+| Skeleton editor (`pose` request) | Each direction's still with its skeleton: drag joints, arrow keys to nudge, swap left and right, reset, play a motion on the unsaved pose; edited directions marked; note; save | Built (checked in a browser with real rest poses). Bone lengths and a keyframe timeline, in the original plan, aren't: `skeleton_animate` covers motions. Phase 6 makes it reachable from the Asset page and adds a keyframe strip. |
+| Queue | Queued for Claude (drag or arrows to set the order; tick a batch, give a budget, see its estimate and copy the prompt), Waiting for you, Drafts, Finished | Built (checked in a browser) |
+| Task | Write and edit a task (kind, asset, scope, instructions, references, mode, cap, dependencies), queue or cancel it, read and write the thread. Once Claude has finished: the result, spend, linked requests, before/after frames, Accept, or Reopen with a note. A blocked task shows the question or plan and takes an answer. Phase 6 adds the visual tools and Reject → revert | Built (checked in a browser); Phase 6 to come |
+| New asset brief | Assets page: id, kind, canvas, directions, mirror, description, references, the animations wanted, policy. Creates the record now (free) and queues a `brief` task | Phase 6 |
+| Asset page additions | **New task** from the current animation / direction / stage, and the frame when playback is paused. The **Annotate**, **Mask** and **Paint** tools. **Edit joints** opens the skeleton editor | New task built; tools Phase 6 |
+| Inbox | Two lanes. **Waiting for you**: human requests, and tasks in `review` or `blocked`. **Queued for Claude**: queued and claimed tasks. Recent requests below | Built |
+| History additions | A Task column linking each entry to the task it was done for | Built |
 
 ---
 
@@ -896,7 +1016,10 @@ Nothing is planned beyond the ideas in §12.
 | 1 | Ludo + OpenAI adapters, routing by `render`, SQLite job queue, budgets + cost ledger, `usage_report`, `quantise_palette`, `qa_walk_cycle`, web app (Dashboard, Inbox, Gallery, Asset), `human_pick` / `human_review` | One pixel and one painted character exported without hand-editing | **Gate passed** (1 Nov 2026): a PixelLab and a Ludo character, and an OpenAI prop, exported with no hand-editing and played in a game. |
 | 2 | Background removal, layer decomposition, object extraction, mask painter, deterministic variants, collision shapes, tilesets + tile-map export | Mockup → separated, exported props | **Built** (29 Oct 2026): Replicate adapter, `decompose_layers`, `extract_objects`, `human_mask` + mask painter; effects, variants, palette swaps, collision shapes; tilesets and tile-map export. The first live PixelLab tileset passed QA. **Gate passed** (1 Nov 2026): a real mockup split by Replicate, with four props and the background plate playing in a game. |
 | 3 | Skeleton format + editor, templates (`walk-8`, `run-6`, `idle`), `animate_from_skeleton`, `animate_from_keyframes`, skeleton overlay in QA | Two different characters share one walk animation and both pass QA | **Complete** (1 Nov 2026). Gate passed live, with two characters sharing one walk; `human_pose`, the skeleton editor and skeleton QA are built. `animate_from_keyframes` was built in Phase 1. |
-| 4 | Runtime cut-out skeletal animation via `@basementuniverse/animation`, normal maps, 2D → 3D proxy rotation | A cut-out character walks in a real game; a rotated character's directions line up | **Built** (1 Nov 2026). The cut-out half of the gate passed. The rotation half was judged by eye on one live character: details and scale agree between directions, but no style keeps a painted look, so `proxy` works and isn't the default (§9.2). `normal_map` has its `depth` method. 303 offline tests. |
+| 4 | Runtime cut-out skeletal animation via `@basementuniverse/animation`, normal maps, 2D → 3D proxy rotation | A cut-out character walks in a real game; a rotated character's directions line up | **Complete** (1 Nov 2026; confirmed 14 Nov). The cut-out half of the gate passed in a game. The rotation half was judged by eye on one live character: details and scale agree between directions, so the directions line up, but no style keeps a painted look, so `proxy` works and isn't the default (§9.2). `normal_map` has its `depth` method. Every step is built, tested and in the guide; what's left are ideas, not gaps. |
+| 5 | Task queue: the task format (§6.7), `task_*` tools, the `complete-queued-tasks` prompt, Queue and Task pages, New task from the Asset page, Request changes → task, cost estimates, per-run and per-day budgets | Tasks queued in `atelier web` with no conversation running are done by one prompt, within its budget; one is accepted, one reopened and finished in a second run | **Built** (14 Nov 2026). Every step, offline-tested (13 task tests, 360 in all) and the pages checked in a browser. The gate needs a live run with Claude and provider credit. |
+| 6 | Visual tasks: annotations, masks and paint-overs on frames, `edit_image { paintover }`, pose and motion tasks, the new-asset brief, before/after review with one-click revert, `human_annotate`, `annotate_frames` | A paint-over fix, a pose change and a brief with a reference image, queued and done with no words beyond the prompt, then accepted (or reverted) in the web app | Scoped |
+| 7 | MCP Apps: host check, `ui://` resources and their build, frame viewer, candidate picker, review card, queue plan, spend meters, export preview; text fallback kept | Variations picked, reviewed and previewed inline in Claude Desktop with no browser; the same flow still works where widgets don't render | Scoped |
 
 ### The Phase 1 gate (passed 1 Nov 2026)
 
@@ -959,6 +1082,132 @@ Estimates were good on all eight live views, so the editor is a small one: dragg
 
 **Ideas noticed while building 4:** attachment points on cut-outs (a held sword as one more part, on the hand's bone); blending from one motion to the next; per-frame attachment points from the same baked tracks; a lit preview page with a light that follows the mouse; normals for cut-out parts.
 
+### How you work with Atelier today (analysis, 14 Nov 2026)
+
+Today there are three ways to drive Atelier:
+
+1. **You → Claude, in words.** Anything that costs money or needs judgement starts with a message, which Claude turns into tool calls. Claude writes the prompt, picks the provider and settings, normalises, runs QA and reports back, one conversation at a time.
+2. **Claude → you, through requests.** `human_pick`, `human_review`, `human_mask` and `human_pose` write a `hum_…` row and return a URL. Claude opens it in the built-in browser and calls `job_wait`. The person submits, and the server applies the result. Only Claude can start one of these: the mask painter and the skeleton editor can't be reached any other way.
+3. **You → files, directly.** The Asset and Style guide pages change the pivot, baseline, attachment points, fps, mode, contacts, status and style wording, and can re-normalise and run QA. All of that is free, immediate and recorded in provenance, with or without a conversation (`atelier web`).
+
+**What's missing:**
+
+- **You can't hand Claude visual feedback unless it asks for it.** A problem you can see has to go into words ("the staff pops in on frames 3–5 of w, n and nw"), and Claude then has to find those frames again. That's slow and loses detail. The tools that would show it exactly (mask, pose, a pointer) are only open while Claude is waiting.
+- **Feedback given with no conversation waiting goes nowhere.** Notes for Claude can only be written in a review request. If you answer one after the conversation has stopped waiting, Request changes still stores `reviewNotes` and sets the status to `draft`, but nothing picks the notes up. Outside a request, the Asset page has nowhere to leave notes at all.
+- **Work is serial.** You can't look through a game's assets, line up a session's worth of changes, and hand them over in one go.
+- **The chat → browser → chat round trip** happens for every pick and review. The QA logs show it going wrong (a review link that never appeared, a review waiting on another project's port). The registry and Inbox fixed those, but every pick still needs the hop.
+- **Cost is only visible after it's spent,** unless you ask first. Budgets are per process, so a cap holds only while one server runs (Phase 4 follow-ups).
+
+**Principles for Phases 5–7:**
+
+- **Every action goes one of three ways.** If it's free and deterministic, the web app applies it now, as it already does. If it needs judgement or money, it becomes a task for Claude. If Claude needs you, it becomes a human request, as today. The UI never queues what it could do at once. For example, moving joints is applied straight away, and only the redraw is queued.
+- **Tasks carry pictures, not only words.** Annotations, masks, paint-overs, poses and references all travel with the task, and `task_get` draws them, so Claude sees what you saw.
+- **You choose the autonomy and the spend.** Autonomy is set per task (`policy`), and spend per task and per run (the prompt's budget).
+- **Nothing is lost or left hanging.** Claims expire, baselines make every result revertible, and provenance points back to the task.
+- **Widgets add to the tools; they don't replace anything.** Every tool keeps its text and image results, and the web app keeps working in hosts that don't render MCP Apps.
+
+### Phase 5: the task queue
+
+**Built 14 Nov 2026.** All five steps below, as designed, with these choices made while building:
+
+- Tasks are files, checked in (§2 "Tasks"); `rev` refusals are HTTP 409 in the web app. Claims, baselines and before/after snapshots are as §6.7 says.
+- **Estimates** key the ledger by job kind (joined through `gen_id` to `jobs`), not by the ledger's `op`, which is sometimes the tool's name and sometimes the job's kind. Cost per direction is a row's amount over the distinct directions of its jobs. The work behind a task kind is a guess for pricing only (an edit is one job per frame in scope; regenerate is an animation per direction, or a still plus rotations; animate and pose an animation per direction, pose on PixelLab; variations four images; a brief a still plus rotations). List prices are the ones documented in §9 (Ludo's credits, OpenAI's per-image figures, Replicate's table, PixelLab's skeleton animations); others say "unknown". The provider is the one that drew the asset before, else the routed one.
+- **The run budget** lives on the `Project` (one session) and starts when `task_list` gets `budgetUsd`; calling it again with the same budget doesn't restart it. `task_claim` refuses a task whose estimate won't fit; `assertBudget` refuses any paid call past it. Tasks without a USD figure (credits with no `usdPerUnit`) are listed as unpriced.
+- **Request changes** with nobody waiting creates the task always, queued (§2).
+- The Queue page copies plain words ("Using Atelier, complete the queued tasks … within a budget of $2.") rather than the prompt's name, since not every client lists MCP prompts.
+
+**Not live-tested yet:** the gate below needs a Claude conversation working a real queue with provider credit.
+
+**Steps:**
+
+1. **Format and storage.** The schema in §6.7, `Project.tasks()` IO (atomic writes, the `rev` check), claims with pid liveness, and `task` on provenance entries and ledger rows (a new ledger column, migrated).
+2. **Tools and prompt.** The `task_*` tools, the `complete-queued-tasks` MCP prompt, and server `instructions` that describe the queue, so "complete any queued tasks" works without the prompt too.
+3. **Web app.**
+   - The Queue and Task pages, and the two-lane Inbox.
+   - **New task** on the Asset page, filled in from the animation, direction and frame you're looking at.
+   - **Request changes.** If a conversation is still waiting on the review request (`job_wait`), it works as now. If nothing is waiting any more, it also creates an `edit` task with your notes, scoped to the asset, so the feedback is picked up. Telling the two apart needs `job_wait` to mark the request as watched while it polls.
+4. **Estimates.** `estimateCost(op, provider, shape)` is the median of recent ledger rows for the same op and provider, scaled by directions × frames where the unit is per image. It falls back to list prices (OpenAI's table, `REPLICATE_PRICES`) and then to "unknown". It is shown per task and per batch, and always labelled as an estimate.
+5. **Budgets that outlast a process.** `budgets.perDayUsd` and `perDayUnits` are summed from the ledger, so they hold across restarts. The prompt's `budgetUsd` caps one run. A run stops submitting once the next task's estimate would go over, and says so.
+
+**Processing protocol** (the text of the prompt, roughly):
+
+1. **Plan.** Call `task_list`. Order by the queue's order, then age. Respect `dependsOn` and skip claimed or blocked tasks. Add up the estimates. If the batch is over budget, say which tasks fit, and do those.
+2. **Work.** For each task: `task_claim`, then `task_get` and look at the images, then do the work with the normal tools, then normalise, QA, and `task_complete` with a summary.
+   - `candidates`: stop at a pick request linked to the task.
+   - `plan`: write the plan and the estimate, then set the task `blocked`.
+   - **A question:** `task_update` → `blocked`, then move on. Don't ask in chat mid-run, because you may not be there.
+   - **Batching:** submit every task's provider jobs first, then collect. Rate limits (Ludo's waits of several minutes) then overlap instead of adding up.
+3. **Report.** Say what's waiting for review, what's blocked and why, and the spend against the budget. Give the Queue page URL.
+
+**Gate:** On a scratch project, with no conversation running, queue three tasks in `atelier web`: a regenerate with notes, an animation to add, and a `plan` task. One "complete queued tasks" prompt with a budget does the first two within it and writes a plan for the third. You accept one result and reopen the other with a note, and a second run finishes it. Every generation in History links to its task.
+
+### Phase 6: visual tasks
+
+**Steps:**
+
+1. **Annotation layer.** Pins, boxes and freehand strokes or arrows, each with a note, on the asset viewer (same pan and zoom, with shortcuts that sit beside V/Z/H). A frame-range and direction picker covers notes like "frames 3–5, and the same in n and nw". `task_get` draws the annotations back as numbered overlays.
+2. **Mask and paint.** Move `MaskPainter` out of the request page into a component that tasks use too. Add a paint brush with the style guide's palette as swatches, an eyedropper, layer opacity, and onion skin of the neighbouring frames while painting. Then build `edit_image { paintover }` and try it live on OpenAI and Ludo: record which keeps the style, and how much the mask should grow.
+3. **Poses and motions.**
+   - The skeleton editor opens from the Asset page. Saving applies the joints straight away (free, as `human_pose` does), then offers to queue a `pose` task for the animations its `redraw` list names.
+   - A keyframe strip edits one motion (the "keyframe timeline" from the original plan) through `setMotion`, then offers to queue the redraw.
+4. **New asset brief.** The record is created at once, with canvas presets taken from existing assets and references dropped into the task's `refs/` (or `art/style/refs/` for style references). The animations wanted are given as name, frames, fps and beats, or as a skeleton motion. The generation is queued as a `brief` task.
+5. **Reviewing results.** A task in `review` shows before and after for its scope (a slider and onion skin), playback and the QA result. **Accept**, **Reopen** (a note, plus annotations), or **Reject**, which reverts to `baseline` with `asset_revert`.
+6. **Both directions.** `human_annotate` lets Claude ask you to point at something. `annotate_frames` lets Claude, or `qa_report`'s flags, draw on frames to show you.
+
+**Gate:** On a real character, queue a paint-over fix and a pose change → redraw, plus a new-asset brief with a reference image. One "complete queued tasks" does all three with no other words. All three are then accepted in the web app, or one is reverted with one click.
+
+### Phase 7: MCP Apps (interactive widgets)
+
+**What they are** (checked 14 Nov 2026, §15):
+
+- MCP Apps is an official MCP extension (`io.modelcontextprotocol/ui`, stable spec 2026-01-26).
+- A tool names a `ui://` resource in `_meta.ui.resourceUri`. The resource is one HTML document (`text/html;profile=mcp-app`), which the host renders in a sandboxed iframe and hands the tool's input and result.
+- Over postMessage, the view can call the server's tools (the host proxies the call), update the model's context, send a message as the user, open a link, and ask for another display mode.
+- Tools with `_meta.ui.visibility: ["app"]` are hidden from the model and callable only by views.
+- The CSP blocks everything by default. `_meta.ui.csp` lists the domains a view may load from.
+- The SDK is `@modelcontextprotocol/ext-apps`: `registerAppTool` and `registerAppResource` on the server, and the `App` class in the view.
+- **Hosts:** Claude on the web and Claude Desktop render them. Claude Desktop runs local stdio servers from `claude_desktop_config.json`, and that is how the official examples are connected. Claude reports `inline` in the conversation, and `fullscreen` in the side panel or full screen. Claude Code returns the text result only.
+
+**Where Atelier is used decides the priority.** If most Atelier work happens in a surface that doesn't render widgets, the web app and the queue stay the main way in. That's why Phase 5 comes first. Step 1 checks the surfaces actually in use.
+
+**Design:**
+
+- **Widgets are for short interactions in the conversation.** Deep editing stays in the web app, or later a widget in the side panel (fullscreen), reusing the Phase 6 components.
+- **Data, not URLs.** The iframe runs on a Claude sandbox origin behind a deny-by-default CSP. Loading frames from `http://127.0.0.1:<port>` would need CSP entries and depends on the browser's rules for private-network requests. So widgets get frames as data URLs: in `structuredContent` for small sets, and through `ui_frames` in chunks for large ones. "Open in the web app" stays available as a link.
+- **Build.** The web client has no build step, but a `ui://` resource must be one self-contained document. Two options:
+  - (a) Put it together when serving: the server inlines preact, htm and the widget module.
+  - (b) A build step for widgets only, with esbuild (already installed through vite).
+
+  Try (a) in the step 1 spike, and fall back to (b). Either way, move the viewer, gallery and review controls into modules that `web/app.js` and the widgets both import.
+- **Fallback.** Tools keep their content blocks, and add `structuredContent` for the view. The server checks whether the client declared the extension. A `human_pick` in a host with widgets returns the picker and needs no browser. Anywhere else, it returns the URL as today.
+- **Human steps without `job_wait`.** With a widget, Claude ends its turn after the tool ("pick one above"). Your click calls `ui_request_submit`, which runs the same code as the web app's submit. It then puts the result in the model's context and sends a short message ("Picked #3") so Claude carries on. Nothing blocks, and there's no browser hop.
+- **Old widgets.** A widget from earlier in the conversation can show stale state, such as candidates already picked. Each one checks `ui_state` when it loads and disables itself if what it shows has been superseded.
+- **Caching.** Claude Desktop is reported to cache `ui://` resources until it restarts. Put a content hash in the resource URI (`ui://atelier/viewer-<hash>.html`) so every build is fetched fresh.
+
+**Steps:**
+
+1. **Spike** (about an hour). One viewer widget on `contact_sheet`, in each surface Atelier is used from. Check whether it renders, the build option, data-URL images under the default CSP, and the size limits. Write down what was found under this phase, as the live runs were for providers in §9.
+2. **Frame viewer, read-only.** On `contact_sheet`, `normalise_frames`, `preview_gif` and `qa_report`: playback per animation and direction, zoom, pivot and baseline overlays, and QA flags on the frames they concern.
+3. **Candidate picker.** On `generate_variations` and `human_pick`. Also on `extract_objects { dryRun }`, to choose which objects to keep (the "layer picker" idea from Phase 2).
+4. **Review card.** On `human_review`: play, then Approve, Request changes or Reject with notes. Geometry edits stay in the web app, behind a link.
+5. **Queue plan.** On `task_list` at the start of a run: the batch with its estimates and checkboxes, and a budget field. **Run selected** sends the selection. This is where Phase 5 and Phase 7 meet.
+6. **Spend meters** on `usage_report` and `usage_balance`. An **export preview** on `export_asset`: the real `@basementuniverse` packages, inlined into the resource rather than loaded from unpkg, play the sprite. This is also the Phase 1 leftover Atlas preview, shared with the web app.
+7. **Later, only if 2–5 work well:** the mask painter, skeleton editor and annotation tools as side-panel widgets.
+
+**Gate:** In Claude Desktop, generate variations, pick one inline, review inline and preview the export inline, with no browser. The same flow still works in a host without widgets (Claude Code), through URLs and text.
+
+**Development:** MCP Inspector shows resources but doesn't fully render apps. The ext-apps repo's `basic-host` does. The ext-apps skills plugin helps in Claude Code (`/plugin marketplace add modelcontextprotocol/ext-apps`, then install `mcp-apps`).
+
+### Ideas noticed while scoping 5–7
+
+- **Standing direction notes.** Notes pinned to an asset or to the style guide ("the staff is always in his right hand") that go into every prompt for it. Accepting a task could offer to keep its lesson as one.
+- **Task templates.** Saved instructions you reuse, such as "our walk: 8 frames, contacts 0 and 4, these beats".
+- **Unattended runs.** The prompt run nightly with a budget, by a scheduled Claude session that can reach the local server or by Claude Code's non-interactive mode behind an `atelier work` command. Results wait in the Queue for review.
+- **Run now** in the web app, for tasks that need no judgement (a masked edit with its instruction written), through `runOp` with no Claude involved. Only once the per-day budget is in place.
+- **Browser notifications** (the Notification API) when a task reaches `review` or `blocked` while the web app is open.
+- **QA → task.** A "fix this" button next to each `qa_report` issue on the Asset page, which queues a task scoped to the flagged frames with the issue as an annotation.
+- **Elicitation.** MCP elicitation for small confirmations, such as a budget. Hosts support it unevenly, so nothing should depend on it.
+
 ---
 
 ## 13. Engineering conventions
@@ -973,6 +1222,8 @@ Estimates were good on all eight live views, so the editor is a small one: dragg
 - **Network failures must not lose paid work.** Provider requests go through `fetchWithRetry` (`providers/provider.ts`): idempotent requests retry on any network error, POSTs only when the connection never opened (`NetworkError.sent === false`), so a paid request is never sent twice. `pollJobs` treats network errors, 429s (honouring `Retry-After`/`retry_after`) and 5xx as transient: an op that can't be polled stays pending with the reason, and `collectPending` never throws for a submitted op. Multi-request ops use `submitEach`, which keeps the requests already sent when a later one fails. (QA: a PixelLab outage turned submitted jobs into tool errors.)
 - **Pixel exactness matters.** Use the RGBA helpers in `image/raw.ts` (blit, flips, bbox) rather than `sharp` compositing when offsets can be negative or exact placement matters.
 - **Paths:** tool inputs are relative to the game project root, and output messages use `project.rel()`.
+- **A task's `instructions`, annotations and attachments are the user's** (Phase 5). Claude never rewrites them. It writes in the thread and in `result`.
+- **Widgets hold no state of their own** (Phase 7). Anything a widget changes goes through a tool, into the same files and DB as the web app, so the conversation, the web app and the widget always agree.
 - **TypeScript 7** (`tsc` 7.0.2) builds the project. If tooling misbehaves, pinning `typescript@5` is fine.
 
 ---
@@ -984,6 +1235,9 @@ Estimates were good on all eight live views, so the editor is a small one: dragg
 - Web app in-process vs. separate: in-process is built, and `atelier web` covers the "no MCP server running" case. Two MCP servers for the same game would both try to serve it; the second takes the next port.
 - Palette enforcement for painted styles: `warn` is probably right; `quantise` is better suited to pixel art.
 - Replicate: what the safety filter's dropped layers hold (§9.4). The ledger's prices haven't been compared with the billing page.
+- ~~Tasks (Phase 5): files or DB rows; attachments checked in; the default `policy.mode`; whether Request changes with nobody waiting always makes a task.~~ Decided when building (§2 "Tasks"): files, attachments checked in, `auto`, always. Revisit the attachments if paint-overs turn out large.
+- MCP Apps (Phase 7): which Claude surfaces is Atelier used from (Desktop chat, Desktop's Code mode, other sessions)? Widgets only help where they render. Step 1 answers this.
+- MCP Apps: build the `ui://` documents when serving them, or with an esbuild step? Do data-URL images and inlined module scripts pass Claude's sandbox CSP?
 
 ## 15. References
 
@@ -994,3 +1248,5 @@ Estimates were good on all eight live views, so the editor is a small one: dragg
 - OpenAI Images API: https://developers.openai.com/api/reference/cli/resources/images · pricing: https://developers.openai.com/api/docs/pricing
 - Qwen-Image-Layered: https://replicate.com/qwen/qwen-image-layered
 - Game components: `~/Projects/game-components` (`animation`, `content-manager`, `sprite`, `texture-atlas`, `tile-map`)
+- MCP Apps: https://modelcontextprotocol.io/docs/extensions/apps · spec https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx · SDK docs https://apps.extensions.modelcontextprotocol.io/api/
+- MCP Apps in Claude: https://claude.com/docs/connectors/building/mcp-apps/getting-started · display modes https://claude.com/docs/connectors/building/mcp-apps/display-modes · design guidelines https://claude.com/docs/connectors/building/mcp-apps/design-guidelines

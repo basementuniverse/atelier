@@ -242,7 +242,7 @@ export async function proxyRotation(project: Project, providers: Providers, opts
   assertBudget(project, client.name, {
     amount: (hasModel() ? 0 : LUDO_MODEL_CREDITS[model] + (needsRedraw ? LUDO_READY_IMAGE_CREDITS : 0)) + stillsCredits,
     unit: 'credits',
-  });
+  }, asset.id);
 
   if (!hasModel()) {
     const source = opts.image ? await asPng(input) : await largestSource(project, asset, input, warnings, PROXY_SOURCE_ADVICE);

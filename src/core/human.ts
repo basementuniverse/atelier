@@ -11,6 +11,7 @@ import { JOINTS, fitRest, motionJoints, type Joints } from './skeleton.js';
 import { Vec2, type RestPose } from './schema.js';
 import { alphaBBox, blank, decode, encode, imageSize } from '../image/raw.js';
 import { z } from 'zod';
+import { taskFromReview } from './tasks.js';
 
 /**
  * Human-in-the-loop steps. A human_* tool writes a pending request and returns
@@ -53,6 +54,20 @@ const PosePreview = z.object({
   motion: z.string(),
 });
 
+/** The task this session is working on for the asset, stored on the request so the task's result can list it */
+const taskOf = (project: Project, assetId: string) => {
+  const task = project.taskFor(assetId);
+  return task ? { task } : {};
+};
+
+/** How long a job_wait poll counts as someone waiting: a little longer than one poll */
+const WATCH_MS = 5000;
+
+/** Whether a conversation is still waiting for this request (a job_wait polled it within the last few seconds) */
+export function isWatched(req: HumanRequest, at = Date.now()): boolean {
+  return !!req.watchedUntil && Date.parse(req.watchedUntil) > at;
+}
+
 export function requestUrl(baseUrl: string, req: { id: string }): string {
   return `${baseUrl.replace(/\/$/, '')}/#/request/${req.id}`;
 }
@@ -77,6 +92,7 @@ export function createPickRequest(project: Project, opts: { assetId: string; gen
       candidates: set.files.map(f => project.rel(f)),
       target: set.target,
       prompt: opts.prompt,
+      ...taskOf(project, opts.assetId),
     },
   });
 }
@@ -88,7 +104,7 @@ export function createReviewRequest(project: Project, opts: { assetId: string; t
     kind: 'review',
     assetId: asset.id,
     title: opts.title ?? `Review ${asset.id}`,
-    payload: { focus: opts.focus, statusBefore: asset.status },
+    payload: { focus: opts.focus, statusBefore: asset.status, ...taskOf(project, asset.id) },
   });
 }
 
@@ -113,7 +129,7 @@ export async function createMaskRequest(
     kind: 'mask',
     assetId: asset.id,
     title: opts.title ?? `Paint the area to change on ${asset.id} (${animation}/${direction}${frame > 1 ? ` #${frame}` : ''})`,
-    payload: { image: project.rel(file), animation, direction, frame, width: size.width, height: size.height, focus: opts.focus },
+    payload: { image: project.rel(file), animation, direction, frame, width: size.width, height: size.height, focus: opts.focus, ...taskOf(project, asset.id) },
   });
 }
 
@@ -153,7 +169,7 @@ export async function createPoseRequest(
     kind: 'pose',
     assetId: asset.id,
     title: opts.title ?? `Place the joints of ${asset.id}`,
-    payload: { skeleton: skeleton.id, poses, motion: opts.motion, focus: opts.focus },
+    payload: { skeleton: skeleton.id, poses, motion: opts.motion, focus: opts.focus, ...taskOf(project, asset.id) },
   });
 }
 
@@ -282,6 +298,11 @@ export async function submitRequest(project: Project, id: string, input: unknown
       affectsExport: affectsExport(changedPaths(asset, updated)),
     });
     result = { ...r, renormalised };
+    // nobody is waiting for these notes any more: queue them as a task so the next run picks them up
+    if (r.decision === 'changes' && r.notes?.trim() && !isWatched(req)) {
+      const task = taskFromReview(project, { assetId: asset.id, notes: r.notes.trim(), requestId: req.id });
+      result.task = task.id;
+    }
   }
 
   project.db().finishRequest(id, 'done', result);
@@ -299,6 +320,8 @@ export async function waitForRequest(project: Project, id: string, timeoutSec: n
     const req = project.db().request(id);
     if (!req) throw new Error(`No request ${id}`);
     if (req.status !== 'pending' || Date.now() + pollMs > deadline) return req;
+    // a conversation is waiting: Request changes goes to it rather than to the task queue
+    project.db().watchRequest(id, new Date(Date.now() + pollMs + WATCH_MS).toISOString());
     await new Promise(r => setTimeout(r, pollMs));
   }
 }

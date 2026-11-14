@@ -142,11 +142,13 @@ Budgets live in each game's `art/atelier.json` and apply per session (one MCP se
 "budgets": {
   "perSessionUsd": 3,
   "perSessionUnits": { "ludo:credits": 100, "pixellab:generations": 30 },
-  "usdPerUnit": { "ludo:credits": 0.02 }
+  "usdPerUnit": { "ludo:credits": 0.02 },
+  "perDayUsd": 5,
+  "perDayUnits": { "ludo:credits": 200 }
 }
 ```
 
-`usdPerUnit` turns Ludo credits (and PixelLab subscription generations, if you like) into dollars for the USD cap and the dashboard. Work the value out from your plan's price ÷ credits. Once a cap is reached, paid calls are refused until you raise it or restart the server.
+`usdPerUnit` turns Ludo credits (and PixelLab subscription generations, if you like) into dollars for the USD cap and the dashboard. Work the value out from your plan's price ÷ credits. Once a cap is reached, paid calls are refused until you raise it or restart the server. `perDayUsd` and `perDayUnits` are optional caps per calendar day, added up from the ledger, so they hold across restarts: set them if you'll run the [task queue](guide/9-tasks.md) unattended.
 
 ## 5. Prepare a game project
 
@@ -345,7 +347,7 @@ Then restart the MCP server: restart Claude Code, or toggle the server in Deskto
 | "may or may not have reached …" | The connection dropped while a paid request was being sent, so Atelier didn't resend it. Check the provider's site (or `usage_balance`) before asking for it again. |
 | Review/pick page shows nothing waiting | You're probably looking at another game's web app. Use the project switcher at the top, or open the URL Claude gave you. |
 | "Still running" | Normal for slow jobs. Ask Claude to run `job_wait` for the job (or the asset). |
-| "Budget reached for this session" | Raise `budgets` in `art/atelier.json` (Claude: `project_config_update`) or restart the MCP server. The dashboard shows what was spent. |
+| "Budget reached" | Raise `budgets` in `art/atelier.json` (Claude: `project_config_update`) or restart the MCP server. The dashboard shows what was spent. |
 | `Ludo … HTTP 403` | The Ludo plan has no API access (Pro or Studio only). |
 | `OpenAI … HTTP 400` mentioning background | The model rejects transparent backgrounds; set `providerStyle.openai.model` to a 2.5 model. |
 | `OpenAI … HTTP 403` | The organisation isn't verified for GPT image models yet. |
