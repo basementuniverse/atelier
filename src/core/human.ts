@@ -8,8 +8,10 @@ import { DEFAULT_STAND_ANIMATION, normaliseAsset } from './ops.js';
 import { directionsToGenerate } from './directions.js';
 import { cameraPitch, resolveSkeleton, stillOf } from './rig.js';
 import { JOINTS, fitRest, motionJoints, type Joints } from './skeleton.js';
-import { Vec2, type RestPose } from './schema.js';
-import { alphaBBox, blank, decode, encode, imageSize } from '../image/raw.js';
+import { Annotation, SkeletonAnimation, Vec2, type RestPose } from './schema.js';
+import { alphaBBox, decode, imageSize } from '../image/raw.js';
+import { normaliseMask } from '../image/markup.js';
+export { normaliseMask } from '../image/markup.js';
 import { z } from 'zod';
 import { taskFromReview } from './tasks.js';
 
@@ -46,12 +48,6 @@ export const PoseResult = z.object({
   /** direction → joint label → position in the still's pixels */
   poses: z.record(z.string(), z.record(z.string(), Point)),
   note: z.string().optional(),
-});
-
-const PosePreview = z.object({
-  direction: z.string(),
-  joints: z.record(z.string(), Point),
-  motion: z.string(),
 });
 
 /** The task this session is working on for the asset, stored on the request so the task's result can list it */
@@ -141,21 +137,33 @@ export type PoseStart = { image: string; animation: string; size: { width: numbe
  * direction with no rest pose yet starts from a typical body fitted to the
  * sprite, so the request works before any skeleton_estimate.
  */
-export async function createPoseRequest(
+/**
+ * Where each direction's joints start in the skeleton editor: the rest pose,
+ * or for a direction with none yet a typical body fitted to the sprite.
+ */
+export async function poseStarts(
   project: Project,
-  opts: { assetId: string; skeletonId?: string; animation?: string; directions?: string[]; motion?: string; title?: string; focus?: string }
-): Promise<HumanRequest> {
+  opts: { assetId: string; skeletonId?: string; animation?: string; directions?: string[]; skipMissing?: boolean }
+): Promise<{ skeleton: string; poses: Record<string, PoseStart>; missing: string[] }> {
   const asset = project.asset(opts.assetId);
   const skeleton = resolveSkeleton(project, asset, opts.skeletonId);
   const directions = directionsToGenerate(asset, opts.directions);
   if (!directions.length) throw new Error(`None of those directions belong to "${asset.id}" (${asset.directions.join(', ')}).`);
-  if (opts.motion && !skeleton.animations[opts.motion]) throw new Error(`Skeleton "${skeleton.id}" has no animation "${opts.motion}"`);
   const pitch = cameraPitch(project);
   const poses: Record<string, PoseStart> = {};
+  const missing: string[] = [];
   for (const direction of directions) {
     const rest = asset.rig?.rest[direction];
     const animation = rest?.animation ?? opts.animation ?? asset.defaultAnimation ?? DEFAULT_STAND_ANIMATION;
-    const file = stillOf(project, asset, animation, direction);
+    let file: string;
+    try {
+      file = stillOf(project, asset, animation, direction);
+    } catch (e) {
+      // the web app's editor poses what it can, and says what's missing
+      if (!opts.skipMissing) throw e;
+      missing.push(direction);
+      continue;
+    }
     if (rest) {
       poses[direction] = { image: project.rel(file), animation, size: rest.size, joints: rest.joints, source: rest.source };
       continue;
@@ -164,35 +172,71 @@ export async function createPoseRequest(
     if (!box) throw new Error(`${project.rel(file)} is empty.`);
     poses[direction] = { image: project.rel(file), animation, size: await imageSize(file), joints: fitRest(box, direction, pitch), source: 'new' };
   }
+  if (!Object.keys(poses).length) throw new Error(`"${asset.id}" has no still to pose in any direction (${missing.join(', ')}): generate its still poses first.`);
+  return { skeleton: skeleton.id, poses, missing };
+}
+
+/**
+ * Ask the user to place a character's joints on each direction's still. A
+ * direction with no rest pose yet starts from a typical body fitted to the
+ * sprite, so the request works before any skeleton_estimate.
+ */
+export async function createPoseRequest(
+  project: Project,
+  opts: { assetId: string; skeletonId?: string; animation?: string; directions?: string[]; motion?: string; title?: string; focus?: string }
+): Promise<HumanRequest> {
+  const asset = project.asset(opts.assetId);
+  const { skeleton, poses } = await poseStarts(project, opts);
+  if (opts.motion && !project.skeleton(skeleton).animations[opts.motion]) throw new Error(`Skeleton "${skeleton}" has no animation "${opts.motion}"`);
   return project.db().addRequest({
     id: newId('hum'),
     kind: 'pose',
     assetId: asset.id,
     title: opts.title ?? `Place the joints of ${asset.id}`,
-    payload: { skeleton: skeleton.id, poses, motion: opts.motion, focus: opts.focus, ...taskOf(project, asset.id) },
+    payload: { skeleton, poses, motion: opts.motion, focus: opts.focus, ...taskOf(project, asset.id) },
   });
 }
 
+const PosePreview = z.object({
+  direction: z.string(),
+  joints: z.record(z.string(), Point),
+  motion: z.string(),
+  /** an edited motion that isn't saved yet (the keyframe strip), played instead of the saved one */
+  draft: SkeletonAnimation.optional(),
+});
+
 /** A motion played on joints that haven't been saved yet: what the editor shows while dragging */
-export function posePreview(project: Project, req: HumanRequest, input: unknown): { frames: Joints[]; fps: number } {
-  const { direction, joints, motion: name } = PosePreview.parse(input);
-  const skeleton = project.skeleton(String(req.payload.skeleton));
-  const motion = skeleton.animations[name];
+export function previewPose(project: Project, skeletonId: string, input: unknown): { frames: Joints[]; fps: number } {
+  const { direction, joints, motion: name, draft } = PosePreview.parse(input);
+  const skeleton = project.skeleton(skeletonId);
+  const motion = draft ?? skeleton.animations[name];
   if (!motion) throw new Error(`Skeleton "${skeleton.id}" has no animation "${name}"`);
   return { frames: motionJoints(skeleton, motion, joints, { pitch: cameraPitch(project), direction }), fps: motion.frames / motion.duration };
 }
 
-/** Save the poses that changed (and any that were new), as `source: human` */
-function applyPoses(project: Project, req: HumanRequest, input: unknown): Record<string, unknown> {
-  const r = PoseResult.parse(input);
-  const starts = req.payload.poses as Record<string, PoseStart>;
-  const assetId = req.assetId!;
+export function posePreview(project: Project, req: HumanRequest, input: unknown): { frames: Joints[]; fps: number } {
+  return previewPose(project, String(req.payload.skeleton), input);
+}
+
+export type PoseEdit = { skeleton: string; changed: string[]; saved: string[]; redraw: string[]; note?: string };
+
+/**
+ * Save the poses that changed (and any that were new), as `source: human`.
+ * Free: the joints move now; frames drawn from the old joints are listed in
+ * `redraw`, since they don't move by themselves.
+ */
+export function applyPoseEdit(
+  project: Project,
+  opts: { assetId: string; skeleton: string; starts: Record<string, PoseStart>; input: unknown; op: string }
+): PoseEdit {
+  const r = PoseResult.parse(opts.input);
+  const { assetId, starts } = opts;
   const moved = (a: Joints, b: Record<string, { x: number; y: number }>) => JOINTS.some(j => Math.abs(a[j]?.x - b[j].x) > 0.01 || Math.abs(a[j]?.y - b[j].y) > 0.01);
   const rest: Record<string, RestPose> = {};
   const changed: string[] = [];
   for (const [direction, joints] of Object.entries(r.poses)) {
     const start = starts[direction];
-    if (!start) throw new Error(`This request doesn't cover direction "${direction}"`);
+    if (!start) throw new Error(`This pose edit doesn't cover direction "${direction}"`);
     const missing = JOINTS.filter(j => !joints[j]);
     if (missing.length) throw new Error(`The ${direction} pose has no ${missing.join(', ')}`);
     const touched = moved(start.joints, joints);
@@ -206,32 +250,89 @@ function applyPoses(project: Project, req: HumanRequest, input: unknown): Record
       source: touched ? 'human' : 'fit',
     };
   }
-  project.editAsset(assetId, { rig: { skeleton: String(req.payload.skeleton), rest } }, 'human_pose');
+  project.editAsset(assetId, { rig: { skeleton: opts.skeleton, rest } }, opts.op);
   const asset = project.asset(assetId);
   // a rig change leaves sprite sheets alone, but cut-out parts are cut along the joints
-  if (asset.cutout && changed.length) project.record({ assetId, op: 'human_pose', note: 'the cut-out follows these joints' });
+  if (asset.cutout && changed.length) project.record({ assetId, op: opts.op, note: 'the cut-out follows these joints' });
   // frames drawn from the old joints don't move by themselves
   const redraw = Object.entries(asset.animations).flatMap(([name, spec]) =>
     spec.skeleton ? changed.filter(d => project.listFrameFiles(assetId, 'raw', name, d).length).map(d => `${name}/${d}`) : []
   );
-  return { skeleton: req.payload.skeleton, changed, saved: Object.keys(rest), redraw, note: r.note };
+  return { skeleton: opts.skeleton, changed, saved: Object.keys(rest), redraw, note: r.note };
 }
 
-/** A painted mask as an opaque black/white PNG (white = change), with the share of the frame it covers */
-export async function normaliseMask(png: Buffer, size: { width: number; height: number }): Promise<{ png: Buffer; coverage: number }> {
-  const img = await decode(png);
-  if (img.width !== size.width || img.height !== size.height) {
-    throw new Error(`The mask is ${img.width}×${img.height}; the frame is ${size.width}×${size.height}`);
-  }
-  const out = blank(img.width, img.height);
-  let painted = 0;
-  for (let i = 0; i < img.data.length; i += 4) {
-    const on = img.data[i + 3] > 127 && (img.data[i] + img.data[i + 1] + img.data[i + 2]) / 3 > 40;
-    if (on) painted++;
-    out.data.fill(on ? 255 : 0, i, i + 3);
-    out.data[i + 3] = 255;
-  }
-  return { png: await encode(out), coverage: painted / (img.width * img.height) };
+function applyPoses(project: Project, req: HumanRequest, input: unknown): Record<string, unknown> {
+  return applyPoseEdit(project, {
+    assetId: req.assetId!,
+    skeleton: String(req.payload.skeleton),
+    starts: req.payload.poses as Record<string, PoseStart>,
+    input,
+    op: 'human_pose',
+  });
+}
+
+// -----------------------------------------------------------------------------
+// Pointing at things: you for Claude (annotate), Claude for you (look)
+// -----------------------------------------------------------------------------
+
+export const AnnotateResult = z.object({
+  annotations: z.array(Annotation),
+  note: z.string().optional(),
+});
+
+/** Where a request about frames opens: the stage, animation, direction and frame to show first */
+type FrameTarget = { stage: 'raw' | 'frames'; animation: string; direction: string; frame: number };
+
+function frameTarget(project: Project, assetId: string, opts: { stage?: 'raw' | 'frames'; animation?: string; direction?: string; frame?: number }): FrameTarget {
+  const asset = project.asset(assetId);
+  const stage = opts.stage ?? (Object.keys(project.framesOnDisk(asset.id, 'frames')).length ? 'frames' : 'raw');
+  const onDisk = project.framesOnDisk(asset.id, stage);
+  const animation = opts.animation ?? (asset.defaultAnimation && onDisk[asset.defaultAnimation] ? asset.defaultAnimation : Object.keys(onDisk)[0]);
+  if (!animation || !onDisk[animation]) throw new Error(`"${asset.id}" has no ${stage} frames${opts.animation ? ` for "${opts.animation}"` : ''}`);
+  const direction = opts.direction ?? (asset.defaultDirection && onDisk[animation][asset.defaultDirection] ? asset.defaultDirection : asset.directions.find(d => onDisk[animation][d]));
+  if (!direction || !onDisk[animation][direction]) throw new Error(`"${asset.id}" has no ${stage} frames at ${animation}/${opts.direction}`);
+  const frame = opts.frame ?? 1;
+  if (frame > onDisk[animation][direction].length) throw new Error(`${animation}/${direction} has ${onDisk[animation][direction].length} frame(s), not ${frame}`);
+  return { stage, animation, direction, frame };
+}
+
+/**
+ * Ask the user to point at something on the frames (pins, boxes, arrows, each
+ * with a note): "which part looks wrong?", "where should the hand be?".
+ */
+export function createAnnotateRequest(
+  project: Project,
+  opts: { assetId: string; question: string; stage?: 'raw' | 'frames'; animation?: string; direction?: string; frame?: number; title?: string }
+): HumanRequest {
+  const asset = project.asset(opts.assetId);
+  const at = frameTarget(project, asset.id, opts);
+  return project.db().addRequest({
+    id: newId('hum'),
+    kind: 'annotate',
+    assetId: asset.id,
+    title: opts.title ?? `Point it out on ${asset.id}`,
+    payload: { ...at, focus: opts.question, ...taskOf(project, asset.id) },
+  });
+}
+
+/**
+ * Claude's marks on frames, to show the user (annotate_frames). The request
+ * page shows them over the frames; the user closes it, with a note if they like.
+ */
+export function createLookRequest(
+  project: Project,
+  opts: { assetId: string; annotations: Annotation[]; message?: string; stage?: 'raw' | 'frames'; title?: string }
+): HumanRequest {
+  const asset = project.asset(opts.assetId);
+  const first = opts.annotations[0]?.at.split('/');
+  const at = frameTarget(project, asset.id, { stage: opts.stage, animation: first?.[0], direction: first?.[1], frame: first ? Number(first[2]) : undefined });
+  return project.db().addRequest({
+    id: newId('hum'),
+    kind: 'look',
+    assetId: asset.id,
+    title: opts.title ?? `Look at ${asset.id}`,
+    payload: { ...at, focus: opts.message, annotations: opts.annotations, ...taskOf(project, asset.id) },
+  });
 }
 
 /** Apply a submitted result and close the request. Called by the web app. */
@@ -272,6 +373,14 @@ export async function submitRequest(project: Project, id: string, input: unknown
     result = { mask: project.rel(file), coverage: Math.round(mask.coverage * 1000) / 1000, animation: p.animation, direction: p.direction, frame: p.frame, note: r.note };
   } else if (req.kind === 'pose') {
     result = applyPoses(project, req, input);
+  } else if (req.kind === 'annotate') {
+    const r = AnnotateResult.parse(input);
+    if (!r.annotations.length && !r.note?.trim()) throw new Error('Point at something, or write a note');
+    const ids = r.annotations.map(a => a.id);
+    if (new Set(ids).size !== ids.length) throw new Error('Two annotations have the same number');
+    result = { annotations: r.annotations, note: r.note, stage: req.payload.stage };
+  } else if (req.kind === 'look') {
+    result = { seen: true, note: z.object({ note: z.string().optional() }).parse(input ?? {}).note };
   } else {
     const r = ReviewResult.parse(input);
     const asset = project.asset(req.assetId!);

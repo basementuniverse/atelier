@@ -166,6 +166,8 @@ Use `directions: "side"` (`left`, `right`, with `right` flipped by default). Eve
 | Small specks or a sliver under the feet | "clean the strays on `hero`" (`clean_strays`; `dryRun` first if the character has sparkles or thrown objects) |
 | One frame is wrong | "edit `walk` facing `w`, frame 3: **<what to change>**" (`edit_image`) |
 | Only part of a frame should change | "let me paint a mask on `hero` `stand` `s`, then edit only that area: **<change>**" (`human_mask` → `edit_image { mask }`, OpenAI or Ludo) |
+| Easier to paint than to say | Paint roughly over the frame in the web app (Paint, on the asset page) and queue it: Claude redraws it cleanly with `edit_image { paintover }`. See [the task queue](9-tasks.md#recipe-show-what-you-mean-on-the-frames) |
+| Hard to say which part | "ask me to point at what's wrong on `hero`" (`human_annotate`) |
 | Wrong design | Regenerate with `extraPrompt`, or a new `seed` |
 | Feet slide or bob through the floor | Set the contact frames in review (tick them), then re-normalise |
 | Pivot in the wrong place | Drag it in the review page, or `asset_update { pivot }` |

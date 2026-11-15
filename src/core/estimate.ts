@@ -151,8 +151,14 @@ function workFor(project: Project, task: Task): Work[] | undefined {
     case 'variations':
       return [{ kind: 'image', count: 4 }];
     case 'brief': {
+      // a still and its rotations, then each animation wanted in every drawn direction
       const n = asset ? nDirs : 3;
-      return [{ kind: 'image', count: 1 }, { kind: 'rotation', count: Math.max(1, n - 1) }];
+      const anims = (task.brief?.animations ?? []).map(a =>
+        a.motion
+          ? { kind: 'animation' as const, count: n, frames: a.frames ?? 8, provider: 'pixellab' as const }
+          : { kind: 'animation' as const, count: n, frames: a.frames ?? 8 }
+      );
+      return [{ kind: 'image', count: 1 }, { kind: 'rotation', count: Math.max(1, n - 1) }, ...anims];
     }
     case 'note':
       return undefined;

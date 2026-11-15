@@ -69,11 +69,13 @@ Each game's web app runs at a fixed local address, e.g. `http://127.0.0.1:4903`.
 | Dashboard | Spend this session, today and overall, budget caps, provider balances, jobs, the cost ledger |
 | Inbox | Waiting for you (requests, tasks to review, Claude's questions, including in other games) and what's queued for Claude |
 | Queue | Tasks for Claude: order them, price a batch, copy the prompt for a run |
-| Task | Write and edit a task, read Claude's thread, accept or reopen the result |
+| Task | Write and edit a task, read Claude's thread, preview what Claude will see; review the result before and after (slider, onion, side by side) with QA, then accept, reopen (with a note or marks) or reject, which puts the frames back |
 | Assets | Every asset, with "changed since export" marks |
-| Asset | Playback and the review tools above, at any time, not only when asked. **New task** starts a task for what you're looking at |
+| Asset | Playback and the review tools above, at any time, not only when asked. **New task** starts a task for what you're looking at. **Pin, Box, Arrow, Mask, Paint** mark up frames for a task. **Edit joints** opens the skeleton editor and the motion keyframes |
+| New asset | Describe an asset: the record is made at once and its drawing queued as a task |
 | Gallery | Picking from variations (`human_pick`) |
 | Mask painter | Painting the area an edit may change (`human_mask`) |
+| Point it out / Look | Marking what Claude asked about (`human_annotate`), or seeing Claude's marks (`annotate_frames`) |
 | Style guide | The palette and references; editing the prompt prefix, negatives and notes. Click a reference to open it full size, with the same zoom and pan as the asset viewer (Esc closes it) |
 | History | Every generation and operation, by asset or kind, with the ids `asset_revert` takes |
 

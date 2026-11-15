@@ -638,7 +638,7 @@ export const TaskScope = z
 export type TaskScope = z.infer<typeof TaskScope>;
 
 /** "<animation>/<direction>/<frame>": a frame reference without the stage (that's scope.stage) */
-const FrameAt = z.string().regex(/^[^/]+\/[^/]+\/\d+$/, 'animation/direction/frame');
+export const FrameAt = z.string().regex(/^[^/]+\/[^/]+\/\d+$/, 'animation/direction/frame');
 const Point = z.tuple([z.number(), z.number()]);
 
 export const Annotation = z.discriminatedUnion('type', [
@@ -656,6 +656,20 @@ export const ThreadEntry = z.object({
   kind: z.enum(['note', 'question', 'answer', 'plan', 'reopen', 'status']).default('note'),
 });
 export type ThreadEntry = z.infer<typeof ThreadEntry>;
+
+/** One animation a brief asks for: frames, fps and beats in words, or a skeleton motion to follow */
+export const BriefAnimation = z.object({
+  name: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/, 'lowercase letters, digits, - and _'),
+  frames: z.number().int().positive().optional(),
+  fps: z.number().positive().optional(),
+  mode: SpriteMode.optional(),
+  /** the beats in words: "contact on 1 and 5, arms swing opposite" */
+  beats: z.string().optional(),
+  /** a motion of the project's skeleton to draw it from (animate_from_skeleton) */
+  motion: z.string().optional(),
+});
+export type BriefAnimation = z.infer<typeof BriefAnimation>;
+export const TaskBrief = z.object({ animations: z.array(BriefAnimation).default([]) });
 
 export const Task = z.object({
   version: z.literal(1).default(1),
@@ -684,8 +698,12 @@ export const Task = z.object({
       paintover: z.string().optional(),
       paintoverAt: FrameAt.optional(),
       references: z.array(z.string()).default([]),
+      /** style references for this task, relative to art/style/ (a brief's "draw it like this") */
+      styleReferences: z.array(z.string()).default([]),
     })
     .prefault({}),
+  /** a new-asset brief (kind "brief"): the animations wanted, beyond the still */
+  brief: TaskBrief.optional(),
   policy: z
     .object({
       mode: TaskMode.optional(),
@@ -707,6 +725,8 @@ export const Task = z.object({
       /** raw amounts per "<provider>:<unit>" */
       units: z.record(z.string(), z.number()).default({}),
       at: z.string(),
+      /** Reject: the scope put back to its baseline */
+      reverted: z.object({ at: z.string(), restored: z.array(z.string()), warnings: z.array(z.string()).default([]) }).optional(),
     })
     .optional(),
   thread: z.array(ThreadEntry).default([]),

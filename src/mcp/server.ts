@@ -39,7 +39,8 @@ import { proxyPreview } from '../core/proxy.js';
 import { budgetStatus } from '../core/costs.js';
 import { balances, formatBalances } from '../core/balance.js';
 import { formatIssues, qaReport, qaWalkCycle } from '../core/qa.js';
-import { cancelRequest, createMaskRequest, createPickRequest, createPoseRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
+import { cancelRequest, createAnnotateRequest, createLookRequest, createMaskRequest, createPickRequest, createPoseRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
+import { drawOnFrames, numbered, qaAnnotations, type AnnotationDraft } from '../core/annotate.js';
 import { decomposeLayers, extractObjects, layerSheet, listLayerSets } from '../core/layers.js';
 import { generateTileset, importTileSheet } from '../core/tiles.js';
 import { animateFromSkeleton, createSkeleton, estimateRest, renderGuides, restSheet, setMotion } from '../core/rig.js';
@@ -53,7 +54,7 @@ import { listGenerations, revertAsset } from '../core/revert.js';
 import { claimLive, claimTask, completeTask, createTask, hasTask, listTasks, modeOf, OPEN_STATUSES, readTask, updateTask } from '../core/tasks.js';
 import { batchEstimate, estimateTask, formatEstimate } from '../core/estimate.js';
 import { beforeAfterSheet, taskImages, taskSummary } from '../core/taskview.js';
-import { TaskKind, TaskMode, TaskScope, TaskStatus, type Task } from '../core/schema.js';
+import { Annotation, TaskKind, TaskMode, TaskScope, TaskStatus, type Task } from '../core/schema.js';
 import { exportAsset, exportProject } from '../export/export.js';
 import { IMAGE_PROVIDERS, Providers } from '../providers/registry.js';
 import { redactImages } from '../providers/images.js';
@@ -136,9 +137,9 @@ const vecSchema = z.object({ x: z.number(), y: z.number() });
 /** Told to every client on connect: how the task queue works, so "complete any queued tasks" needs no prompt */
 export const INSTRUCTIONS = `Atelier makes 2D game art for one game project: a style guide, assets with fixed canvases, provider generation (paid, budgeted), local frame processing, QA and export.
 
-Human steps (human_pick, human_review, human_mask, human_pose) return a URL at once: give it to the user, open it in the browser, then job_wait.
+Human steps (human_pick, human_review, human_mask, human_pose, human_annotate) return a URL at once: give it to the user, open it in the browser, then job_wait. To show the user something on the frames, draw it with annotate_frames.
 
-The task queue: the user writes tasks in the web app (Queue page) for you to do later. When asked to "complete queued tasks" (the complete-queued-tasks prompt has the full protocol): task_list (with the user's budgetUsd if they gave one), then for each ready task in order: task_claim, task_get (look at the images: they show what the user saw), do the work with the normal tools, normalise and QA, then task_complete with a summary. Policy "candidates": stop at a human_pick and complete with it. Policy "plan": spend nothing, task_update { plan }. Need an answer? task_update { block: "<question>" } and move on: don't ask in chat mid-run. Never rewrite a task's instructions; write in its thread.`;
+The task queue: the user writes tasks in the web app (Queue page) for you to do later. When asked to "complete queued tasks" (the complete-queued-tasks prompt has the full protocol): task_list (with the user's budgetUsd if they gave one), then for each ready task in order: task_claim, task_get (look at the images: they show what the user saw), do the work with the normal tools, normalise and QA, then task_complete with a summary. Policy "candidates": stop at a human_pick and complete with it. Policy "plan": spend nothing, task_update { plan }. A task's paint-over goes to edit_image { paintover } on its paintoverAt frame (its mask, if any, as mask); a brief's references and styleReferences go to generation as references and styleReferences. Need an answer? task_update { block: "<question>" } and move on: don't ask in chat mid-run. Never rewrite a task's instructions; write in its thread.`;
 
 /** The processing protocol, as the complete-queued-tasks prompt hands it to Claude (SPEC §12, Phase 5) */
 function queuePrompt(args: { budgetUsd?: string; assetId?: string; limit?: string; tasks?: string }): string {
@@ -155,6 +156,9 @@ function queuePrompt(args: { budgetUsd?: string; assetId?: string; limit?: strin
 2. Work. For each task:
    - task_claim, then task_get. Look at every image: the annotations are numbered to match their notes, the mask shows what may change, the paint-over shows what the user wants.
    - Do the work with the normal tools, then normalise_frames and qa_report for what changed. Finish with task_complete and a short summary of what you did and anything the user should check.
+   - Masks and paint-overs are on raw frames (maskAt, paintoverAt). A paint-over: edit_image { paintover, mask if there is one } on that frame, with the instructions as the prompt; other frames in the scope get the same change by edit_image with the paint-over's result as reference, or by regenerating them. Annotations are on the scope's stage; their numbers match their notes.
+   - A brief: the asset exists already. Draw it (generate_character, or generate_image for a prop) with the task's references as references and styleReferences as styleReferences, then each animation in brief.animations (animate_from_skeleton for one with a motion, else animate_from_prompt with its frames and beats), at its fps.
+   - A pose task: the joints were changed in the web app. Redraw the animations in scope with animate_from_skeleton, then skeleton QA.
    - Policy "candidates": generate variations, create a human_pick for them, and task_complete without waiting for the pick.
    - Policy "plan": spend nothing. Write the plan and its estimate with task_update { plan }, which blocks the task for the user's go-ahead.
    - A question you can't settle from the task: task_update { block: "<question>" }, then move on. Don't ask in chat: the user may not be there.
@@ -686,7 +690,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Edit image',
       description:
-        'Edit one raw frame with a text instruction, optionally limited by a mask (PNG, same size as the frame, white = area to change). n > 1 writes candidates instead of replacing the frame. OpenAI and Ludo take masks; PixelLab does not.',
+        "Edit one raw frame with a text instruction, optionally limited by a mask (PNG, same size as the frame, white = area to change). paintover: an RGBA PNG of rough paint the frame's size (a task's paintover.png): it's laid over the frame and its area, grown by `grow` px, becomes the mask, so the provider redraws the paint cleanly in the sprite's style and leaves the rest. n > 1 writes candidates instead of replacing the frame. OpenAI and Ludo take masks; PixelLab does not.",
       inputSchema: {
         assetId: z.string(),
         animation: z.string(),
@@ -694,6 +698,8 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         frame: z.number().int().positive().optional().describe('1-based, default 1'),
         prompt: z.string(),
         mask: z.string().optional().describe('PNG path relative to the project root'),
+        paintover: z.string().optional().describe("RGBA PNG path relative to the project root, the raw frame's size: rough paint to redraw cleanly (joined with mask, if given)"),
+        grow: z.number().int().min(0).max(64).optional().describe("px the paint-over's area grows by to make the mask; default about 3% of the frame's longer side"),
         reference: z.string().optional().describe('reference image path'),
         n: z.number().int().min(1).max(4).optional(),
         provider: providerArg,
@@ -1165,6 +1171,13 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
             if (redraw.length) out.push(text(`Frames drawn from the old joints: ${redraw.join(', ')}. Redraw them with animate_from_skeleton if the change matters.`));
             const saved = req.result?.saved as string[];
             out.push(...(saved.length ? [image(await restSheet(project, project.asset(req.assetId!), saved))] : []));
+          } else if (req.status === 'done' && req.kind === 'annotate') {
+            const marks = (req.result?.annotations ?? []) as Annotation[];
+            const drawn = await drawOnFrames(project, req.assetId!, req.result?.stage === 'raw' ? 'raw' : 'frames', marks);
+            if (marks.length) out.push(text(`Positions are in the ${req.result?.stage ?? 'frames'} frames' pixels. Numbers on the pictures match the notes.`));
+            out.push(...drawn.images.map(i => image(i.png)));
+          } else if (req.status === 'done' && req.kind === 'look') {
+            // nothing to draw: the user saw your marks
           } else if (req.status === 'done' && req.assetId) out.push(...(await sheetFor(req.assetId, req.kind === 'review' ? 'frames' : 'raw')));
           return out;
         }
@@ -1888,6 +1901,81 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       },
     },
     args => run(async () => humanReply(() => createPoseRequest(project, args), 'place the joints'))
+  );
+
+  const atArg = z.string().regex(/^[^/]+\/[^/]+\/\d+$/).describe('the frame: "<animation>/<direction>/<frame>", frame 1-based');
+  const noteArg = z.string().optional().describe('what this mark is about, shown beside its number');
+  const colourArg = z.string().regex(/^#[0-9a-fA-F]{6}$/).optional();
+  const idArg = z.number().int().positive().optional().describe('its number; default the next one');
+  const annotationArg = z.discriminatedUnion('type', [
+    z.object({ type: z.literal('box'), at: atArg, rect: z.object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() }), note: noteArg, colour: colourArg, id: idArg }),
+    z.object({ type: z.literal('pin'), at: atArg, x: z.number(), y: z.number(), note: noteArg, colour: colourArg, id: idArg }),
+    z.object({ type: z.literal('stroke'), at: atArg, points: z.array(z.tuple([z.number(), z.number()])).min(2), arrow: z.boolean().optional(), note: noteArg, colour: colourArg, id: idArg }),
+  ]);
+
+  server.registerTool(
+    'human_annotate',
+    {
+      title: 'Ask the user to point at something',
+      description:
+        "Ask the user to point at something on an asset's frames in the web app: pins, boxes and arrows, each with a note (\"which part looks wrong?\", \"where should the strap go?\"). They can mark any frame of the stage, starting from the one given. Returns straight away with the URL: show it to the user and open it in the built-in browser, then call job_wait, which returns the marks (positions in that stage's pixels) drawn on their frames.",
+      inputSchema: {
+        assetId: z.string(),
+        question: z.string().describe('what to point at, shown to the user'),
+        stage: z.enum(['raw', 'frames']).optional().describe('default: normalised frames when there are any'),
+        animation: z.string().optional(),
+        direction: z.string().optional(),
+        frame: z.number().int().positive().optional().describe('1-based, default 1'),
+        title: z.string().optional(),
+      },
+    },
+    args => run(async () => humanReply(() => createAnnotateRequest(project, args), 'point at something'))
+  );
+
+  server.registerTool(
+    'annotate_frames',
+    {
+      title: 'Draw on frames to show the user',
+      description:
+        "Free. Draw numbered pins, boxes and arrows on an asset's frames to show the user something (\"the hand drifts here\", \"these frames pop\"). Returns the pictures, to put in your reply, and a web app link where the marks sit over the frames with your message; the user closes it, optionally with a note (job_wait collects it, but needn't be called). fromQa: true adds qa_report's findings as marks: a box round each stray speck, and round the sprite where a part has a warning. Positions are in the stage's pixels.",
+      inputSchema: {
+        assetId: z.string(),
+        annotations: z.array(annotationArg).optional(),
+        fromQa: z.boolean().optional().describe("add qa_report's findings as marks"),
+        stage: z.enum(['raw', 'frames']).optional().describe("default: normalised frames when there are any (with fromQa, QA's stage)"),
+        message: z.string().optional().describe('what you want the user to see, shown above the frames'),
+        title: z.string().optional(),
+      },
+    },
+    args =>
+      run(async () => {
+        const asset = project.asset(args.assetId);
+        let stage: 'raw' | 'frames' = args.stage ?? (Object.keys(project.framesOnDisk(asset.id, 'frames')).length ? 'frames' : 'raw');
+        const given = (args.annotations ?? []).map(a => ({ note: '', ...a }));
+        let fromQa: AnnotationDraft[] = [];
+        if (args.fromQa) {
+          const qa = await qaAnnotations(project, asset.id);
+          fromQa = qa.annotations;
+          if (!args.stage) stage = qa.stage;
+        }
+        const marks = numbered([...given, ...fromQa]).map(a => Annotation.parse(a));
+        if (!marks.length) throw new Error(args.fromQa ? 'qa_report found nothing to mark' : 'Give some annotations, or fromQa: true');
+        const drawn = await drawOnFrames(project, asset.id, stage, marks);
+        if (!drawn.images.length) throw new Error(`None of those frames exist at ${stage}: ${drawn.missing.join('; ')}`);
+        const web = await ensureWeb();
+        const req = createLookRequest(project, { assetId: asset.id, annotations: marks, message: args.message, stage, title: args.title });
+        return [
+          text(
+            [
+              `${marks.length} mark(s) on ${drawn.images.length} frame(s) of ${asset.id} (${stage}).`,
+              ...marks.map(m => `${m.id}. ${m.at}: ${m.note || m.type}`),
+              ...(drawn.missing.length ? [`Not drawn: ${drawn.missing.join('; ')}`] : []),
+              `In the web app: ${requestUrl(web.url, req)} (request ${req.id}). Show the pictures in your reply and give the link; the user's note, if any, comes back through job_wait.`,
+            ].join('\n')
+          ),
+          ...drawn.images.map(i => image(i.png)),
+        ];
+      })
   );
 
   // ---------------------------------------------------------------------------

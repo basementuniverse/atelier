@@ -105,6 +105,9 @@ describe('MCP server', () => {
         'task_update',
         'task_complete',
         'task_create',
+        // Phase 6
+        'human_annotate',
+        'annotate_frames',
       ].sort()
     );
   });

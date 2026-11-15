@@ -42,7 +42,7 @@ export type ProvenanceEntry = {
 };
 
 /** Ops a person does in the web app: never tagged with the task Claude is working on */
-const UNTAGGED_OPS = new Set(['web_edit', 'task_create', 'task_update']);
+const UNTAGGED_OPS = new Set(['web_edit', 'web_pose', 'web_motion', 'task_create', 'task_update']);
 
 export const ART_DIR = 'art';
 

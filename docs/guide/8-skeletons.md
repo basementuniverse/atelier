@@ -63,6 +63,8 @@ Claude gives you a link. In the editor:
 
 Directions with no rest pose start from a typical body fitted to the sprite, so this works without `skeleton_estimate` and costs nothing. Frames already drawn don't change by themselves: Claude tells you which ones were drawn from the old joints, so you can redraw those that matter.
 
+**Without asking Claude:** click **Edit joints** on a character's page in the web app. Saving applies the joints straight away and offers to queue the redraw as a task. The same page has a **motion keyframes** strip for editing a motion frame by frame (see [the task queue](9-tasks.md#recipe-change-joints-or-a-motion)).
+
 ## Recipe: animate at runtime with a cut-out
 
 A cut-out splits a character's still into parts on its bones, and the game moves the parts. It's free, needs no frames from a provider, and plays smoothly at any speed. Change a motion and you only export again.

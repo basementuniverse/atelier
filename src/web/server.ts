@@ -7,12 +7,14 @@ import type { Project } from '../core/project.js';
 import { ATELIER_ROOT, keyStatus, log } from '../core/env.js';
 import { balances } from '../core/balance.js';
 import { budgetStatus } from '../core/costs.js';
-import { cancelRequest, posePreview, submitRequest, type PoseStart } from '../core/human.js';
+import { applyPoseEdit, cancelRequest, posePreview, poseStarts, previewPose, submitRequest, type PoseStart } from '../core/human.js';
+import { PRESETS } from '../core/directions.js';
+import { taskImages } from '../core/taskview.js';
 import { listCandidates } from '../core/generate.js';
 import { normaliseAsset } from '../core/ops.js';
 import { qaReport } from '../core/qa.js';
 import { buildPrompt } from '../core/pipeline.js';
-import { Vec2, SpriteMode } from '../core/schema.js';
+import { Vec2, SpriteMode, SkeletonAnimation, ROOT_TRACKS } from '../core/schema.js';
 import { hex, readPaletteFile } from '../image/palette.js';
 import type { Providers } from '../providers/registry.js';
 import { listInstances, registerInstance, type Instance } from './registry.js';
@@ -26,8 +28,11 @@ import {
   answerTask,
   cancelTask,
   claimLive,
+  createBrief,
   createTask,
   editTask,
+  rejectTask,
+  setMarkup,
   hasTask,
   listTasks,
   modeOf,
@@ -151,7 +156,15 @@ export async function startWebServer(
   let selfUrl = '';
   let balanceCache: { time: number; value: unknown } | undefined;
 
-  const fileUrl = (abs: string) => `/files/${path.relative(project.art, abs).split(path.sep).map(encodeURIComponent).join('/')}`;
+  /** A file under art/ as a URL, versioned by its modification time so a changed file is fetched again */
+  const fileUrl = (abs: string) => {
+    const url = `/files/${path.relative(project.art, abs).split(path.sep).map(encodeURIComponent).join('/')}`;
+    try {
+      return `${url}?v=${Math.round(fs.statSync(abs).mtimeMs).toString(36)}`;
+    } catch {
+      return url;
+    }
+  };
 
   const framesOf = (assetId: string, stage: 'raw' | 'frames') =>
     Object.fromEntries(
@@ -246,6 +259,10 @@ export async function startWebServer(
         mask: url(t.attachments.mask),
         paintover: url(t.attachments.paintover),
         references: t.attachments.references.map(r => ({ file: r, url: url(r) })),
+        styleReferences: t.attachments.styleReferences.map(r => {
+          const abs = path.join(project.styleDir, r);
+          return { file: r, url: fs.existsSync(abs) ? fileUrl(abs) : undefined };
+        }),
       },
       frames,
       requests: (t.result?.requests ?? [])
@@ -259,6 +276,50 @@ export async function startWebServer(
     };
   };
   const db = () => project.db();
+
+  /** An asset's animations drawn from a skeleton motion: "walk" → { skeleton, motion } */
+  const drawnFrom = (assetId: string) =>
+    Object.fromEntries(Object.entries(project.asset(assetId).animations).flatMap(([name, spec]) => (spec.skeleton ? [[name, { skeleton: spec.skeleton.id, motion: spec.skeleton.animation }]] : [])));
+
+  /** What the New asset form offers: canvases already in use, direction presets, skeleton motions */
+  const briefOptions = () => {
+    const assets = project.listAssets();
+    const canvases = [...new Map(assets.map(a => [`${a.canvas.width}×${a.canvas.height}`, { ...a.canvas, used: assets.filter(x => x.canvas.width === a.canvas.width && x.canvas.height === a.canvas.height).map(x => x.id) }])).values()].sort(
+      (a, b) => a.width * a.height - b.width * b.height
+    );
+    return {
+      canvases,
+      directions: PRESETS,
+      mirror: project.config().defaults.mirror,
+      motions: project.listSkeletons().flatMap(sk => Object.keys(project.skeleton(sk).animations).map(m => ({ skeleton: sk, motion: m }))),
+      render: project.styleGuide().render,
+      ids: assets.map(a => a.id),
+    };
+  };
+
+  /**
+   * The keyframe strip saves one motion of a skeleton as a whole (its tracks
+   * replace the old ones), then lists the frames drawn from it, which don't
+   * change by themselves: the page offers to queue their redraw.
+   */
+  const saveMotion = (skeletonId: string, name: string | undefined, body: unknown) => {
+    if (!name || !/^[a-z0-9][a-z0-9-_]*$/.test(name)) throw new HttpError(400, 'A motion name is lowercase letters, digits, - and _');
+    const skeleton = project.skeleton(skeletonId);
+    const motion = SkeletonAnimation.parse(body);
+    const bones = new Set([...skeleton.bones.map(b => b.name), ...ROOT_TRACKS]);
+    const unknown = Object.keys(motion.tracks).filter(t => !bones.has(t));
+    if (unknown.length) throw new HttpError(400, `"${skeleton.id}" has no bone ${unknown.join(', ')}`);
+    if (motion.contacts?.some(c => c >= motion.frames)) throw new HttpError(400, `Contacts must be frames below ${motion.frames}`);
+    skeleton.animations[name] = motion;
+    project.saveSkeleton(skeleton);
+    project.record({ op: 'web_motion', note: `${skeleton.id}/${name}: ${motion.frames} frames, ${Object.keys(motion.tracks).length} tracks`, affectsExport: false });
+    const redraw = project.listAssets().flatMap(a =>
+      Object.entries(a.animations)
+        .filter(([, spec]) => spec.skeleton?.id === skeleton.id && spec.skeleton.animation === name)
+        .map(([animation]) => ({ assetId: a.id, animation, directions: a.directions.filter(d => !a.mirror[d] && project.listFrameFiles(a.id, 'raw', animation, d).length) }))
+    );
+    return { skeleton: skeleton.id, motion: name, saved: motion, redraw };
+  };
 
   /** /api/tasks…: the Queue and Task pages */
   async function tasksApi(method: string, id: string | undefined, sub: string | undefined, query: URLSearchParams, body: unknown): Promise<unknown> {
@@ -294,6 +355,20 @@ export async function startWebServer(
       if (sub === 'answer') return done(answerTask(project, id, text));
       if (sub === 'note') return done(addNote(project, id, 'you', text));
       if (sub === 'refs') return done(addReference(project, id, z.object({ name: z.string(), data: z.string() }).parse(b), rev));
+      if (sub === 'markup') {
+        const { rev: _rev, ...markup } = b;
+        return done(await setMarkup(project, id, markup as Parameters<typeof setMarkup>[2], rev));
+      }
+      if (sub === 'reject') {
+        const r = await rejectTask(project, id, text || undefined);
+        return { ...taskView(r.task), restored: r.restored, warnings: r.warnings };
+      }
+    }
+    if (sub === 'preview' && method === 'GET') {
+      // what task_get shows Claude, so you can check it before queueing
+      const t = readTask(project, id);
+      const { images, missing } = await taskImages(project, t);
+      return { images: images.map(i => ({ label: i.label, url: `data:image/png;base64,${i.png.toString('base64')}` })), missing };
     }
     throw new HttpError(404, `No route ${method} /api/tasks${id ? `/${id}` : ''}${sub ? `/${sub}` : ''}`);
   }
@@ -381,6 +456,24 @@ export async function startWebServer(
       if (sub === 'cancel' && method === 'POST') return { cancelled: cancelRequest(project, id) };
     }
 
+    if (resource === 'briefs') {
+      if (method === 'GET') return briefOptions();
+      if (method === 'POST') {
+        try {
+          return taskView(createBrief(project, body as Parameters<typeof createBrief>[1]));
+        } catch (e) {
+          if (e instanceof Error && !(e instanceof z.ZodError)) throw new HttpError(400, e.message);
+          throw e;
+        }
+      }
+    }
+
+    if (resource === 'skeletons') {
+      if (!id || !project.hasSkeleton(id)) throw new HttpError(404, `No skeleton ${id}`);
+      if (!sub && method === 'GET') return project.skeleton(id);
+      if (sub === 'motions' && method === 'POST') return saveMotion(id, parts[3], body);
+    }
+
     if (resource === 'assets') {
       if (!id && method === 'GET') {
         return project.listAssets().map(a => ({
@@ -415,6 +508,27 @@ export async function startWebServer(
         return results.map(r => ({ animation: r.animation, direction: r.direction, frames: r.frames, mirroredFrom: r.mirroredFrom, flags: r.report?.flags }));
       }
       if (sub === 'qa' && method === 'GET') return qaReport(project, id);
+      if (sub === 'rig') {
+        // the skeleton editor opened from the Asset page: joints are applied straight away (free)
+        try {
+          const starts = await poseStarts(project, { assetId: id, skipMissing: true });
+          if (method === 'GET' && !parts[3]) {
+            const skeleton = project.skeleton(starts.skeleton);
+            return {
+              ...starts,
+              stills: Object.fromEntries(Object.entries(starts.poses).map(([d, p]) => [d, fileUrl(path.join(project.root, p.image))])),
+              motions: Object.keys(skeleton.animations),
+              skeletonData: skeleton,
+              drawnFrom: drawnFrom(id),
+            };
+          }
+          if (method === 'POST' && parts[3] === 'preview') return previewPose(project, starts.skeleton, body);
+          if (method === 'POST' && !parts[3]) return applyPoseEdit(project, { assetId: id, skeleton: starts.skeleton, starts: starts.poses, input: body, op: 'web_pose' });
+        } catch (e) {
+          if (e instanceof Error && !(e instanceof z.ZodError) && !(e instanceof HttpError)) throw new HttpError(400, e.message);
+          throw e;
+        }
+      }
     }
     throw new HttpError(404, `No route ${method} /api/${parts.join('/')}`);
   }

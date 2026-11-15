@@ -184,3 +184,36 @@ figure.ref img { max-width: 120px; max-height: 120px; border-radius: 4px; }
 .strip-mini { gap: 4px; flex-wrap: nowrap; overflow-x: auto; }
 .strip-mini img { height: 56px; border-radius: 3px; }
 .strip-mini .lbl { width: 3.5em; flex: none; font-size: 12px; }
+
+/* Phase 6: markup, compare, joints, briefs */
+button.link { background: none; border: none; padding: 0 2px; color: var(--accent); }
+button.link:hover { text-decoration: underline; }
+button.on { background: color-mix(in srgb, var(--accent) 16%, var(--panel)); border-color: var(--accent); }
+.markup h2 { margin: 0; }
+ol.marks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+ol.marks li { display: flex; gap: 8px; align-items: flex-start; padding: 4px; border-radius: 6px; }
+ol.marks li.on { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+ol.marks li input[type='text'] { width: 100%; box-sizing: border-box; }
+ol.marks.read li { align-items: baseline; padding: 0; }
+.mark-id { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border-radius: 11px; background: #ff3b30; color: #fff; border: 2px solid #fff; font-size: 11px; font-weight: 700; box-shadow: 0 0 0 1px var(--line); }
+.layer-box { border-top: 1px solid var(--line); padding-top: 8px; }
+.swatches { gap: 4px; }
+.swatch { width: 20px; height: 20px; padding: 0; border-radius: 4px; border: 1px solid var(--line); }
+.swatch.on { outline: 2px solid var(--accent); outline-offset: 1px; }
+.compare-canvas { display: block; max-width: 100%; border-radius: 4px; }
+.compare-canvas.sliding { cursor: ew-resize; touch-action: none; }
+.seen figure { margin: 0; }
+.seen img { display: block; max-width: 100%; border-radius: 4px; }
+.motion-strip .strip.keys .f { min-width: 64px; }
+.motion-strip .strip.keys .f.key span { color: var(--fg); font-weight: 600; }
+.motion-strip .strip.keys svg { display: block; background: var(--cell); border-radius: 4px; }
+.motion-strip .strip.keys svg.contact { outline: 2px solid var(--ok); outline-offset: -2px; }
+.bones { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 16px; }
+.bone .mono:first-child { width: 7.5em; flex: none; }
+.bone input[type='range'] { flex: 1; }
+.bone .mono:last-child { width: 3em; text-align: right; flex: none; }
+.brief-anim { gap: 6px; }
+.brief-list { margin: 0; padding-left: 18px; }
+@media (max-width: 760px) {
+  .bones { grid-template-columns: 1fr; }
+}

@@ -98,7 +98,9 @@ function App() {
   if (page === '') body = html`<${Dashboard} status=${status} />`;
   else if (page === 'inbox') body = html`<${Inbox} others=${(instances.data ?? []).filter(i => !i.self && i.openRequests)} />`;
   else if (page === 'assets') body = html`<${Assets} />`;
-  else if (page === 'asset') body = html`<${AssetPage} id=${route[1]} key=${route[1]} />`;
+  else if (page === 'asset') body = html`<${AssetPage} id=${route[1]} key=${location.hash} />`;
+  else if (page === 'rig') body = html`<${RigPage} assetId=${route[1]} key=${route[1]} />`;
+  else if (page === 'new-asset') body = html`<${NewAsset} />`;
   else if (page === 'history') body = html`<${History} assetId=${route[1]} key=${route[1]} />`;
   else if (page === 'style') body = html`<${StyleGuide} />`;
   else if (page === 'request') body = html`<${RequestPage} id=${route[1]} key=${route[1]} onDone=${status.reload} />`;
@@ -340,7 +342,10 @@ function Assets() {
   const assets = useApi('assets', { interval: 10000 });
   if (assets.error) return html`<p class="error-box">${assets.error}</p>`;
   return html`
-    <h1>Assets</h1>
+    <div class="row" style="justify-content:space-between">
+      <h1>Assets</h1>
+      <a class="button primary" href="#/new-asset" title="Describe a new asset: the record is made now, the drawing is queued for Claude">New asset</a>
+    </div>
     <div class="thumbs">
       ${(assets.data ?? []).map(
         a => html`<a class="thumb" href=${`#/asset/${a.id}`}>
@@ -356,8 +361,165 @@ function Assets() {
   `;
 }
 
+/** The asset viewer; with ?task=<id> its markup tools work on that task (from the Task page) */
+const COMMON_CANVASES = { pixel: [16, 24, 32, 48, 64, 96, 128], other: [64, 96, 128, 192, 256, 384] };
+
+/**
+ * #/new-asset: the brief. The asset record is created at once (free) with the canvas, directions and
+ * mirroring; drawing it, and the animations wanted, become a brief task in the queue.
+ */
+function NewAsset() {
+  const opts = useApi('briefs');
+  const [f, setF] = useState({ id: '', kind: 'character', description: '', width: '', height: '', directions: '4', mirror: '', instructions: '', mode: '', maxUsd: '' });
+  const [animations, setAnimations] = useState([]);
+  const [refs, setRefs] = useState([]); // { name, data, style }
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState();
+  const o = opts.data;
+  const set = (k, v) => setF(prev => ({ ...prev, [k]: v }));
+  const sizes = o ? COMMON_CANVASES[o.render === 'pixel' ? 'pixel' : 'other'] : [];
+  const taken = o?.ids.includes(f.id);
+  const idOk = /^[a-z0-9][a-z0-9-_]*$/.test(f.id) && !taken;
+  const ready = idOk && f.description.trim() && Number(f.width) > 0 && Number(f.height) > 0;
+  const addFiles = async e => {
+    const files = [...e.target.files];
+    e.target.value = '';
+    const read = await Promise.all(files.map(async file => ({ name: file.name, data: await readDataUrl(file), style: false })));
+    setRefs(r => [...r, ...read]);
+  };
+  const submit = async status => {
+    setSaving(true);
+    setError(undefined);
+    try {
+      const t = await api('briefs', {
+        method: 'POST',
+        body: {
+          asset: {
+            id: f.id,
+            kind: f.kind,
+            description: f.description.trim(),
+            canvas: { width: Number(f.width), height: Number(f.height) },
+            directions: f.directions,
+            ...(f.mirror ? { mirror: f.mirror } : {}),
+          },
+          instructions: f.instructions,
+          animations: animations.filter(a => a.name),
+          policy: { ...(f.mode ? { mode: f.mode } : {}), ...(f.maxUsd !== '' ? { maxUsd: Number(f.maxUsd) } : {}) },
+          status,
+          references: refs,
+        },
+      });
+      location.hash = `#/task/${t.id}`;
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  if (opts.error) return html`<p class="error-box">${opts.error}</p>`;
+  if (!o) return html`<p class="muted">Loading…</p>`;
+  return html`
+    <div class="row" style="margin-bottom:8px">
+      <a class="back" href="#/assets" title="Back to assets" aria-label="Back to assets">‹</a>
+      <h1 style="margin:0">New asset</h1>
+    </div>
+    <p class="muted" style="margin-top:0">The asset is created now, for free. Drawing it is queued as a task for Claude, with your references and the animations you want.</p>
+    <div class="task-layout">
+      <div class="card stack task-form">
+        <div class="row">
+          <label class="row" style="gap:6px">id <input type="text" value=${f.id} placeholder="goblin-archer" onInput=${e => set('id', e.target.value.trim().toLowerCase())} /></label>
+          ${f.id && !idOk && html`<span class="warn-text">${taken ? 'taken' : 'lowercase letters, digits, - and _'}</span>`}
+          <label class="row" style="gap:6px">kind
+            <select value=${f.kind} onChange=${e => set('kind', e.target.value)}>
+              ${['character', 'prop', 'object', 'effect', 'ui', 'tile', 'scene'].map(k => html`<option value=${k}>${k}</option>`)}
+            </select>
+          </label>
+        </div>
+        <label class="stack" style="gap:4px">what it looks like
+          <textarea rows="3" value=${f.description} placeholder="A small goblin archer in a patched green hood, short bow, quiver on the back" onInput=${e => set('description', e.target.value)} />
+        </label>
+        <fieldset class="stack">
+          <legend>Canvas</legend>
+          <div class="row">
+            <input type="number" min="1" style="width:72px" value=${f.width} placeholder="width" aria-label="Canvas width" onInput=${e => set('width', e.target.value)} />×
+            <input type="number" min="1" style="width:72px" value=${f.height} placeholder="height" aria-label="Canvas height" onInput=${e => set('height', e.target.value)} />
+            <span class="muted">px, in final pixels</span>
+          </div>
+          <div class="row">
+            ${o.canvases.map(c => html`<button title=${`Used by ${c.used.join(', ')}`} onClick=${() => (set('width', String(c.width)), set('height', String(c.height)))}>${c.width}×${c.height} <span class="muted">like ${c.used[0]}${c.used.length > 1 ? ` +${c.used.length - 1}` : ''}</span></button>`)}
+            ${sizes.filter(n => !o.canvases.some(c => c.width === n && c.height === n)).map(n => html`<button onClick=${() => (set('width', String(n)), set('height', String(n)))}>${n}×${n}</button>`)}
+          </div>
+          ${o.render !== 'pixel' && Number(f.width) && Math.max(Number(f.width), Number(f.height)) < 96 ? html`<p class="warn-text" style="margin:0">${o.render} art is drawn at about 1024 px and shrunk to the canvas: 128 or more keeps the detail.</p>` : ''}
+        </fieldset>
+        <div class="row">
+          <label class="row" style="gap:6px">directions
+            <select value=${f.directions} onChange=${e => set('directions', e.target.value)}>
+              ${Object.entries(o.directions).map(([k, list]) => html`<option value=${k}>${k}: ${list.join(' ')}</option>`)}
+            </select>
+          </label>
+          <label class="row" style="gap:6px">east-facing
+            <select value=${f.mirror} onChange=${e => set('mirror', e.target.value)}>
+              <option value="">project default (${o.mirror === 'flip' || o.mirror === true ? 'flip' : 'generate'})</option>
+              <option value="flip">flip the west-facing ones (free; swaps one-handed items)</option>
+              <option value="generate">draw them too</option>
+            </select>
+          </label>
+        </div>
+        <fieldset class="stack">
+          <legend>Animations wanted</legend>
+          <${BriefAnimations} value=${animations} motions=${o.motions} onChange=${setAnimations} />
+          <p class="muted" style="margin:0">Besides a still in each direction. Pick a skeleton motion to have it drawn from the skeleton, or describe the beats.</p>
+        </fieldset>
+        <label class="stack" style="gap:4px">anything else
+          <textarea rows="3" value=${f.instructions} placeholder="Notes for Claude: what matters about the design, what to avoid" onInput=${e => set('instructions', e.target.value)} />
+        </label>
+        <div class="row">
+          <label class="row" style="gap:6px">Claude may
+            <select value=${f.mode} onChange=${e => set('mode', e.target.value)}>
+              <option value="">use the project default</option>
+              ${Object.entries(TASK_MODES).map(([k, label]) => html`<option value=${k}>${k}: ${label}</option>`)}
+            </select>
+          </label>
+          <label class="row" style="gap:4px">spend at most $<input type="number" min="0" step="0.1" style="width:80px" value=${f.maxUsd} placeholder="no cap" onInput=${e => set('maxUsd', e.target.value)} aria-label="Task cap in USD" /></label>
+        </div>
+        <div class="row">
+          <button class="primary" disabled=${saving || !ready} onClick=${() => submit('queued')}>Create and queue</button>
+          <button disabled=${saving || !ready} onClick=${() => submit('draft')}>Create, task as draft</button>
+        </div>
+        ${error && html`<p class="error-box">${error}</p>`}
+      </div>
+      <div class="card stack">
+        <h2>References</h2>
+        <p class="muted" style="margin:0">A concept, a sketch, an earlier design. Tick "style" for images of the look rather than the subject: those go to art/style/refs/.</p>
+        <label class="row" style="gap:6px">add <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange=${addFiles} /></label>
+        <div class="row">
+          ${refs.map(
+            (r, i) => html`<figure class="ref">
+              <img class="checker" src=${r.data} alt=${r.name} />
+              <figcaption class="muted">
+                ${r.name}
+                <label class="row" style="gap:3px"><input type="checkbox" checked=${r.style} onChange=${e => setRefs(list => list.map((x, j) => (j === i ? { ...x, style: e.target.checked } : x)))} /> style</label>
+                <a href="javascript:void 0" onClick=${() => setRefs(list => list.filter((_, j) => j !== i))}>remove</a>
+              </figcaption>
+            </figure>`
+          )}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function AssetPage({ id }) {
-  return html`<${AssetEditor} assetId=${id} />`;
+  const query = useMemo(() => hashQuery(), []);
+  const task = useApi(query.task ? `tasks/${query.task}` : null);
+  if (query.task && task.error) return html`<p class="error-box">${task.error}</p>`;
+  if (query.task && !task.data) return html`<p class="muted">Loading…</p>`;
+  const t = task.data?.task;
+  const at = t && (t.annotations[0]?.at ?? t.attachments.maskAt ?? t.attachments.paintoverAt);
+  const [anim, dir, frame] = at?.split('/') ?? [t?.scope?.animation, t?.scope?.directions?.[0]];
+  const onRaw = t && !t.annotations.length && (t.attachments.maskAt || t.attachments.paintoverAt);
+  const initial = t ? { stage: onRaw ? 'raw' : t.scope?.stage, anim, dir, frame: frame ? Number(frame) : undefined } : undefined;
+  return html`<${AssetEditor} assetId=${id} target=${t ? { task: task.data } : undefined} initial=${initial} />`;
 }
 
 // -----------------------------------------------------------------------------
@@ -712,10 +874,138 @@ const readDataUrl = file =>
     r.readAsDataURL(file);
   });
 
+/** The animations a brief asks for: name, frames, fps and beats, or a skeleton motion to follow */
+function BriefAnimations({ value, onChange, motions = [] }) {
+  const set = (i, k, v) => onChange(value.map((a, j) => (j === i ? { ...a, [k]: v } : a)));
+  return html`<div class="stack brief-anims">
+    ${value.map(
+      (a, i) => html`<div class="row brief-anim">
+        <input type="text" style="width:100px" value=${a.name} placeholder="name" aria-label="Animation name" onInput=${e => set(i, 'name', e.target.value.trim())} />
+        <label class="row" style="gap:3px">frames <input type="number" min="1" max="64" style="width:56px" value=${a.frames ?? ''} onInput=${e => set(i, 'frames', e.target.value ? Number(e.target.value) : undefined)} /></label>
+        <label class="row" style="gap:3px">fps <input type="number" min="1" max="60" style="width:56px" value=${a.fps ?? ''} onInput=${e => set(i, 'fps', e.target.value ? Number(e.target.value) : undefined)} /></label>
+        <select value=${a.motion ?? ''} aria-label="Skeleton motion" onChange=${e => set(i, 'motion', e.target.value || undefined)}>
+          <option value="">described in words</option>
+          ${[...new Set(motions.map(m => m.motion))].map(m => html`<option value=${m}>skeleton motion: ${m}</option>`)}
+        </select>
+        <input type="text" style="flex:1;min-width:160px" value=${a.beats ?? ''} placeholder="beats: contact on 1 and 5, arms swing opposite" aria-label="Beats" onInput=${e => set(i, 'beats', e.target.value || undefined)} />
+        <button class="icon" title="Remove" aria-label="Remove animation" onClick=${() => onChange(value.filter((_, j) => j !== i))}>×</button>
+      </div>`
+    )}
+    <div><button onClick=${() => onChange([...value, { name: value.length ? '' : 'walk', frames: 8, fps: 10 }])}>Add an animation</button></div>
+  </div>`;
+}
+
+/**
+ * Before and after for one part of a task's scope: a wipe slider, onion skin (before over after) or side
+ * by side, playing through the frames.
+ */
+function CompareViewer({ pairs, pixel }) {
+  const list = pairs.filter(p => p.before.length && p.now.length);
+  const [ki, setKi] = useState(0);
+  const pair = list[Math.min(ki, list.length - 1)];
+  const [mode, setMode] = useState('slider');
+  const [split, setSplit] = useState(0.5);
+  const [frame, setFrame] = useState(0);
+  const [playing, setPlaying] = useState(true);
+  const [imgs, setImgs] = useState({ before: [], after: [] });
+  const canvasRef = useRef();
+  const dragRef = useRef(false);
+  useEffect(() => {
+    if (!pair) return;
+    let live = true;
+    Promise.all([loadImages(pair.before), loadImages(pair.now)]).then(([before, after]) => live && (setImgs({ before, after }), setFrame(0)));
+    return () => (live = false);
+  }, [pair?.key, pair?.now.join('|')]);
+  const n = Math.max(imgs.before.length, imgs.after.length);
+  useEffect(() => {
+    if (!playing || n < 2) return;
+    const t = setInterval(() => setFrame(f => (f + 1) % n), 1000 / 8);
+    return () => clearInterval(t);
+  }, [playing, n]);
+  useLayoutEffect(() => {
+    const c = canvasRef.current;
+    const b = imgs.before[frame % (imgs.before.length || 1)];
+    const a = imgs.after[frame % (imgs.after.length || 1)];
+    if (!c || !(a || b)) return;
+    const w = Math.max(a?.naturalWidth ?? 0, b?.naturalWidth ?? 0);
+    const h = Math.max(a?.naturalHeight ?? 0, b?.naturalHeight ?? 0);
+    const target = 320;
+    const sc = pixel ? Math.max(1, Math.floor(target / Math.max(w, h))) : target / Math.max(w, h);
+    const cw = Math.round(w * sc);
+    const ch = Math.round(h * sc);
+    const gap = 12;
+    const W = mode === 'side' ? cw * 2 + gap : cw;
+    const ctx = beginViewerDraw(c, W, ch);
+    ctx.imageSmoothingEnabled = !pixel;
+    const tile = pixel ? Math.max(8, Math.round(2 * sc)) : 12;
+    const put = (img, x, alpha = 1) => {
+      if (!img) return;
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(img, x, 0, img.naturalWidth * sc, img.naturalHeight * sc);
+      ctx.globalAlpha = 1;
+    };
+    if (mode === 'side') {
+      drawChecker(ctx, 0, 0, cw, ch, W, ch, tile);
+      drawChecker(ctx, cw + gap, 0, cw, ch, W, ch, tile);
+      put(b, 0);
+      put(a, cw + gap);
+      return;
+    }
+    drawChecker(ctx, 0, 0, cw, ch, W, ch, tile);
+    if (mode === 'onion') {
+      put(a, 0);
+      put(b, 0, 0.4);
+      return;
+    }
+    put(a, 0);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, cw * split, ch);
+    ctx.clip();
+    drawChecker(ctx, 0, 0, cw, ch, W, ch, tile);
+    put(b, 0);
+    ctx.restore();
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(Math.round(cw * split) - 1, 0, 2, ch);
+  });
+  if (!pair) return null;
+  const slide = e => {
+    if (mode !== 'slider') return;
+    const r = canvasRef.current.getBoundingClientRect();
+    setSplit(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)));
+  };
+  return html`<div class="stack compare">
+    <div class="row">
+      ${list.length > 1 &&
+      html`<select value=${ki} aria-label="Part of the scope" onChange=${e => setKi(Number(e.target.value))}>
+        ${list.map((p, i) => html`<option value=${i}>${p.key}</option>`)}
+      </select>`}
+      ${list.length === 1 && html`<span class="muted">${pair.key}</span>`}
+      <span class="seg">
+        ${[['slider', 'Slider', 'Drag across: before on the left, after on the right'], ['onion', 'Onion', 'Before laid faintly over after'], ['side', 'Side by side', 'Before, then after']].map(
+          ([m, label, tip]) => html`<button class=${mode === m ? 'on' : ''} title=${tip} onClick=${() => setMode(m)}>${label}</button>`
+        )}
+      </span>
+      <button onClick=${() => setPlaying(x => !x)}>${playing ? 'Pause' : 'Play'}</button>
+      ${!playing && n > 1 && html`<input type="range" min="0" max=${n - 1} value=${frame} aria-label="Frame" onInput=${e => setFrame(Number(e.target.value))} />`}
+      <span class="muted">frame ${frame + 1} of ${n}${imgs.before.length !== imgs.after.length ? ` (before ${imgs.before.length}, after ${imgs.after.length})` : ''}</span>
+    </div>
+    <canvas
+      ref=${canvasRef}
+      class=${`compare-canvas${mode === 'slider' ? ' sliding' : ''}`}
+      onPointerDown=${e => ((dragRef.current = true), e.target.setPointerCapture(e.pointerId), slide(e))}
+      onPointerMove=${e => dragRef.current && slide(e)}
+      onPointerUp=${() => (dragRef.current = false)}
+    ></canvas>
+    ${mode === 'slider' && html`<div class="muted">Before on the left of the line, after on the right: drag across the frame.</div>`}
+  </div>`;
+}
+
 /** The editable part of a task: what you ask for. Claude never rewrites it. */
 function TaskForm({ initial, assets, others, onSave, saving, isNew, status }) {
   const [f, setF] = useState(initial);
   const asset = useApi(f.assetId ? `assets/${encodeURIComponent(f.assetId)}` : null);
+  const options = useApi(f.kind === 'brief' ? 'briefs' : null);
   useEffect(() => setF(initial), [initial.rev]);
   const set = (k, v) => setF(prev => ({ ...prev, [k]: v }));
   const setScope = (k, v) => setF(prev => ({ ...prev, scope: { ...prev.scope, [k]: v } }));
@@ -741,6 +1031,7 @@ function TaskForm({ initial, assets, others, onSave, saving, isNew, status }) {
       instructions: f.instructions,
       policy: isNew ? { mode: f.mode || undefined, maxUsd: f.maxUsd !== '' ? Number(f.maxUsd) : undefined } : { mode: f.mode || null, maxUsd: f.maxUsd !== '' ? Number(f.maxUsd) : null },
       dependsOn: f.dependsOn,
+      ...(f.kind === 'brief' ? { brief: { animations: f.animations.filter(a => a.name) } } : isNew ? {} : { brief: null }),
     };
   };
   return html`<div class="card stack task-form">
@@ -786,6 +1077,11 @@ function TaskForm({ initial, assets, others, onSave, saving, isNew, status }) {
       </div>
       ${f.kind === 'animate' && html`<p class="muted" style="margin:0">Type the new animation's name, and describe the motion in the instructions (frames, beats, fps).</p>`}
     </fieldset>`}
+    ${f.kind === 'brief' &&
+    html`<fieldset class="stack">
+      <legend>Animations wanted</legend>
+      <${BriefAnimations} value=${f.animations} motions=${options.data?.motions ?? []} onChange=${v => set('animations', v)} />
+    </fieldset>`}
     <label class="stack" style="gap:4px">instructions
       <textarea rows="5" value=${f.instructions} placeholder="What to change and how it should look. Name frames and directions if it helps." onInput=${e => set('instructions', e.target.value)} />
     </label>
@@ -827,6 +1123,7 @@ function formOf(t, query = {}) {
     mode: t?.policy?.mode ?? '',
     maxUsd: t?.policy?.maxUsd ?? '',
     dependsOn: t?.dependsOn ?? [],
+    animations: t?.brief?.animations ?? [],
     scope: {
       stage: t?.scope?.stage ?? query.stage ?? 'frames',
       animation: t?.scope?.animation ?? query.anim ?? '',
@@ -861,6 +1158,8 @@ function TaskPage({ id, onChange }) {
   const editable = isNew || ['draft', 'queued', 'blocked'].includes(t?.status);
   const others = (open.data ?? []).filter(x => x.id !== id);
   const pixel = (assets.data ?? []).find(a => a.id === t?.assetId)?.pixel;
+  const qa = useApi(t?.status === 'review' && t.assetId ? `assets/${encodeURIComponent(t.assetId)}/qa` : null);
+  const [seen, setSeen] = useState();
 
   const act = async (label, fn) => {
     setSaving(true);
@@ -933,7 +1232,35 @@ function TaskPage({ id, onChange }) {
               <h2>What you asked</h2>
               ${t.scope && html`<div class="muted">${t.scope.stage} · ${t.scope.animation ?? 'every animation'} · ${t.scope.directions?.join(', ') ?? 'every direction'}${t.scope.frames ? ` · frames ${t.scope.frames[0]}–${t.scope.frames[1]}` : ''}</div>`}
               <p class="pre">${t.instructions || html`<span class="muted">No instructions.</span>`}</p>
+              ${t.brief?.animations.length > 0 &&
+              html`<ul class="brief-list">${t.brief.animations.map(a => html`<li><strong>${a.name}</strong> ${[a.frames && `${a.frames} frames`, a.fps && `${a.fps} fps`, a.motion && `from the ${a.motion} motion`, a.beats].filter(Boolean).join(' · ')}</li>`)}</ul>`}
             </div>`}
+        ${!isNew &&
+        (t.annotations.length > 0 || t.attachments.mask || t.attachments.paintover || (t.assetId && editable && t.kind !== 'brief')) &&
+        html`<div class="card stack">
+          <div class="row" style="justify-content:space-between">
+            <h2 style="margin:0">Markup</h2>
+            ${t.assetId && (editable || t.status === 'review') && html`<a class="button" href=${`#/asset/${encodeURIComponent(t.assetId)}?task=${t.id}`} title="Pins, boxes, arrows, a mask and a paint-over, on the asset viewer">${t.annotations.length || t.attachments.mask || t.attachments.paintover ? 'Edit on the asset' : 'Mark up on the asset'}</a>`}
+          </div>
+          ${!t.annotations.length && !t.attachments.mask && !t.attachments.paintover && html`<p class="muted" style="margin:0">None yet. Point at what you mean on the frames: pins, boxes and arrows with notes, a mask of what may change, or rough paint of what you want.</p>`}
+          ${t.annotations.length > 0 &&
+          html`<ol class="marks read">${t.annotations.map(a => html`<li><span class="mark-id">${a.id}</span><span>${a.note || html`<span class="muted">(no note)</span>`} <span class="muted">${a.type} · ${t.scope?.stage ?? 'frames'} ${a.at}</span></span></li>`)}</ol>`}
+          ${(v.files.mask || v.files.paintover) &&
+          html`<div class="row">
+            ${v.files.mask && html`<figure class="ref"><img class="checker" src=${v.files.mask} alt="mask" /><figcaption class="muted">mask · raw ${t.attachments.maskAt ?? ''}</figcaption></figure>`}
+            ${v.files.paintover && html`<figure class="ref"><img class="checker" src=${v.files.paintover} alt="paint-over" /><figcaption class="muted">paint-over · raw ${t.attachments.paintoverAt ?? ''}</figcaption></figure>`}
+          </div>`}
+          <div class="row">
+            <button onClick=${async () => setSeen(await api(`tasks/${id}/preview`).catch(e => ({ images: [], missing: [e.message] })))}>${seen ? 'Refresh' : 'Preview'} what Claude sees</button>
+            ${seen && html`<button class="link" onClick=${() => setSeen(undefined)}>hide</button>`}
+          </div>
+          ${seen &&
+          html`<div class="stack seen">
+            ${seen.images.map(i => html`<figure><img class="checker" src=${i.url} alt=${i.label} /><figcaption class="muted">${i.label}</figcaption></figure>`)}
+            ${seen.missing.length > 0 && html`<p class="warn-text">Missing: ${seen.missing.join('; ')}</p>`}
+            ${!seen.images.length && !seen.missing.length && html`<p class="muted">No pictures: Claude reads only the words.</p>`}
+          </div>`}
+        </div>`}
         ${!isNew && t.result &&
         html`<div class="card stack">
           <h2>Claude’s result</h2>
@@ -944,6 +1271,8 @@ function TaskPage({ id, onChange }) {
           </div>
           ${v.requests.length > 0 &&
           html`<div>${v.requests.map(r => html`<div><a href=${`#/request/${r.id}`}>${r.title}</a> <span class=${`pill ${r.status}`}>${r.status}</span></div>`)}</div>`}
+          ${t.result.reverted &&
+          html`<div class="notice">Rejected ${fmtTime(t.result.reverted.at)}: ${t.result.reverted.restored.length ? `put back ${t.result.reverted.restored.join(', ')}` : 'nothing to put back'}.${t.result.reverted.warnings.map(w => html`<div class="muted">${w}</div>`)}</div>`}
           ${t.status === 'review' &&
           html`<div class="stack">
             <div class="row">
@@ -951,14 +1280,46 @@ function TaskPage({ id, onChange }) {
               <button disabled=${saving || !reply.trim()} title=${reply.trim() ? '' : 'Write what still needs changing below'} onClick=${() => post('reopen', 'Reopened: back in the queue.', { text: reply }).then(() => setReply(''))}>
                 Reopen with note
               </button>
+              ${t.assetId && html`<a class="button" href=${`#/asset/${encodeURIComponent(t.assetId)}?task=${t.id}`} title="Mark what's still wrong on the frames, then reopen">Reopen with markup</a>`}
+              <button
+                class="danger"
+                disabled=${saving}
+                title=${Object.keys(t.baseline ?? {}).length ? `Put back ${Object.keys(t.baseline).join(', ')} as they were, and close the task` : 'Close the task (there is no earlier generation to put back)'}
+                onClick=${() => {
+                  const parts = Object.keys(t.baseline ?? {});
+                  if (!confirm(parts.length ? `Reject: put ${parts.join(', ')} back as they were when Claude started, and close the task?` : 'Reject: close the task? There is no earlier generation to put back.')) return;
+                  act('Rejected.', async () => {
+                    const r = await api(`tasks/${id}/reject`, { method: 'POST', body: { rev: t.rev, text: reply || undefined } });
+                    setReply('');
+                    if (r.warnings.length) setTimeout(() => setMessage(`Rejected. ${r.warnings.join(' ')}`));
+                    return r;
+                  });
+                }}
+              >
+                Reject
+              </button>
             </div>
           </div>`}
         </div>`}
         ${!isNew && v.frames.length > 0 &&
         html`<div class="card stack">
           <h2>${v.frames.some(p => p.before.length) ? 'Before and after' : 'Frames in scope'}</h2>
+          ${v.frames.some(p => p.before.length && p.now.length) && html`<${CompareViewer} pairs=${v.frames} pixel=${pixel} />`}
           ${v.frames.slice(0, 8).map(p => html`<${FramePair} pair=${p} pixel=${pixel} />`)}
           ${v.frames.length > 8 && html`<div class="muted">and ${v.frames.length - 8} more</div>`}
+          ${qa.data &&
+          html`<div>
+            <div class="row"><strong>QA now</strong><span class=${`pill ${qa.data.status}`} title="for the whole asset">${qa.data.status}</span></div>
+            ${(() => {
+              // the issues about the task's own animation (all of them when it covers every animation)
+              const anim = t.scope?.animation;
+              const issues = anim ? qa.data.issues.filter(i => i.where === anim || i.where.startsWith(`${anim}/`)) : qa.data.issues;
+              const others = qa.data.issues.length - issues.length;
+              return html`<ul class="issues">${issues.map(i => html`<li class=${i.level}>${i.where}: ${i.message}</li>`)}</ul>
+                ${!issues.length && html`<p class="muted" style="margin:0">No issues${anim ? ` in ${anim}` : ''}.</p>`}
+                ${others > 0 && html`<p class="muted" style="margin:0">${others} more about other animations: Run QA on the asset page.</p>`}`;
+            })()}
+          </div>`}
         </div>`}
       </div>
       ${!isNew &&
@@ -975,10 +1336,12 @@ function TaskPage({ id, onChange }) {
             )}
           </div>
           ${editable && html`<label class="row" style="gap:6px">add <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange=${upload} /></label>`}
-          ${(v.files.mask || v.files.paintover) &&
-          html`<div class="row">
-            ${v.files.mask && html`<figure class="ref"><img class="checker" src=${v.files.mask} alt="mask" /><figcaption class="muted">mask</figcaption></figure>`}
-            ${v.files.paintover && html`<figure class="ref"><img class="checker" src=${v.files.paintover} alt="paint-over" /><figcaption class="muted">paint-over</figcaption></figure>`}
+          ${v.files.styleReferences?.length > 0 &&
+          html`<div class="stack" style="gap:4px">
+            <div class="muted">Style references (art/style/)</div>
+            <div class="row">
+              ${v.files.styleReferences.map(r => html`<figure class="ref">${r.url ? html`<a href=${r.url} target="_blank"><img class="checker" src=${r.url} alt=${r.file} /></a>` : html`<span class="muted">missing</span>`}<figcaption class="muted">${r.file}</figcaption></figure>`)}
+            </div>
           </div>`}
         </div>
         <div class="card stack">
@@ -1050,8 +1413,15 @@ function RequestPage({ id, onDone }) {
       : r.kind === 'mask'
         ? html`<${MaskPainter} req=${r} disabled=${finished} onSubmitted=${() => (req.reload(), onDone?.())} />`
         : r.kind === 'pose'
-          ? html`<${PoseEditor} req=${r} disabled=${finished} onSubmitted=${() => (req.reload(), onDone?.())} />`
-        : html`<${AssetEditor} assetId=${r.assetId} review=${finished ? undefined : r} onReviewed=${() => (req.reload(), onDone?.())} />`}
+          ? html`<${PoseRequest} req=${r} disabled=${finished} onSubmitted=${() => (req.reload(), onDone?.())} />`
+          : r.kind === 'annotate' || r.kind === 'look'
+            ? html`<${AssetEditor}
+                assetId=${r.assetId}
+                target=${{ request: r }}
+                initial=${{ stage: r.payload.stage, anim: r.payload.animation, dir: r.payload.direction, frame: r.payload.frame }}
+                onReviewed=${() => (req.reload(), onDone?.())}
+              />`
+            : html`<${AssetEditor} assetId=${r.assetId} review=${finished ? undefined : r} onReviewed=${() => (req.reload(), onDone?.())} />`}
   `;
 }
 
@@ -1114,6 +1484,122 @@ function Gallery({ req, disabled, onSubmitted }) {
 
 const MASK_COLOUR = '#ff2d6f';
 
+/** A canvas at a frame's own resolution, for a mask or a paint-over */
+function makeLayer(w, h) {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  return c;
+}
+
+/** Paint (or erase) one round dab. `hard` paints whole pixels, so pixel-art paint stays crisp. */
+function dab(ctx, x, y, size, colour, { erase = false, hard = false } = {}) {
+  ctx.save();
+  ctx.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
+  ctx.fillStyle = colour;
+  if (hard) {
+    const r = size / 2;
+    const fx = Math.floor(x);
+    const fy = Math.floor(y);
+    if (size <= 1.5) ctx.fillRect(fx, fy, 1, 1);
+    else
+      for (let py = Math.floor(y - r); py < Math.ceil(y + r); py++)
+        for (let px = Math.floor(x - r); px < Math.ceil(x + r); px++) {
+          const dx = px + 0.5 - x;
+          const dy = py + 0.5 - y;
+          if (dx * dx + dy * dy <= r * r) ctx.fillRect(px, py, 1, 1);
+        }
+  } else {
+    ctx.beginPath();
+    ctx.arc(x, y, size / 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** Dabs along the line from a to b (a single dab when they're the same point) */
+function strokeLayer(canvas, a, b, size, colour, opts) {
+  const ctx = canvas.getContext('2d');
+  const steps = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / Math.max(0.5, size / 4)));
+  for (let i = 1; i <= steps; i++) dab(ctx, a.x + ((b.x - a.x) * i) / steps, a.y + ((b.y - a.y) * i) / steps, size, colour, opts);
+}
+
+/** Mask shortcuts: 'sprite' (every visible pixel of the frame), 'invert', 'all' or 'clear' */
+function fillMask(canvas, mode, sprite) {
+  const { width, height } = canvas;
+  const ctx = canvas.getContext('2d');
+  if (mode === 'clear') return ctx.clearRect(0, 0, width, height);
+  if (mode === 'all') {
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = MASK_COLOUR;
+    return ctx.fillRect(0, 0, width, height);
+  }
+  const data = ctx.getImageData(0, 0, width, height);
+  let px;
+  if (mode === 'sprite') {
+    const t = makeLayer(width, height).getContext('2d');
+    t.drawImage(sprite, 0, 0);
+    px = t.getImageData(0, 0, width, height).data;
+  }
+  for (let i = 0; i < data.data.length; i += 4) {
+    const on = mode === 'invert' ? data.data[i + 3] <= 127 : data.data[i + 3] > 127 || px[i + 3] > 8;
+    data.data[i] = 255;
+    data.data[i + 1] = 45;
+    data.data[i + 2] = 111;
+    data.data[i + 3] = on ? 255 : 0;
+  }
+  ctx.putImageData(data, 0, 0);
+}
+
+/** Whether anything is painted on a layer */
+function layerEmpty(canvas) {
+  const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+  for (let i = 3; i < d.length; i += 4) if (d[i] > 8) return false;
+  return true;
+}
+
+/** A painted mask layer as the server wants it: opaque, white = change, black = keep */
+function maskDataUrl(canvas) {
+  const { width, height } = canvas;
+  const src = canvas.getContext('2d').getImageData(0, 0, width, height);
+  const out = makeLayer(width, height);
+  const o = out.getContext('2d');
+  const data = o.createImageData(width, height);
+  for (let i = 0; i < src.data.length; i += 4) {
+    const v = src.data[i + 3] > 127 ? 255 : 0;
+    data.data[i] = data.data[i + 1] = data.data[i + 2] = v;
+    data.data[i + 3] = 255;
+  }
+  o.putImageData(data, 0, 0);
+  return out.toDataURL('image/png');
+}
+
+/** A saved black/white mask drawn back as a tinted layer (into `canvas`, or a new one) */
+async function loadMaskLayer(url, width, height, canvas = makeLayer(width, height)) {
+  const [m] = await loadImages([url]);
+  if (!m) return canvas;
+  const t = makeLayer(width, height).getContext('2d');
+  t.drawImage(m, 0, 0);
+  const data = t.getImageData(0, 0, width, height);
+  for (let i = 0; i < data.data.length; i += 4) {
+    const on = data.data[i] > 127;
+    data.data[i] = 255;
+    data.data[i + 1] = 45;
+    data.data[i + 2] = 111;
+    data.data[i + 3] = on ? 255 : 0;
+  }
+  canvas.getContext('2d').putImageData(data, 0, 0);
+  return canvas;
+}
+
+/** A saved paint-over drawn back into a layer */
+async function loadPaintLayer(url, width, height) {
+  const canvas = makeLayer(width, height);
+  const [p] = await loadImages([url]);
+  if (p) canvas.getContext('2d').drawImage(p, 0, 0);
+  return canvas;
+}
+
 function MaskPainter({ req, disabled, onSubmitted }) {
   const { width, height, animation, direction, frame } = req.payload;
   const maskRef = useRef();
@@ -1133,25 +1619,7 @@ function MaskPainter({ req, disabled, onSubmitted }) {
 
   // a finished request shows the saved mask
   useEffect(() => {
-    if (!req.mask || !maskRef.current) return;
-    loadImages([req.mask]).then(([m]) => {
-      if (!m) return;
-      const ctx = maskRef.current.getContext('2d');
-      const tmp = document.createElement('canvas');
-      tmp.width = width;
-      tmp.height = height;
-      const t = tmp.getContext('2d');
-      t.drawImage(m, 0, 0);
-      const data = t.getImageData(0, 0, width, height);
-      for (let i = 0; i < data.data.length; i += 4) {
-        const on = data.data[i] > 127;
-        data.data[i] = 255;
-        data.data[i + 1] = 45;
-        data.data[i + 2] = 111;
-        data.data[i + 3] = on ? 255 : 0;
-      }
-      ctx.putImageData(data, 0, 0);
-    });
+    if (req.mask && maskRef.current) loadMaskLayer(req.mask, width, height, maskRef.current);
   }, [req.mask]);
 
   const toPixel = e => {
@@ -1159,71 +1627,20 @@ function MaskPainter({ req, disabled, onSubmitted }) {
     return { x: ((e.clientX - rect.left) / rect.width) * width, y: ((e.clientY - rect.top) / rect.height) * height };
   };
 
-  const dab = (ctx, p) => {
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, brush / 2, 0, Math.PI * 2);
-    ctx.fill();
-  };
-
   const paint = e => {
     if (disabled || !(e.buttons & 1)) return;
-    const ctx = maskRef.current.getContext('2d');
-    ctx.globalCompositeOperation = erase || e.altKey ? 'destination-out' : 'source-over';
-    ctx.fillStyle = MASK_COLOUR;
     const p = toPixel(e);
-    const from = last.current ?? p;
-    const steps = Math.max(1, Math.ceil(Math.hypot(p.x - from.x, p.y - from.y) / Math.max(0.5, brush / 4)));
-    for (let i = 1; i <= steps; i++) dab(ctx, { x: from.x + ((p.x - from.x) * i) / steps, y: from.y + ((p.y - from.y) * i) / steps });
+    strokeLayer(maskRef.current, last.current ?? p, p, brush, MASK_COLOUR, { erase: erase || e.altKey });
     last.current = p;
   };
 
-  const fill = mode => {
-    const ctx = maskRef.current.getContext('2d');
-    if (mode === 'clear') return ctx.clearRect(0, 0, width, height);
-    if (mode === 'all') {
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.fillStyle = MASK_COLOUR;
-      return ctx.fillRect(0, 0, width, height);
-    }
-    // invert, or paint just the sprite (every visible pixel of the frame)
-    const data = ctx.getImageData(0, 0, width, height);
-    let sprite;
-    if (mode === 'sprite') {
-      const tmp = document.createElement('canvas');
-      tmp.width = width;
-      tmp.height = height;
-      const t = tmp.getContext('2d');
-      t.drawImage(img, 0, 0);
-      sprite = t.getImageData(0, 0, width, height).data;
-    }
-    for (let i = 0; i < data.data.length; i += 4) {
-      const on = mode === 'invert' ? data.data[i + 3] <= 127 : data.data[i + 3] > 127 || sprite[i + 3] > 8;
-      data.data[i] = 255;
-      data.data[i + 1] = 45;
-      data.data[i + 2] = 111;
-      data.data[i + 3] = on ? 255 : 0;
-    }
-    ctx.putImageData(data, 0, 0);
-  };
+  const fill = mode => fillMask(maskRef.current, mode, img);
 
   const submit = async () => {
     setBusy(true);
     setError(undefined);
     try {
-      // white = change, black = keep
-      const src = maskRef.current.getContext('2d').getImageData(0, 0, width, height);
-      const out = document.createElement('canvas');
-      out.width = width;
-      out.height = height;
-      const o = out.getContext('2d');
-      const data = o.createImageData(width, height);
-      for (let i = 0; i < src.data.length; i += 4) {
-        const v = src.data[i + 3] > 127 ? 255 : 0;
-        data.data[i] = data.data[i + 1] = data.data[i + 2] = v;
-        data.data[i + 3] = 255;
-      }
-      o.putImageData(data, 0, 0);
-      await api(`requests/${req.id}`, { method: 'POST', body: { mask: out.toDataURL('image/png'), note: note || undefined } });
+      await api(`requests/${req.id}`, { method: 'POST', body: { mask: maskDataUrl(maskRef.current), note: note || undefined } });
       onSubmitted();
     } catch (e) {
       setError(e.message);
@@ -1323,14 +1740,33 @@ function swapSides(joints) {
 
 const samePose = (a, b) => Object.keys(a).every(k => Math.abs(a[k].x - b[k].x) < 0.01 && Math.abs(a[k].y - b[k].y) < 0.01);
 
-function PoseEditor({ req, disabled, onSubmitted }) {
-  const starts = req.payload.poses;
+/** A pose request: the skeleton editor, answering Claude */
+function PoseRequest({ req, disabled, onSubmitted }) {
+  return html`<${PoseEditor}
+    starts=${req.payload.poses}
+    stills=${req.stills}
+    motions=${req.motions}
+    initialMotion=${req.payload.motion}
+    disabled=${disabled}
+    preview=${body => api(`requests/${req.id}/preview`, { method: 'POST', body })}
+    save=${async body => (await api(`requests/${req.id}`, { method: 'POST', body }), onSubmitted())}
+    cancel=${async () => (await api(`requests/${req.id}/cancel`, { method: 'POST', body: {} }), onSubmitted())}
+  />`;
+}
+
+/**
+ * Drag a character's joints on each direction's still and try a motion on them. `preview(body)` plays a
+ * motion on unsaved joints (on the server, which has the retargeting), `save({ poses, note })` saves.
+ * `draft` is an unsaved motion to play instead of the saved one of that name; `onView({ dir, joints })`
+ * follows the direction and joints on screen.
+ */
+function PoseEditor({ starts, stills, motions, initialMotion, disabled, preview: runPreview, save, cancel, saveLabel = 'Save poses', draft, onView, notePlaceholder }) {
   const directions = Object.keys(starts);
   const [poses, setPoses] = useState(() => Object.fromEntries(directions.map(d => [d, starts[d].joints])));
   const [dir, setDir] = useState(directions[0]);
   const [selected, setSelected] = useState();
   const [zoom, setZoom] = useState(() => Math.max(2, Math.min(12, Math.floor(640 / Math.max(starts[directions[0]].size.width, starts[directions[0]].size.height)))));
-  const [motion, setMotion] = useState(req.payload.motion ?? req.motions.find(m => /walk/.test(m)) ?? req.motions[0]);
+  const [motion, setMotion] = useState(initialMotion ?? motions.find(m => /walk/.test(m)) ?? motions[0]);
   const [preview, setPreview] = useState();
   const [frame, setFrame] = useState(0);
   const [note, setNote] = useState('');
@@ -1340,6 +1776,10 @@ function PoseEditor({ req, disabled, onSubmitted }) {
   const svg = useRef();
   const { width, height } = starts[dir].size;
   const joints = poses[dir];
+  useEffect(() => onView?.({ dir, joints, poses }), [dir, joints]);
+  // an edited motion plays as it is now
+  const playing = draft && draft.name === motion ? draft.motion : undefined;
+  useEffect(() => setPreview(undefined), [playing]);
 
   const setJoints = next => {
     setPreview(undefined);
@@ -1378,7 +1818,7 @@ function PoseEditor({ req, disabled, onSubmitted }) {
     setError(undefined);
     try {
       setFrame(0);
-      setPreview(await api(`requests/${req.id}/preview`, { method: 'POST', body: { direction: dir, joints, motion } }));
+      setPreview(await runPreview({ direction: dir, joints, motion, ...(playing ? { draft: playing } : {}) }));
     } catch (e) {
       setError(e.message);
     }
@@ -1388,8 +1828,8 @@ function PoseEditor({ req, disabled, onSubmitted }) {
     setBusy(true);
     setError(undefined);
     try {
-      await api(`requests/${req.id}`, { method: 'POST', body: { poses, note: note || undefined } });
-      onSubmitted();
+      await save({ poses, note: note || undefined });
+      setNote('');
     } catch (e) {
       setError(e.message);
     } finally {
@@ -1409,7 +1849,7 @@ function PoseEditor({ req, disabled, onSubmitted }) {
     <div class="editor">
       <div class="card stage">
         <div class="maskwrap checker" style=${`width:${w}px;height:${h}px`}>
-          <img class="pix" src=${req.stills[dir]} width=${w} height=${h} alt=${`${dir} still`} />
+          <img class="pix" src=${stills[dir]} width=${w} height=${h} alt=${`${dir} still`} />
           <svg
             ref=${svg}
             class="pose"
@@ -1458,7 +1898,7 @@ function PoseEditor({ req, disabled, onSubmitted }) {
         <div class="card stack">
           <label>Motion
             <select value=${motion} onChange=${e => (setMotion(e.target.value), setPreview(undefined))}>
-              ${req.motions.map(m => html`<option value=${m}>${m}</option>`)}
+              ${motions.concat(draft && !motions.includes(draft.name) ? [draft.name] : []).map(m => html`<option value=${m}>${m}${playing && m === motion ? ' (edited)' : ''}</option>`)}
             </select>
           </label>
           <button disabled=${!motion} onClick=${() => (preview ? setPreview(undefined) : play())}>${preview ? 'Stop' : 'Play on this pose'}</button>
@@ -1466,14 +1906,326 @@ function PoseEditor({ req, disabled, onSubmitted }) {
         </div>
         ${!disabled &&
         html`<div class="card stack">
-          <label>Note for Claude (optional)<textarea value=${note} onInput=${e => setNote(e.target.value)} placeholder="e.g. the estimate had the arms swapped facing north" /></label>
+          <label>Note (optional)<textarea value=${note} onInput=${e => setNote(e.target.value)} placeholder=${notePlaceholder ?? 'e.g. the estimate had the arms swapped facing north'} /></label>
           <div class="row">
-            <button class="primary" disabled=${busy} onClick=${submit}>Save poses</button>
-            <button class="danger" disabled=${busy} onClick=${async () => (await api(`requests/${req.id}/cancel`, { method: 'POST', body: {} }), onSubmitted())}>Cancel</button>
+            <button class="primary" disabled=${busy} onClick=${submit}>${saveLabel}</button>
+            ${cancel && html`<button class="danger" disabled=${busy} onClick=${cancel}>Cancel</button>`}
           </div>
           ${error && html`<p class="error-box">${error}</p>`}
         </div>`}
       </div>
+    </div>
+  `;
+}
+
+// -----------------------------------------------------------------------------
+// Joints and motions from the Asset page (Phase 6): applied now, redraws queued
+// -----------------------------------------------------------------------------
+
+/** Queue one pose task per animation whose frames were drawn from what changed */
+async function queueRedraws(groups, why) {
+  const made = [];
+  for (const g of groups) {
+    made.push(
+      await api('tasks', {
+        method: 'POST',
+        body: {
+          kind: 'pose',
+          title: `Redraw ${g.animation} of ${g.assetId}: ${why.short}`,
+          assetId: g.assetId,
+          scope: { stage: 'frames', animation: g.animation, ...(g.directions.length ? { directions: g.directions } : {}) },
+          instructions: `${why.long} Redraw ${g.animation}${g.directions.length ? ` (${g.directions.join(', ')})` : ''} from the skeleton with animate_from_skeleton, then check it with qa_report.`,
+          status: 'queued',
+        },
+      })
+    );
+  }
+  return made;
+}
+
+const motionProgress = (i, frames, mode) => (mode === 'repeat' ? i / frames : frames > 1 ? i / (frames - 1) : 0);
+const near = (a, b) => Math.abs(a - b) < 1e-6;
+
+/** A track's value at a progress, linear between stops (the server eases them; this is for the sliders) */
+function trackAt(track, p) {
+  const stops = [...track.stops].sort((a, b) => a.progress - b.progress);
+  if (p <= stops[0].progress) return stops[0].value;
+  for (let i = 1; i < stops.length; i++) {
+    if (p <= stops[i].progress) {
+      const a = stops[i - 1];
+      const b = stops[i];
+      return a.value + ((b.value - a.value) * (p - a.progress)) / (b.progress - a.progress || 1);
+    }
+  }
+  return stops[stops.length - 1].value;
+}
+
+/** Joints drawn small, for the keyframe strip */
+function MiniPose({ joints, box, size = 64, contact }) {
+  if (!joints) return html`<svg width=${size} height=${size}></svg>`;
+  const { x, y, w, h } = box;
+  const sw = Math.max(w, h) / 40;
+  return html`<svg width=${size} height=${size} viewBox=${`${x} ${y} ${w} ${h}`} class=${contact ? 'contact' : ''}>
+    ${poseSegments(joints).map(sg => html`<line x1=${sg.a.x} y1=${sg.a.y} x2=${sg.b.x} y2=${sg.b.y} stroke=${sg.colour} stroke-width=${sw * 2} stroke-linecap="round" />`)}
+  </svg>`;
+}
+
+/**
+ * The keyframe strip: one motion of the skeleton, frame by frame on the pose on screen. Pick a frame,
+ * then move the bone sliders to key it; keys are the frames with a stop. Saving replaces the motion on
+ * the skeleton (free), then offers to queue the redraw of frames drawn from it.
+ */
+function MotionStrip({ skeleton, view, draft, onDraft, preview, onSaved }) {
+  const names = Object.keys(skeleton.animations);
+  const [name, setName] = useState(() => names.find(n => /walk/.test(n)) ?? names[0] ?? '');
+  const [sel, setSel] = useState(0);
+  const [strip, setStrip] = useState();
+  const [newName, setNewName] = useState('');
+  const [addBone, setAddBone] = useState('');
+  const [error, setError] = useState();
+  const [busy, setBusy] = useState(false);
+  const base = skeleton.animations[name];
+  const m = draft?.name === name ? draft.motion : base;
+  const dirty = draft?.name === name;
+  const bones = [...skeleton.bones.map(b => b.name), 'root.x', 'root.y'];
+  const restOf = bone => skeleton.bones.find(b => b.name === bone)?.angle ?? 0;
+
+  useEffect(() => {
+    if (!m || !view) return;
+    let live = true;
+    const t = setTimeout(
+      () =>
+        preview({ direction: view.dir, joints: view.joints, motion: name, draft: m })
+          .then(r => live && setStrip(r.frames))
+          .catch(e => live && setError(e.message)),
+      150
+    );
+    return () => ((live = false), clearTimeout(t));
+  }, [m, view?.dir, view?.joints, name]);
+
+  if (!m) {
+    return html`<div class="card stack"><h2>Motion keyframes</h2><p class="muted" style="margin:0">This skeleton has no motions yet. Ask Claude for one (skeleton_animate), or start from a template.</p></div>`;
+  }
+  const change = fn => {
+    const next = JSON.parse(JSON.stringify(m));
+    fn(next);
+    onDraft({ name, motion: next });
+  };
+  const p = motionProgress(sel, m.frames, m.mode);
+  const keys = [...new Set(Object.values(m.tracks).flatMap(t => t.stops.map(st => st.progress)))].filter(k => !(m.mode === 'repeat' && near(k, 1))).sort((a, b) => a - b);
+  const isKey = i => keys.some(k => near(k, motionProgress(i, m.frames, m.mode)));
+  const setStop = (bone, value) =>
+    change(next => {
+      const track = (next.tracks[bone] ??= { stops: [] });
+      const at = track.stops.find(st => near(st.progress, p));
+      if (at) at.value = value;
+      else track.stops.push({ progress: p, value });
+      track.stops.sort((a, b) => a.progress - b.progress);
+      // a loop's closing stop follows its opening one
+      if (next.mode === 'repeat' && near(p, 0)) {
+        const end = track.stops.find(st => near(st.progress, 1));
+        if (end) end.value = value;
+      }
+    });
+  const removeKey = () =>
+    change(next => {
+      for (const [bone, track] of Object.entries(next.tracks)) {
+        track.stops = track.stops.filter(st => !near(st.progress, p));
+        if (!track.stops.length) delete next.tracks[bone];
+      }
+    });
+  const all = (strip ?? []).flatMap(j => Object.values(j));
+  const box = all.length
+    ? (() => {
+        const xs = all.map(j => j.x);
+        const ys = all.map(j => j.y);
+        const pad = 4;
+        const x = Math.min(...xs) - pad;
+        const y = Math.min(...ys) - pad;
+        const w = Math.max(...xs) + pad - x;
+        const h = Math.max(...ys) + pad - y;
+        const sz = Math.max(w, h);
+        return { x: x - (sz - w) / 2, y: y - (sz - h) / 2, w: sz, h: sz };
+      })()
+    : { x: 0, y: 0, w: 1, h: 1 };
+  const fps = Math.round((m.frames / m.duration) * 100) / 100;
+  const save = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const r = await api(`skeletons/${encodeURIComponent(skeleton.id)}/motions/${encodeURIComponent(name)}`, { method: 'POST', body: m });
+      onDraft(undefined);
+      onSaved(r);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const tracked = bones.filter(b => m.tracks[b]);
+  return html`<div class="card stack motion-strip">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Motion keyframes</h2>
+      <div class="row">
+        <select value=${name} aria-label="Motion" onChange=${e => (setName(e.target.value), setSel(0))}>
+          ${names.concat(draft && !names.includes(draft.name) ? [draft.name] : []).map(n => html`<option value=${n}>${n}${draft?.name === n ? ' (edited)' : ''}</option>`)}
+        </select>
+        <input type="text" style="width:110px" value=${newName} placeholder="new motion" aria-label="New motion name" onInput=${e => setNewName(e.target.value.trim())} />
+        <button disabled=${!/^[a-z0-9][a-z0-9-_]*$/.test(newName) || names.includes(newName)} title="Start a new motion from this one" onClick=${() => (onDraft({ name: newName, motion: JSON.parse(JSON.stringify(m)) }), setName(newName), setNewName(''))}>Copy as new</button>
+      </div>
+    </div>
+    <div class="row">
+      <label class="row" style="gap:4px">frames <input type="number" min="2" max="32" style="width:60px" value=${m.frames} onChange=${e => change(n => {
+        n.frames = Math.max(2, Number(e.target.value) || 2);
+        n.duration = n.frames / fps;
+        n.contacts = n.contacts?.filter(c => c < n.frames);
+      })} /></label>
+      <label class="row" style="gap:4px">fps <input type="number" min="1" max="60" step="0.5" style="width:60px" value=${fps} onChange=${e => change(n => void (n.duration = n.frames / Math.max(1, Number(e.target.value) || 10)))} /></label>
+      <label class="row" style="gap:4px">mode
+        <select value=${m.mode} onChange=${e => change(n => void (n.mode = e.target.value))}>
+          ${['repeat', 'play-once-and-stop', 'play-once-and-reset'].map(x => html`<option value=${x}>${x}</option>`)}
+        </select>
+      </label>
+      <label class="row" style="gap:4px"><input type="checkbox" checked=${m.groundLock} onChange=${e => change(n => void (n.groundLock = e.target.checked))} /> keep a foot on the ground</label>
+    </div>
+    <div class="strip keys">
+      ${Array.from({ length: m.frames }, (_, i) => html`<div class=${`f${i === sel ? ' cur' : ''}${isKey(i) ? ' key' : ''}`} onClick=${() => setSel(i)} title=${`Frame ${i + 1}${isKey(i) ? ' (a key)' : ''}`}>
+        <${MiniPose} joints=${strip?.[i]} box=${box} contact=${m.contacts?.includes(i)} />
+        <span>${i + 1}${isKey(i) ? ' ◆' : ''}</span>
+        <label style="display:block" onClick=${e => e.stopPropagation()}><input type="checkbox" checked=${!!m.contacts?.includes(i)} onChange=${() => change(n => void (n.contacts = (n.contacts ?? []).includes(i) ? n.contacts.filter(c => c !== i) : [...(n.contacts ?? []), i].sort((a, b) => a - b)))} /> contact</label>
+      </div>`)}
+    </div>
+    <div class="row">
+      <strong>Frame ${sel + 1}</strong>
+      <span class="muted">progress ${Math.round(p * 1000) / 1000} · ${isKey(sel) ? 'a key: the sliders set its stops' : 'between keys: moving a slider adds a key here'}</span>
+      ${isKey(sel) && keys.length > 1 && html`<button class="link" onClick=${removeKey}>remove this key</button>`}
+    </div>
+    <div class="bones">
+      ${tracked.map(bone => {
+        const root = bone.startsWith('root.');
+        const v = trackAt(m.tracks[bone], p);
+        // angles can run past ±180 (a swing through the back): the range covers the track's own values
+        const vals = m.tracks[bone].stops.map(st => st.value);
+        const lo = root ? Math.min(-1, ...vals) : Math.min(-180, Math.floor(Math.min(...vals) - 45));
+        const hi = root ? Math.max(1, ...vals) : Math.max(180, Math.ceil(Math.max(...vals) + 45));
+        return html`<label class="row bone" title=${root ? 'in leg lengths (y down)' : 'degrees, relative to the parent bone'}>
+          <span class="mono">${bone}</span>
+          <input type="range" min=${lo} max=${hi} step=${root ? 0.01 : 1} value=${v} onInput=${e => setStop(bone, Number(e.target.value))} />
+          <span class="mono">${root ? v.toFixed(2) : Math.round(v)}</span>
+        </label>`;
+      })}
+    </div>
+    <div class="row">
+      <select value=${addBone} aria-label="Bone to add a track for" onChange=${e => setAddBone(e.target.value)}>
+        <option value="">add a bone…</option>
+        ${bones.filter(b => !m.tracks[b]).map(b => html`<option value=${b}>${b}</option>`)}
+      </select>
+      <button disabled=${!addBone} onClick=${() => (setStop(addBone, addBone.startsWith('root.') ? 0 : restOf(addBone)), setAddBone(''))}>Add track</button>
+    </div>
+    <div class="row">
+      <button class="primary" disabled=${!dirty || busy} onClick=${save}>Save motion</button>
+      ${dirty && html`<button class="link" onClick=${() => onDraft(undefined)}>Undo changes</button>`}
+      <span class="muted">Play on this pose (above) plays the edited motion. Saving changes the skeleton for every character that uses it.</span>
+    </div>
+    ${error && html`<p class="error-box">${error}</p>`}
+  </div>`;
+}
+
+/** #/rig/<asset>: the skeleton editor and the keyframe strip, from the Asset page */
+function RigPage({ assetId }) {
+  const rig = useApi(`assets/${encodeURIComponent(assetId)}/rig`);
+  const [view, setView] = useState();
+  const [draft, setDraft] = useState();
+  const [offer, setOffer] = useState(); // { groups, why, label }
+  const [message, setMessage] = useState();
+  const [error, setError] = useState();
+  if (rig.error && !rig.data)
+    return html`<div class="row" style="margin-bottom:8px">
+        <a class="back" href=${`#/asset/${encodeURIComponent(assetId)}`} title="Back to the asset" aria-label="Back to the asset">‹</a>
+        <h1 style="margin:0">Joints: ${assetId}</h1>
+      </div>
+      <p class="error-box">${rig.error}</p>`;
+  const r = rig.data;
+  if (!r) return html`<p class="muted">Loading…</p>`;
+  const byAnimation = list => {
+    const groups = {};
+    for (const key of list) {
+      const [animation, direction] = key.split('/');
+      (groups[animation] ??= { assetId, animation, directions: [] }).directions.push(direction);
+    }
+    return Object.values(groups);
+  };
+  const queue = async () => {
+    setError(undefined);
+    try {
+      const made = await queueRedraws(offer.groups, offer.why);
+      setOffer(undefined);
+      setMessage(html`Queued for Claude: ${made.map((t, i) => html`${i ? ', ' : ''}<a href=${`#/task/${t.id}`}>${t.title}</a>`)}.`);
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+  return html`
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <div class="row">
+        <a class="back" href=${`#/asset/${encodeURIComponent(assetId)}`} title="Back to the asset" aria-label="Back to the asset">‹</a>
+        <h1 style="margin:0">Joints: ${assetId}</h1>
+      </div>
+      <span class="muted">skeleton ${r.skeleton}</span>
+    </div>
+    ${r.missing?.length > 0 && html`<p class="muted" style="margin-top:0">No still to pose facing ${r.missing.join(', ')} yet.</p>`}
+    <p class="muted" style="margin-top:0">Joints and motions are saved at once and cost nothing. Frames drawn from the old ones don't move by themselves: after saving, you can queue their redraw for Claude.</p>
+    ${message && html`<p class="notice">${message}</p>`}
+    ${error && html`<p class="error-box">${error}</p>`}
+    ${offer &&
+    html`<div class="notice stack">
+      <div>${offer.label}</div>
+      <div class="row">
+        <button class="primary" onClick=${queue}>Queue the redraw</button>
+        <button onClick=${() => setOffer(undefined)}>Not now</button>
+      </div>
+    </div>`}
+    <${PoseEditor}
+      starts=${r.poses}
+      stills=${r.stills}
+      motions=${r.motions}
+      draft=${draft}
+      onView=${setView}
+      saveLabel="Save joints"
+      notePlaceholder="Why they moved (goes into the redraw task)"
+      preview=${body => api(`assets/${encodeURIComponent(assetId)}/rig/preview`, { method: 'POST', body })}
+      save=${async body => {
+        const res = await api(`assets/${encodeURIComponent(assetId)}/rig`, { method: 'POST', body });
+        await rig.reload();
+        setMessage(res.changed.length ? `Saved the joints of ${res.changed.join(', ')}.` : res.saved.length ? `Saved ${res.saved.join(', ')}.` : 'Nothing had moved.');
+        const groups = byAnimation(res.redraw);
+        if (groups.length)
+          setOffer({
+            groups,
+            label: `Drawn from the old joints: ${res.redraw.join(', ')}.`,
+            why: { short: 'joints changed', long: `The joints of ${res.changed.join(', ')} were moved in the skeleton editor${res.note ? ` (${res.note})` : ''}.` },
+          });
+      }}
+    />
+    <div style="margin-top:16px">
+      <${MotionStrip}
+        skeleton=${r.skeletonData}
+        view=${view}
+        draft=${draft}
+        onDraft=${setDraft}
+        preview=${body => api(`assets/${encodeURIComponent(assetId)}/rig/preview`, { method: 'POST', body })}
+        onSaved=${async res => {
+          await rig.reload();
+          setMessage(`Saved the motion ${res.motion}.`);
+          const groups = res.redraw.filter(g => g.directions.length);
+          if (groups.length)
+            setOffer({
+              groups,
+              label: `Drawn from the old ${res.motion}: ${groups.map(g => `${g.assetId} ${g.animation} (${g.directions.join(', ')})`).join('; ')}.`,
+              why: { short: `${res.motion} motion changed`, long: `The ${res.skeleton} skeleton's ${res.motion} motion was edited on the keyframe strip.` },
+            });
+        }}
+      />
     </div>
   `;
 }
@@ -1842,7 +2594,106 @@ function ImageModal({ src, title, pixel, onClose }) {
   `;
 }
 
-function AssetEditor({ assetId, review, onReviewed }) {
+// -----------------------------------------------------------------------------
+// Markup (Phase 6): annotations, a mask and a paint-over, drawn on the asset viewer
+// -----------------------------------------------------------------------------
+
+const MARK_COLOUR = '#ff3b30';
+/** [tool, label, tip, key]: beside the viewer's V/H/Z */
+const MARK_TOOLS = [
+  ['pin', 'Pin', 'Click to pin a note on a spot (P)', 'p'],
+  ['box', 'Box', 'Drag a box round an area (R)', 'r'],
+  ['stroke', 'Arrow', 'Drag a line, with an arrowhead if ticked (D)', 'd'],
+  ['mask', 'Mask', 'Paint what Claude may change, on a raw frame (M). Alt or E erases.', 'm'],
+  ['paint', 'Paint', 'Paint roughly what you want, on a raw frame (B). Alt or E erases.', 'b'],
+  ['pick', 'Pick', 'Pick a paint colour from the frame (I)', 'i'],
+];
+const NOTE_TOOLS = ['pin', 'box', 'stroke'];
+const LAYER_TOOLS = ['mask', 'paint'];
+
+const emptyMarkup = () => ({ stage: undefined, annotations: [], mask: null, paint: null, changed: { annotations: false, mask: false, paint: false } });
+const nextMarkId = list => list.reduce((m, a) => Math.max(m, a.id), 0) + 1;
+const markLabel = a => `${a.id}. ${a.note || a.type}`;
+
+function drawBadge(ctx, x, y, n, colour) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, 9, 0, Math.PI * 2);
+  ctx.fillStyle = colour;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#fff';
+  ctx.stroke();
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 11px system-ui';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(n), x, y + 0.5);
+  ctx.restore();
+}
+
+/** One annotation on the viewer: `left`/`top` is the frame's corner on screen, `k` screen px per frame px */
+function drawMark(ctx, a, left, top, k, { faded } = {}) {
+  const c = a.colour ?? MARK_COLOUR;
+  const at = v => v + 0.5;
+  ctx.save();
+  ctx.globalAlpha = faded ? 0.5 : 1;
+  ctx.strokeStyle = c;
+  ctx.fillStyle = c;
+  ctx.lineWidth = 2.5;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  if (a.type === 'box') {
+    ctx.strokeRect(left + a.rect.x * k, top + a.rect.y * k, a.rect.width * k, a.rect.height * k);
+    if (a.id) drawBadge(ctx, left + a.rect.x * k, top + a.rect.y * k, a.id, c);
+  } else if (a.type === 'pin') {
+    const x = left + at(a.x) * k;
+    const y = top + at(a.y) * k;
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(5, k / 2 + 2), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, 2, 0, Math.PI * 2);
+    ctx.fill();
+    if (a.id) drawBadge(ctx, x + 14, y - 14, a.id, c);
+  } else {
+    const pts = a.points.map(([x, y]) => [left + at(x) * k, top + at(y) * k]);
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.stroke();
+    if (a.arrow && pts.length > 1) {
+      const [x1, y1] = pts[pts.length - 2];
+      const [x2, y2] = pts[pts.length - 1];
+      const ang = Math.atan2(y2 - y1, x2 - x1);
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - 13 * Math.cos(ang + 0.45), y2 - 13 * Math.sin(ang + 0.45));
+      ctx.lineTo(x2 - 13 * Math.cos(ang - 0.45), y2 - 13 * Math.sin(ang - 0.45));
+      ctx.closePath();
+      ctx.fill();
+    }
+    if (a.id) drawBadge(ctx, pts[0][0], pts[0][1], a.id, c);
+  }
+  ctx.restore();
+}
+
+/** Drop near-duplicate points from a freehand line, so a stroke stays small */
+function simplifyPoints(points, min = 1.5) {
+  const out = [];
+  for (const p of points) {
+    const last = out[out.length - 1];
+    if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) >= min) out.push(p);
+  }
+  const end = points[points.length - 1];
+  if (out.length && end && out[out.length - 1] !== end) out.push(end);
+  return out;
+}
+
+/**
+ * `target` is what the markup is for: { task } (a task view, opened from the Task page), { request } (an
+ * annotate or look request), or nothing (a new task). `initial` is { stage, anim, dir, frame } to open on.
+ */
+function AssetEditor({ assetId, review, onReviewed, target, initial }) {
   const data = useApi(`assets/${assetId}`);
   const [stage, setStage] = useState();
   const [anim, setAnim] = useState();
@@ -1850,7 +2701,7 @@ function AssetEditor({ assetId, review, onReviewed }) {
   const [frame, setFrame] = useState(0);
   const [playing, setPlaying] = useState(true);
   const [onion, setOnion] = useState(false);
-  const [viewTool, setViewTool] = useState('place');
+  const [viewTool, setViewTool] = useState(target?.request?.kind === 'annotate' ? 'pin' : target?.request ? 'pan' : 'place');
   const [candidate, setCandidate] = useState(); // { gi, fi }: a candidate shown instead of the frames
   const [candImg, setCandImg] = useState();
   const viewerRef = useRef();
@@ -1864,18 +2715,87 @@ function AssetEditor({ assetId, review, onReviewed }) {
   const [notes, setNotes] = useState('');
   const [images, setImages] = useState([]);
   const canvasRef = useRef();
+  // markup
+  // Claude's marks, or a request already answered: shown, not edited
+  const lookOnly = target?.request?.kind === 'look' || (!!target?.request && target.request.status !== 'pending');
+  const notesOnly = target?.request?.kind === 'annotate';
+  const [markup, setMarkup] = useState(emptyMarkup);
+  const [brush, setBrush] = useState();
+  const [paintColour, setPaintColour] = useState('#ffffff');
+  const [maskOpacity, setMaskOpacity] = useState(0.5);
+  const [paintOpacity, setPaintOpacity] = useState(1);
+  const [arrow, setArrow] = useState(true);
+  const [erase, setErase] = useState(false);
+  const [altHeld, setAltHeld] = useState(false);
+  const [focusMark, setFocusMark] = useState();
+  const [hint, setHint] = useState();
+  const gestureRef = useRef();
+  const pendingFrame = useRef(initial?.frame ? initial.frame - 1 : undefined);
+  const markupLoaded = useRef(false);
+  const addedRef = useRef();
+  const style = useApi(target?.request ? null : 'style');
+  const [scopeEdit, setScopeEdit] = useState();
+  const [draftTask, setDraftTask] = useState({ kind: 'edit', title: '', instructions: '' });
+  const [markNote, setMarkNote] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  // a new mark's note field takes the focus, ready to type (Enter or Esc hands the keys back to the tools).
+  // After the click: its mousedown would otherwise move the focus away again.
+  useLayoutEffect(() => {
+    const id = addedRef.current;
+    if (id === undefined) return;
+    addedRef.current = undefined;
+    setTimeout(() => document.querySelector(`[data-mark="${id}"]`)?.focus(), 0);
+  });
 
   const d = data.data;
   const asset = d?.asset;
 
+  // a task's (or a request's) markup, once the asset is loaded
+  useEffect(() => {
+    if (markupLoaded.current || !d) return;
+    const t = target?.task?.task;
+    const r = target?.request;
+    if (target && !t && !r) return; // still loading
+    markupLoaded.current = true;
+    if (r) {
+      const marks = r.kind === 'look' ? r.payload.annotations : (r.result?.annotations ?? []);
+      return setMarkup({ ...emptyMarkup(), stage: r.payload.stage, annotations: marks ?? [] });
+    }
+    if (!t) return;
+    setMarkup({ ...emptyMarkup(), stage: t.scope?.stage ?? 'frames', annotations: t.annotations ?? [] });
+    const files = target.task.files;
+    (async () => {
+      for (const [kind, url, at] of [
+        ['mask', files.mask, t.attachments.maskAt],
+        ['paint', files.paintover, t.attachments.paintoverAt],
+      ]) {
+        if (!url || !at) continue;
+        const [a, dd, n] = at.split('/');
+        const src = d.raw?.[a]?.[dd]?.[Number(n) - 1];
+        const [img] = src ? await loadImages([src]) : [];
+        if (!img) continue;
+        const w = img.naturalWidth;
+        const h = img.naturalHeight;
+        const canvas = kind === 'mask' ? await loadMaskLayer(url, w, h) : await loadPaintLayer(url, w, h);
+        setMarkup(m => ({ ...m, [kind]: { at, canvas } }));
+      }
+    })();
+  }, [d, target?.task?.task?.id, target?.request?.id]);
+
+
   // initialise selections and the editable draft when the asset loads
   useEffect(() => {
     if (!d) return;
-    const st = stage ?? (Object.keys(d.frames).length ? 'frames' : 'raw');
+    const first = !stage && initial;
+    const st = stage ?? (first?.stage && Object.keys(d[first.stage] ?? {}).length ? first.stage : Object.keys(d.frames).length ? 'frames' : 'raw');
     const set = d[st];
-    const a = anim && set[anim] ? anim : asset.defaultAnimation && set[asset.defaultAnimation] ? asset.defaultAnimation : Object.keys(set)[0];
+    const want = anim ?? (first ? first.anim : undefined);
+    const wantDir = dir ?? (first ? first.dir : undefined);
+    const a = want && set[want] ? want : asset.defaultAnimation && set[asset.defaultAnimation] ? asset.defaultAnimation : Object.keys(set)[0];
     const dirs = a ? set[a] : {};
-    const dd = dir && dirs[dir] ? dir : asset.defaultDirection && dirs[asset.defaultDirection] ? asset.defaultDirection : asset.directions.find(x => dirs[x]);
+    const dd = wantDir && dirs[wantDir] ? wantDir : asset.defaultDirection && dirs[asset.defaultDirection] ? asset.defaultDirection : asset.directions.find(x => dirs[x]);
+    if (first?.frame) setPlaying(false);
     setStage(st);
     setAnim(a);
     setDir(dd);
@@ -1894,7 +2814,14 @@ function AssetEditor({ assetId, review, onReviewed }) {
   const urls = useMemo(() => (d && stage && anim && dir ? d[stage]?.[anim]?.[dir] ?? [] : []), [d, stage, anim, dir]);
   useEffect(() => {
     let live = true;
-    loadImages(urls).then(imgs => live && (setImages(imgs), setFrame(0)));
+    loadImages(urls).then(imgs => {
+      if (!live) return;
+      setImages(imgs);
+      // a frame asked for (a mark to show) waits for its animation's frames to arrive
+      const f = imgs.length ? pendingFrame.current : undefined;
+      if (imgs.length) pendingFrame.current = undefined;
+      setFrame(f !== undefined && f < imgs.length ? f : 0);
+    });
     return () => (live = false);
   }, [urls.join('|')]);
 
@@ -1933,18 +2860,28 @@ function AssetEditor({ assetId, review, onReviewed }) {
   const { scrollRef, vp, k, cw, ch, x0, y0 } = pz;
   const editable = stage === 'frames' && !candidate;
 
-  // keys: V/H/Z pick tools, Esc leaves a candidate (Space and Alt/Shift are usePanZoom's)
+  // keys: V/H/Z and the markup tools (P/R/D/M/B/I) pick tools, E toggles erasing, Esc leaves a candidate
+  // (Space and Alt/Shift are usePanZoom's; Alt also erases while held)
+  const pickToolRef = useRef();
   useEffect(() => {
     const down = e => {
+      if (e.key === 'Alt') setAltHeld(true);
       if (isTyping(e.target) || e.ctrlKey || e.metaKey || e.code === 'Space') return;
       if (e.key === 'Escape') setCandidate(undefined);
       else if (!e.altKey && !e.repeat) {
-        const t = { v: 'place', h: 'pan', z: 'zoom' }[e.key.toLowerCase()];
-        if (t) setViewTool(t);
+        const key = e.key.toLowerCase();
+        if (key === 'e') return setErase(x => !x);
+        const t = { v: 'place', h: 'pan', z: 'zoom' }[key] ?? MARK_TOOLS.find(m => m[3] === key)?.[0];
+        if (t === 'place' && target?.request) return;
+        if (t) pickToolRef.current?.(t);
       }
     };
+    const up = e => e.key === 'Alt' && setAltHeld(false);
+    const blur = () => setAltHeld(false);
     window.addEventListener('keydown', down);
-    return () => window.removeEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    window.addEventListener('blur', blur);
+    return () => (window.removeEventListener('keydown', down), window.removeEventListener('keyup', up), window.removeEventListener('blur', blur));
   }, []);
 
   // draw the visible part of the frame
@@ -1961,14 +2898,34 @@ function AssetEditor({ assetId, review, onReviewed }) {
     ctx.imageSmoothingEnabled = !d.pixel;
     drawChecker(ctx, left, top, cw, ch, w, h, d.pixel ? Math.max(8, Math.round(2 * k)) : 12);
     if (!candidate && onion && images.length > 1) {
-      const prev = images[(frame - 1 + images.length) % images.length];
-      if (prev) {
+      // while painting, both neighbours show, so the change can be matched to the frames around it
+      const around = LAYER_TOOLS.includes(viewTool) ? [-1, 1] : [-1];
+      for (const step of around) {
+        const near = images[(frame + step + images.length) % images.length];
+        if (!near) continue;
         ctx.globalAlpha = 0.3;
-        ctx.drawImage(prev, left, top, cw, ch);
+        ctx.drawImage(near, left, top, cw, ch);
         ctx.globalAlpha = 1;
       }
     }
     ctx.drawImage(shown, left, top, cw, ch);
+    if (!candidate) {
+      const key = `${anim}/${dir}/${frame + 1}`;
+      if (stage === 'raw') {
+        for (const [layer, alpha] of [[markup.mask, maskOpacity], [markup.paint, paintOpacity]]) {
+          if (!layer || layer.at !== key) continue;
+          ctx.globalAlpha = alpha;
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(layer.canvas, left, top, cw, ch);
+          ctx.globalAlpha = 1;
+        }
+      }
+      if (!markup.stage || markup.stage === stage) {
+        for (const a of markup.annotations) if (a.at === key) drawMark(ctx, a, left, top, k, { faded: focusMark !== undefined && focusMark !== a.id });
+        const g = gestureRef.current;
+        if (g?.mark) drawMark(ctx, g.mark, left, top, k);
+      }
+    }
     if (editable) {
       ctx.fillStyle = 'rgba(229,72,77,0.85)';
       ctx.fillRect(left, top + (draft.baselineY + 1) * k, cw, 1);
@@ -2013,6 +2970,336 @@ function AssetEditor({ assetId, review, onReviewed }) {
     });
   };
 
+
+  // --- markup -----------------------------------------------------------------
+  const markKey = `${anim}/${dir}/${frame + 1}`;
+  const brushSize = brush ?? Math.max(1, Math.round(Math.max(W, H) / 24));
+  const isMarkTool = t => MARK_TOOLS.some(m => m[0] === t);
+  const toSrc = (mx, my) => {
+    const el = scrollRef.current;
+    return { x: (mx + el.scrollLeft - x0) / k, y: (my + el.scrollTop - y0) / k };
+  };
+  const eventPoint = e => {
+    const r = scrollRef.current.getBoundingClientRect();
+    return toSrc(e.clientX - r.left, e.clientY - r.top);
+  };
+  const half = v => Math.round(v * 2) / 2;
+
+  const pickTool = t => {
+    if (lookOnly && isMarkTool(t)) return;
+    if (notesOnly && LAYER_TOOLS.concat('pick').includes(t)) return;
+    setHint(undefined);
+    setViewTool(t);
+    if (isMarkTool(t)) setPlaying(false);
+    if (LAYER_TOOLS.includes(t) && stage !== 'raw' && Object.keys(d.raw).length) {
+      setCandidate(undefined);
+      pendingFrame.current = frame; // the same frame, raw
+      setStage('raw');
+      setHint('Masks and paint-overs go on raw frames: those are what edit_image changes.');
+    }
+  };
+  pickToolRef.current = pickTool;
+
+  const goTo = (at, st) => {
+    const [a, dd, n] = at.split('/');
+    const next = st ?? markup.stage ?? stage;
+    setCandidate(undefined);
+    setPlaying(false);
+    if (next === stage && a === anim && dd === dir) setFrame(Number(n) - 1);
+    else {
+      pendingFrame.current = Number(n) - 1;
+      if (next !== stage) setStage(next);
+      setAnim(a);
+      setDir(dd);
+    }
+  };
+
+  const addMark = m => {
+    const id = nextMarkId(markup.annotations);
+    addedRef.current = id;
+    setFocusMark(id);
+    setMarkup(prev => ({ ...prev, stage: prev.stage ?? stage, annotations: [...prev.annotations, { ...m, id, at: markKey, note: '' }], changed: { ...prev.changed, annotations: true } }));
+  };
+  const setNote = (id, note) => setMarkup(prev => ({ ...prev, annotations: prev.annotations.map(a => (a.id === id ? { ...a, note } : a)), changed: { ...prev.changed, annotations: true } }));
+  const removeMark = id =>
+    setMarkup(prev => {
+      const annotations = prev.annotations.filter(a => a.id !== id);
+      return { ...prev, annotations, stage: annotations.length ? prev.stage : undefined, changed: { ...prev.changed, annotations: true } };
+    });
+
+  /** The mask or paint layer for the frame on screen, made (or moved here) if need be */
+  const layerFor = kind => {
+    if (stage !== 'raw' || !shown || candidate) {
+      setHint('Masks and paint-overs go on raw frames: switch to raw.');
+      return undefined;
+    }
+    let layer = markup[kind];
+    if (layer && layer.at === markKey) return layer;
+    const what = kind === 'mask' ? 'mask' : 'paint-over';
+    if (layer && !layerEmpty(layer.canvas) && !confirm(`Your ${what} is on ${layer.at}. Move it to this frame? The one on ${layer.at} is cleared.`)) return undefined;
+    layer = { at: markKey, canvas: makeLayer(shown.naturalWidth, shown.naturalHeight) };
+    setMarkup(m => ({ ...m, [kind]: layer, changed: { ...m.changed, [kind]: true } }));
+    return layer;
+  };
+  const touched = kind => setMarkup(m => (m.changed[kind] ? m : { ...m, changed: { ...m.changed, [kind]: true } }));
+  const clearLayer = kind => setMarkup(m => ({ ...m, [kind]: null, changed: { ...m.changed, [kind]: true } }));
+
+  const pickColour = p => {
+    const c = makeLayer(1, 1).getContext('2d', { willReadFrequently: true });
+    const at = [Math.floor(p.x), Math.floor(p.y)];
+    let px;
+    const paint = markup.paint?.at === markKey ? markup.paint.canvas : undefined;
+    if (paint) px = paint.getContext('2d').getImageData(at[0], at[1], 1, 1).data;
+    if (!px || px[3] < 8) {
+      c.drawImage(shown, -at[0], -at[1]);
+      px = c.getImageData(0, 0, 1, 1).data;
+    }
+    if (px[3] < 8) return setHint('That pixel is transparent: nothing to pick.');
+    setPaintColour(`#${[px[0], px[1], px[2]].map(v => v.toString(16).padStart(2, '0')).join('')}`);
+    setViewTool('paint');
+  };
+
+  const startMark = (e, mx, my) => {
+    if (candidate || !shown || lookOnly) return;
+    const p = toSrc(mx, my);
+    const inside = p.x >= 0 && p.y >= 0 && p.x < shown.naturalWidth && p.y < shown.naturalHeight;
+    if (NOTE_TOOLS.includes(viewTool)) {
+      if (!inside) return;
+      if (markup.stage && markup.stage !== stage && markup.annotations.length) {
+        return setHint(`Your marks are on the ${markup.stage === 'raw' ? 'raw' : 'normalised'} frames: switch back to add more.`);
+      }
+      if (viewTool === 'pin') return addMark({ type: 'pin', x: Math.floor(p.x), y: Math.floor(p.y) });
+      gestureRef.current = { tool: viewTool, start: p, points: [[half(p.x), half(p.y)]] };
+    } else if (LAYER_TOOLS.includes(viewTool)) {
+      const layer = layerFor(viewTool);
+      if (!layer) return;
+      touched(viewTool);
+      const opts = { erase: erase || e.altKey, hard: !!d.pixel && viewTool === 'paint' };
+      const colour = viewTool === 'mask' ? MASK_COLOUR : paintColour;
+      strokeLayer(layer.canvas, p, p, brushSize, colour, opts);
+      gestureRef.current = { tool: viewTool, layer, last: p, opts, colour };
+    } else if (viewTool === 'pick') {
+      if (inside) pickColour(p);
+      return;
+    } else return;
+    scrollRef.current.setPointerCapture(e.pointerId);
+    drawRef.current();
+  };
+  const moveMark = e => {
+    const g = gestureRef.current;
+    if (!g) return;
+    const p = eventPoint(e);
+    if (g.layer) {
+      strokeLayer(g.layer.canvas, g.last, p, brushSize, g.colour, g.opts);
+      g.last = p;
+    } else if (g.tool === 'box') {
+      const x = Math.floor(Math.min(g.start.x, p.x));
+      const y = Math.floor(Math.min(g.start.y, p.y));
+      g.mark = { type: 'box', rect: { x, y, width: Math.max(1, Math.ceil(Math.max(g.start.x, p.x)) - x), height: Math.max(1, Math.ceil(Math.max(g.start.y, p.y)) - y) } };
+    } else if (g.tool === 'stroke') {
+      g.points.push([half(p.x), half(p.y)]);
+      g.mark = { type: 'stroke', points: g.points, arrow };
+    }
+    drawRef.current();
+  };
+  const endMark = () => {
+    const g = gestureRef.current;
+    gestureRef.current = undefined;
+    if (!g) return;
+    if (g.tool === 'box' && g.mark && g.mark.rect.width * g.mark.rect.height >= 2) addMark({ type: 'box', rect: g.mark.rect });
+    if (g.tool === 'stroke') {
+      const points = simplifyPoints(g.points);
+      if (points.length >= 2) addMark({ type: 'stroke', points, arrow });
+    }
+    drawRef.current();
+  };
+
+  /** The mask and paint-over as the markup route takes them: only what changed; null removes */
+  const layersBody = () => {
+    const out = {};
+    for (const [kind, field] of [
+      ['mask', 'mask'],
+      ['paint', 'paintover'],
+    ]) {
+      if (!markup.changed[kind]) continue;
+      const layer = markup[kind];
+      if (!layer || layerEmpty(layer.canvas)) out[field] = null;
+      else {
+        out[field] = kind === 'mask' ? maskDataUrl(layer.canvas) : layer.canvas.toDataURL('image/png');
+        out[`${field}At`] = layer.at;
+      }
+    }
+    return out;
+  };
+  const hasMarkup = markup.annotations.length > 0 || !!markup.mask || !!markup.paint;
+  const markedKeys = [...markup.annotations.map(a => a.at), markup.mask?.at, markup.paint?.at].filter(Boolean);
+  const scopeDefault = () => {
+    const parts = markedKeys.map(k => k.split('/'));
+    const animation = parts[0]?.[0] ?? anim ?? '';
+    const same = parts.filter(p => p[0] === animation);
+    const dirsMarked = [...new Set(same.map(p => p[1]))];
+    const nums = same.map(p => Number(p[2]));
+    return { animation, directions: dirsMarked.length ? dirsMarked : dir ? [dir] : [], from: nums.length ? String(Math.min(...nums)) : '', to: nums.length ? String(Math.max(...nums)) : '' };
+  };
+  const scopeNow = scopeEdit ?? scopeDefault();
+  const setScopeField = (key, value) => setScopeEdit({ ...scopeNow, [key]: value });
+
+  const saveMarkup = async status => {
+    setSaving(true);
+    setError(undefined);
+    setMessage(undefined);
+    try {
+      const t = target?.task?.task;
+      if (t) {
+        let rev = t.rev;
+        if (t.status === 'review') {
+          if (!markNote.trim()) throw new Error('Say what still needs changing: the note goes with the markup.');
+          rev = (await api(`tasks/${t.id}/reopen`, { method: 'POST', body: { rev, text: markNote } })).rev;
+        }
+        await api(`tasks/${t.id}/markup`, { method: 'POST', body: { ...(markup.changed.annotations ? { annotations: markup.annotations } : {}), ...layersBody(), rev } });
+        location.hash = `#/task/${t.id}`;
+        return;
+      }
+      const r = target?.request;
+      if (r) {
+        await api(`requests/${r.id}`, { method: 'POST', body: r.kind === 'look' ? { note: markNote || undefined } : { annotations: markup.annotations, note: markNote || undefined } });
+        onReviewed?.();
+        setMessage(r.kind === 'look' ? 'Closed. Claude gets your note, if any.' : 'Sent to Claude. It picks your marks up with job_wait.');
+        return;
+      }
+      const sc = scopeNow;
+      const stageOf = markup.stage ?? (Object.keys(d.frames).length ? 'frames' : 'raw');
+      const created = await api('tasks', {
+        method: 'POST',
+        body: {
+          kind: draftTask.kind,
+          title: draftTask.title.trim() || (markup.annotations[0]?.note ? `${asset.id}: ${markup.annotations[0].note}` : `Changes to ${asset.id}`),
+          assetId: asset.id,
+          status,
+          scope: {
+            stage: stageOf,
+            ...(sc.animation ? { animation: sc.animation } : {}),
+            ...(sc.directions.length ? { directions: sc.directions } : {}),
+            ...(sc.from ? { frames: [Number(sc.from), Number(sc.to || sc.from)] } : {}),
+          },
+          instructions: draftTask.instructions,
+          annotations: markup.annotations,
+        },
+      });
+      const layers = layersBody();
+      if (Object.keys(layers).length) await api(`tasks/${created.id}/markup`, { method: 'POST', body: { ...layers, rev: created.rev } });
+      location.hash = `#/task/${created.id}`;
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const markupPanel = () => {
+    const t = target?.task?.task;
+    const r = target?.request;
+    const swatches = style.data?.palette?.colours ?? [];
+    const layerCard = (kind, label) => {
+      const layer = markup[kind];
+      return html`<div class="stack layer-box">
+        <div class="row">
+          <strong>${label}</strong>
+          <span class="muted">${layer ? `raw ${layer.at}` : 'not painted'}</span>
+          ${layer && layer.at !== markKey && html`<button class="link" onClick=${() => goTo(layer.at, 'raw')}>show</button>`}
+          ${layer && html`<button class="link" onClick=${() => clearLayer(kind)}>remove</button>`}
+        </div>
+        ${kind === 'mask' &&
+        html`<div class="row">
+          ${[['sprite', 'Whole sprite'], ['invert', 'Invert'], ['all', 'All'], ['clear', 'Clear']].map(
+            ([mode, l]) => html`<button disabled=${stage !== 'raw'} onClick=${() => {
+              const lay = layerFor('mask');
+              if (!lay) return;
+              fillMask(lay.canvas, mode, shown);
+              touched('mask');
+              drawRef.current();
+            }}>${l}</button>`
+          )}
+        </div>`}
+        ${kind === 'paint' &&
+        html`<div class="row swatches">
+          ${swatches.slice(0, 48).map(c => html`<button class=${`swatch${c.toLowerCase() === paintColour.toLowerCase() ? ' on' : ''}`} style=${{ background: c }} title=${c} aria-label=${`Paint ${c}`} onClick=${() => (setPaintColour(c), setViewTool('paint'))}></button>`)}
+          <input type="color" value=${paintColour} aria-label="Paint colour" onInput=${e => setPaintColour(e.target.value)} />
+          <button class=${viewTool === 'pick' ? 'on' : ''} title="Pick a colour from the frame (I)" onClick=${() => pickTool('pick')}>Pick</button>
+        </div>`}
+        <label class="row" style="gap:6px">${kind === 'mask' ? 'overlay' : 'opacity'}
+          <input type="range" min="0.1" max="1" step="0.05" value=${kind === 'mask' ? maskOpacity : paintOpacity} onInput=${e => (kind === 'mask' ? setMaskOpacity : setPaintOpacity)(Number(e.target.value))} />
+        </label>
+      </div>`;
+    };
+    return html`<div class="card stack markup">
+      <h2>${r?.kind === 'look' ? 'Claude’s marks' : t ? 'Markup for the task' : r ? (r.status === 'pending' ? 'Point it out' : 'What you pointed at') : 'Markup'}</h2>
+      ${t && html`<p class="muted" style="margin:0">For <a href=${`#/task/${t.id}`}>${t.title}</a> (${STATUS_LABEL[t.status]}).</p>`}
+      ${!markup.annotations.length && !lookOnly && html`<p class="muted" style="margin:0">Pick Pin, Box or Arrow and mark the frame; each mark gets a number and a note.${notesOnly ? '' : ' Mask and Paint go on raw frames.'}</p>`}
+      ${markup.stage && markup.annotations.length > 0 && markup.stage !== stage && html`<p class="muted" style="margin:0">The marks are on the ${markup.stage === 'raw' ? 'raw' : 'normalised'} frames.</p>`}
+      ${markup.annotations.length > 0 &&
+      html`<ol class="marks">
+        ${markup.annotations.map(
+          a => html`<li class=${focusMark === a.id ? 'on' : ''}>
+            <button class="mark-id" title=${`Show ${a.at}`} onClick=${() => (setFocusMark(a.id), goTo(a.at))}>${a.id}</button>
+            <div class="stack" style="gap:2px;flex:1">
+              <span class="muted">${a.type} · ${a.at}</span>
+              ${lookOnly
+                ? html`<span>${a.note}</span>`
+                : html`<input type="text" data-mark=${a.id} value=${a.note} placeholder="what about it" onFocus=${() => setFocusMark(a.id)} onKeyDown=${e => (e.key === 'Enter' || e.key === 'Escape') && e.target.blur()} onInput=${e => setNote(a.id, e.target.value)} />`}
+            </div>
+            ${!lookOnly && html`<button class="icon" title="Remove this mark" aria-label=${`Remove mark ${a.id}`} onClick=${() => removeMark(a.id)}>×</button>`}
+          </li>`
+        )}
+      </ol>`}
+      ${!notesOnly && !lookOnly && (markup.mask || viewTool === 'mask') && layerCard('mask', 'Mask: what may change')}
+      ${!notesOnly && !lookOnly && (markup.paint || viewTool === 'paint' || viewTool === 'pick') && layerCard('paint', 'Paint-over')}
+      ${!t && !r &&
+      hasMarkup &&
+      html`<fieldset class="stack">
+        <legend>New task</legend>
+        <div class="row">
+          <label class="row" style="gap:6px">kind
+            <select value=${draftTask.kind} onChange=${e => setDraftTask({ ...draftTask, kind: e.target.value })}>
+              ${['edit', 'regenerate', 'animate', 'note'].map(k2 => html`<option value=${k2}>${k2}</option>`)}
+            </select>
+          </label>
+          <label class="row" style="gap:6px">animation <input type="text" style="width:100px" value=${scopeNow.animation} onInput=${e => setScopeField('animation', e.target.value.trim())} /></label>
+        </div>
+        <div class="row">
+          <span class="muted">directions</span>
+          ${asset.directions.map(
+            x => html`<label class="row" style="gap:3px"><input type="checkbox" checked=${scopeNow.directions.includes(x)} onChange=${() => setScopeField('directions', scopeNow.directions.includes(x) ? scopeNow.directions.filter(y => y !== x) : [...scopeNow.directions, x])} />${x}</label>`
+          )}
+        </div>
+        <label class="row" style="gap:6px">frames
+          <input type="number" min="1" style="width:60px" value=${scopeNow.from} placeholder="all" aria-label="First frame" onInput=${e => setScopeField('from', e.target.value)} />–
+          <input type="number" min="1" style="width:60px" value=${scopeNow.to} aria-label="Last frame" onInput=${e => setScopeField('to', e.target.value)} />
+        </label>
+        <input type="text" value=${draftTask.title} placeholder="title (default: the first note)" onInput=${e => setDraftTask({ ...draftTask, title: e.target.value })} />
+        <textarea rows="3" value=${draftTask.instructions} placeholder="What to change, in words: the marks show where" onInput=${e => setDraftTask({ ...draftTask, instructions: e.target.value })} />
+        <div class="row">
+          <button class="primary" disabled=${saving} onClick=${() => saveMarkup('queued')}>Queue it</button>
+          <button disabled=${saving} onClick=${() => saveMarkup('draft')}>Save as draft</button>
+          <button class="link" disabled=${saving} onClick=${() => (setMarkup(emptyMarkup()), setScopeEdit(undefined))}>Discard</button>
+        </div>
+      </fieldset>`}
+      ${(t || r) &&
+      html`<div class="stack">
+        ${(t?.status === 'review' || r?.status === 'pending') &&
+        html`<textarea rows="2" value=${markNote} onInput=${e => setMarkNote(e.target.value)} placeholder=${t ? 'What still needs changing (goes with the markup)' : lookOnly ? 'A note back to Claude (optional)' : 'A note for Claude (optional)'} />`}
+        <div class="row">
+          ${t &&
+          html`<button class="primary" disabled=${saving} onClick=${() => saveMarkup()}>${t.status === 'review' ? 'Reopen with this markup' : 'Save to the task'}</button>
+            <a href=${`#/task/${t.id}`}>Back to the task</a>`}
+          ${r &&
+          r.status === 'pending' &&
+          html`<button class="primary" disabled=${saving} onClick=${() => saveMarkup()}>${lookOnly ? 'Got it' : 'Send to Claude'}</button>
+            <button class="danger" disabled=${saving} onClick=${async () => (await api(`requests/${r.id}/cancel`, { method: 'POST', body: {} }), onReviewed?.())}>${lookOnly ? 'Dismiss' : 'Cancel'}</button>`}
+        </div>
+      </div>`}
+    </div>`;
+  };
 
   const viewCandidate = (gi, fi) => {
     setCandidate({ gi, fi });
@@ -2115,6 +3402,7 @@ function AssetEditor({ assetId, review, onReviewed }) {
           title="Ask Claude for a change to what you're looking at: it waits in the queue"
           href=${`#/task/new?${new URLSearchParams({ asset: asset.id, stage: stage ?? 'frames', ...(anim ? { anim } : {}), ...(dir ? { dir } : {}), ...(!playing && images.length > 1 ? { frame: String(frame + 1) } : {}) })}`}
         >New task</a>
+        ${asset.kind === 'character' && html`<a class="button" title="Drag the skeleton's joints, or edit a motion's keyframes" href=${`#/rig/${encodeURIComponent(asset.id)}`}>Edit joints</a>`}
         <a href=${`#/history/${encodeURIComponent(asset.id)}`}>History</a>
         <span class=${`pill ${asset.status}`}>${asset.status}</span>
       </div>
@@ -2145,10 +3433,25 @@ function AssetEditor({ assetId, review, onReviewed }) {
                 ['place', 'Place', 'Click to place the pivot, baseline or point (V)'],
                 ['pan', 'Pan', 'Drag to move around (H, or hold Space)'],
                 ['zoom', 'Zoom', 'Click to zoom in, Alt- or Shift-click to zoom out (Z)'],
-              ].map(([t, label, title]) => html`<button class=${viewTool === t ? 'on' : ''} title=${title} onClick=${() => setViewTool(t)}>${label}</button>`)}
+              ].filter(([t]) => t !== 'place' || !target?.request).map(([t, label, title]) => html`<button class=${viewTool === t ? 'on' : ''} title=${title} onClick=${() => setViewTool(t)}>${label}</button>`)}
             </span>
             <${ZoomControls} pz=${pz} pixel=${d.pixel} pctTitle="Zoom, relative to the asset canvas" fitTitle="Fit the frame in the viewer" />
           </div>
+          ${!lookOnly &&
+          html`<div class="row" style="margin-top:8px">
+            <span class="seg" aria-label="Mark up">
+              ${MARK_TOOLS.filter(([t]) => !notesOnly || NOTE_TOOLS.includes(t)).map(
+                ([t, label, tip]) => html`<button class=${viewTool === t ? 'on' : ''} title=${tip} disabled=${!!candidate} onClick=${() => pickTool(t)}>${label}</button>`
+              )}
+            </span>
+            ${viewTool === 'stroke' && html`<label class="row" style="gap:4px"><input type="checkbox" checked=${arrow} onChange=${e => setArrow(e.target.checked)} /> arrowhead</label>`}
+            ${LAYER_TOOLS.includes(viewTool) &&
+            html`<label class="row" style="gap:4px">brush
+                <input type="range" min="1" max=${Math.max(8, Math.round(Math.max(W, H) / 3))} value=${brushSize} onInput=${e => setBrush(Number(e.target.value))} />${brushSize}px
+              </label>
+              <button class=${erase || altHeld ? 'on' : ''} title="Erase (E toggles; or hold Alt)" onClick=${() => setErase(x => !x)}>Erase</button>`}
+          </div>`}
+          ${hint && html`<p class="muted" style="margin:6px 0 0">${hint}</p>`}
           ${viewing &&
           html`<div class="row viewing">
             <span>Viewing candidate ${candidate.fi + 1} of ${viewing.files.length} from <span class="mono">${viewing.genId}</span>${candImg ? ` · ${candImg.naturalWidth}×${candImg.naturalHeight}` : ''}</span>
@@ -2158,12 +3461,12 @@ function AssetEditor({ assetId, review, onReviewed }) {
             <div
               class="viewer-scroll"
               ref=${scrollRef}
-              style=${{ cursor: pz.cursor(viewTool, editable ? 'crosshair' : 'default') }}
+              style=${{ cursor: pz.cursor(viewTool, isMarkTool(viewTool) ? (viewTool === 'pick' ? 'copy' : 'crosshair') : editable ? 'crosshair' : 'default') }}
               onScroll=${() => drawRef.current()}
-              onPointerDown=${e => pz.pointerDown(e, viewTool, place)}
-              onPointerMove=${pz.pointerMove}
-              onPointerUp=${pz.endDrag}
-              onPointerCancel=${pz.endDrag}
+              onPointerDown=${e => pz.pointerDown(e, viewTool, (mx, my) => (viewTool === 'place' ? place(mx, my) : startMark(e, mx, my)))}
+              onPointerMove=${e => (pz.pointerMove(e), moveMark(e))}
+              onPointerUp=${() => (pz.endDrag(), endMark())}
+              onPointerCancel=${() => (pz.endDrag(), endMark())}
               onMouseDown=${e => e.button === 1 && e.preventDefault()}
             >
               <div style=${{ width: `${pz.sizerW}px`, height: `${pz.sizerH}px` }}></div>
@@ -2204,6 +3507,7 @@ function AssetEditor({ assetId, review, onReviewed }) {
         </div>`}
       </div>
       <div class="stack">
+        ${(target || hasMarkup || isMarkTool(viewTool)) && markupPanel()}
         ${review &&
         html`<div class="card stack">
           <h2>Your review</h2>
@@ -2215,7 +3519,7 @@ function AssetEditor({ assetId, review, onReviewed }) {
           </div>
           <p class="muted" style="margin:0">Pivot, baseline and attachment point edits are applied with your decision (frames are re-normalised if needed).</p>
         </div>`}
-        <div class="card stack">
+        ${!target?.request && html`<div class="card stack">
           <h2>Geometry</h2>
           ${!editable && html`<p class="muted" style="margin:0">Switch to normalised frames to edit.</p>`}
           <span class="seg">
@@ -2231,8 +3535,8 @@ function AssetEditor({ assetId, review, onReviewed }) {
             )}
           </dl>
           <p class="muted" style="margin:0">With the Place tool (V), click the frame to place the selected item. Blue cross = pivot (sprite origin), red line = baseline.</p>
-        </div>
-        ${spec &&
+        </div>`}
+        ${spec && !target?.request &&
         html`<div class="card stack">
           <h2>Animation: ${anim}</h2>
           <label class="row">fps <input type="number" min="1" max="60" value=${spec.fps} onInput=${e => setSpec('fps', Number(e.target.value))} style="width:80px" /></label>
@@ -2244,7 +3548,7 @@ function AssetEditor({ assetId, review, onReviewed }) {
           </label>
           <div class="muted">contacts: ${spec.contacts?.length ? spec.contacts.join(', ') : 'none'} (tick frames in the strip)</div>
         </div>`}
-        <div class="card stack">
+        ${!target?.request && html`<div class="card stack">
           <div class="row">
             ${!review && html`<button class="primary" onClick=${save}>Save</button>`}
             <button
@@ -2273,7 +3577,9 @@ function AssetEditor({ assetId, review, onReviewed }) {
             <ul class="issues">${qa.issues.map(i => html`<li class=${i.level}>${i.where}: ${i.message}</li>`)}</ul>
             ${!qa.issues.length && html`<p class="muted">No issues.</p>`}
           </div>`}
-        </div>
+        </div>`}
+        ${target?.request && message && html`<div class="muted">${message}</div>`}
+        ${target?.request && error && html`<div class="error-box">${error}</div>`}
       </div>
     </div>
   `;

@@ -40,7 +40,7 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `motion_presets` | Lists Ludo's named motions, free | `search`, `limit` |
 | `animate_from_skeleton` | Draws a skeleton's motion on a character (PixelLab) | `animation`, `as`, `skeletonId`, `directions`, `frames`, `fps`, `mode`, `templateId` |
 | `skeleton_estimate` | Finds a character's joints (0.1 generations a direction with `method: pixellab`; `method: fit` is free) | `skeletonId`, `animation`, `directions`, `method` |
-| `edit_image` | Edits one frame from an instruction | `animation`, `direction`, `frame`, `prompt`, `mask`, `reference`, `n` |
+| `edit_image` | Edits one frame from an instruction. With `paintover`, redraws rough paint laid over the frame cleanly in its style | `animation`, `direction`, `frame`, `prompt`, `mask`, `paintover`, `grow`, `reference`, `n` |
 | `remove_background` | Makes backgrounds transparent | `animation`, `direction` |
 | `decompose_layers` | Splits a mockup into layers (Replicate). List the objects in `description` | `image`, `layers`, `description`, `seed` |
 | `generate_tileset` | A Wang terrain set or platform tiles (PixelLab) | `lower`, `upper`, `terrains`, `tileSize`, `transitionSize`, `mode`, `sidescroller`, `lowerReference`, `upperReference`, `transitionReference` |
@@ -107,15 +107,17 @@ All effect tools take `remove: true` to undo.
 | `human_review` | The asset page | Approve, request changes or reject; adjust pivot, contacts and points |
 | `human_mask` | The mask painter | Paint the area an edit may change |
 | `human_pose` | The skeleton editor | Drag joints on each direction's still; try a motion on them |
+| `human_annotate` | The asset page, with Pin, Box and Arrow | Point at something Claude asked about, with notes; Claude gets the marks drawn on their frames |
+| `annotate_frames` | The asset page, with Claude's marks (free) | See numbered marks Claude drew (or `fromQa: true`: what `qa_report` found), and close it with a note |
 
 ## Task queue
 
-Tasks are written in the web app; Claude works through them. See [The task queue](9-tasks.md).
+Tasks are written in the web app; Claude works through them. See [The task queue](9-tasks.md). Marks, masks and paint-overs are drawn on the asset page; new assets are described with **New asset**; joints and motions are changed with **Edit joints**.
 
 | Tool | Does | Key parameters |
 | --- | --- | --- |
 | `task_list` | Queued tasks in order, with estimates and a batch total (free). `budgetUsd` starts a run capped at that spend | `status` (default: claimable; `open`, `all`), `assetId`, `budgetUsd`, `limit` |
-| `task_get` | The whole task, with the scope's frames, annotations, mask, paint-over and references drawn | `id` |
+| `task_get` | The whole task, with the scope's frames, annotations, mask, paint-over and references (and a brief's style references) drawn. Attachment paths come ready to pass to tools | `id` |
 | `task_claim` | Claims a task for this session: baseline, snapshot, and tags everything done for it | `id` |
 | `task_update` | Writes in the thread, or blocks with a question, writes a plan, or releases the task | `id`, `message`, `block`, `plan`, `release` |
 | `task_complete` | Hands the task back for review, with a before/after sheet | `id`, `summary`, `generations`, `requests` |
@@ -184,7 +186,7 @@ art/style/style-guide.json            the look
 art/style/refs/                       reference images and mockups (convention)
 art/style/palette.hex, palette.png    palette (from palette_extract)
 art/skeletons/<id>.json               a skeleton: bones and motions, shared by characters
-art/tasks/<id>/task.json              a task: what you asked, its thread and result (+ refs/)
+art/tasks/<id>/task.json              a task: what you asked, your marks, its thread and result (+ refs/, mask.png, paintover.png)
 art/assets/<id>/asset.json            the asset record
 art/assets/<id>/raw/<anim>/<dir>/     frames as generated or imported
 art/assets/<id>/frames/<anim>/<dir>/  normalised frames

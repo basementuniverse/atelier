@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Project } from './project.js';
 import { newId } from './project.js';
-import { Task, TaskKind, TaskMode, TaskScope, TaskStatus, type ThreadEntry } from './schema.js';
-import { listGenerations } from './revert.js';
+import { Annotation, AssetKind, BriefAnimation, FrameAt, Task, TaskKind, TaskMode, TaskScope, TaskStatus, type ThreadEntry } from './schema.js';
+import { listGenerations, revertAsset } from './revert.js';
+import { checkPaintover, normaliseMask } from '../image/markup.js';
+import { imageSize } from '../image/raw.js';
 import { taskSpend } from './costs.js';
 import { z } from 'zod';
 
@@ -127,11 +129,16 @@ export const TaskInput = z.object({
   dependsOn: z.array(z.string()).optional(),
   priority: z.number().optional(),
   status: z.enum(['draft', 'queued']).optional(),
+  /** pins, boxes and strokes on frames, each with a note (Phase 6) */
+  annotations: z.array(Annotation).optional(),
+  brief: z.object({ animations: z.array(BriefAnimation) }).optional(),
 });
 export type TaskInput = z.infer<typeof TaskInput>;
 
 /** What a task may say about its asset: the asset exists and the scope names its animations and directions */
-function checkScope(project: Project, input: Pick<TaskInput, 'assetId' | 'scope' | 'dependsOn'>, self?: string): void {
+function checkScope(project: Project, input: Pick<TaskInput, 'assetId' | 'scope' | 'dependsOn' | 'annotations'>, self?: string): void {
+  const ids = (input.annotations ?? []).map(a => a.id);
+  if (new Set(ids).size !== ids.length) throw new Error('Two annotations have the same number');
   if (input.assetId) {
     if (!project.hasAsset(input.assetId)) throw new Error(`No asset "${input.assetId}"`);
     const asset = project.asset(input.assetId);
@@ -167,6 +174,8 @@ export function createTask(project: Project, input: TaskInput, by: Author): Task
     assetId: i.assetId,
     scope: i.scope,
     instructions: i.instructions ?? '',
+    annotations: i.annotations ?? [],
+    brief: i.brief,
     policy: i.policy ?? {},
     dependsOn: i.dependsOn ?? [],
   });
@@ -187,6 +196,9 @@ export const TaskPatch = z
     dependsOn: z.array(z.string()).optional(),
     priority: z.number().optional(),
     references: z.array(z.string()).optional(),
+    styleReferences: z.array(z.string()).optional(),
+    annotations: z.array(Annotation).optional(),
+    brief: z.object({ animations: z.array(BriefAnimation) }).nullable().optional(),
   })
   .strict();
 
@@ -213,13 +225,21 @@ export function editTask(project: Project, id: string, patch: z.infer<typeof Tas
         if (missing.length) throw new Error(`No file ${missing.join(', ')} in the task`);
         t.attachments.references = p.references;
       }
+      if (p.styleReferences) {
+        const missing = p.styleReferences.filter(r => !fs.existsSync(path.join(project.styleDir, r)));
+        if (missing.length) throw new Error(`No file art/style/${missing.join(', art/style/')}`);
+        t.attachments.styleReferences = p.styleReferences;
+      }
+      if (p.annotations) t.annotations = p.annotations;
+      if (p.brief !== undefined) t.brief = p.brief ?? undefined;
       checkScope(project, t, id);
     },
     { rev }
   );
 }
 
-const IMAGE_DATA_URL = /^data:image\/(png|jpeg|webp);base64,/;
+const IMAGE_DATA_URL_SRC = /^data:image\/(png|jpeg|webp);base64,/;
+const IMAGE_DATA_URL = IMAGE_DATA_URL_SRC;
 
 /** Save an image dropped onto the task into its refs/, and list it */
 export function addReference(project: Project, id: string, input: { name: string; data: string }, rev?: number): Task {
@@ -249,6 +269,165 @@ export function reorderTasks(project: Project, ids: string[]): Task[] {
     if (readTask(project, id).priority !== i) mutate(project, id, t => void (t.priority = i));
   });
   return listTasks(project);
+}
+
+// -----------------------------------------------------------------------------
+// Markup (Phase 6): annotations, a mask and a paint-over, drawn on the Asset page
+// -----------------------------------------------------------------------------
+
+/** The file of frame `at` ("walk/w/3") at a stage, if it exists */
+export function frameFileAt(project: Project, assetId: string | undefined, stage: 'raw' | 'frames', at: string): string | undefined {
+  if (!assetId || !project.hasAsset(assetId)) return undefined;
+  const [animation, direction, n] = at.split('/');
+  return project.listFrameFiles(assetId, stage, animation, direction)[Number(n) - 1];
+}
+
+const PNG_DATA_URL = /^data:image\/png;base64,/;
+
+export const MarkupInput = z
+  .object({
+    annotations: z.array(Annotation).optional(),
+    /** a PNG data URL the size of the raw frame at maskAt (painted = may change); null removes the mask */
+    mask: z.string().regex(PNG_DATA_URL, 'a PNG data URL').nullable().optional(),
+    maskAt: FrameAt.optional(),
+    /** RGBA paint as a PNG data URL, the size of the raw frame at paintoverAt; null removes it */
+    paintover: z.string().regex(PNG_DATA_URL, 'a PNG data URL').nullable().optional(),
+    paintoverAt: FrameAt.optional(),
+  })
+  .strict();
+export type MarkupInput = z.infer<typeof MarkupInput>;
+
+const fromDataUrl = (url: string) => Buffer.from(url.slice(url.indexOf(',') + 1), 'base64');
+
+/**
+ * Save what was drawn for a task. Masks and paint-overs are painted on raw
+ * frames, because that's what edit_image changes; annotations are on the
+ * scope's stage. Only while the task can be edited (draft, queued, blocked).
+ */
+export async function setMarkup(project: Project, id: string, input: MarkupInput, rev?: number): Promise<Task> {
+  const m = MarkupInput.parse(input);
+  const current = readTask(project, id);
+  if (rev !== undefined && rev !== current.rev) throw new TaskConflictError(`Task ${id} changed since it was loaded (rev ${rev}, now ${current.rev}). Reload it and try again.`);
+  if (!EDITABLE.includes(current.status)) throw new Error(`Task ${id} is ${current.status}: markup can only change before Claude claims it`);
+  const files: { name: string; png: Buffer }[] = [];
+  const prepare = async (kind: 'mask' | 'paintover', url: string | null | undefined, at: string | undefined) => {
+    if (!url) return;
+    const where = at ?? current.attachments[`${kind}At`];
+    if (!where) throw new Error(`Say which frame the ${kind} was painted on (${kind}At)`);
+    const frame = frameFileAt(project, current.assetId, 'raw', where);
+    if (!frame) throw new Error(`No raw frame ${where} on "${current.assetId ?? 'no asset'}" for the ${kind}`);
+    const size = await imageSize(frame);
+    const done = kind === 'mask' ? await normaliseMask(fromDataUrl(url), size) : await checkPaintover(fromDataUrl(url), size);
+    if (done.coverage === 0) throw new Error(`The ${kind === 'mask' ? 'mask' : 'paint-over'} is empty`);
+    files.push({ name: `${kind}.png`, png: done.png });
+  };
+  await prepare('mask', m.mask, m.maskAt);
+  await prepare('paintover', m.paintover, m.paintoverAt);
+  return mutate(
+    project,
+    id,
+    t => {
+      if (!EDITABLE.includes(t.status)) throw new Error(`Task ${id} is ${t.status}: markup can only change before Claude claims it`);
+      if (m.annotations) {
+        t.annotations = m.annotations;
+        checkScope(project, t, id);
+      }
+      const dir = project.taskDir(id);
+      fs.mkdirSync(dir, { recursive: true });
+      for (const f of files) fs.writeFileSync(path.join(dir, f.name), f.png);
+      for (const kind of ['mask', 'paintover'] as const) {
+        const url = m[kind];
+        if (url === null) {
+          if (t.attachments[kind]) fs.rmSync(path.join(dir, t.attachments[kind]!), { force: true });
+          t.attachments[kind] = undefined;
+          t.attachments[`${kind}At`] = undefined;
+        } else if (url) {
+          t.attachments[kind] = `${kind}.png`;
+          t.attachments[`${kind}At`] = m[`${kind}At`] ?? t.attachments[`${kind}At`];
+        }
+      }
+    },
+    { rev }
+  );
+}
+
+// -----------------------------------------------------------------------------
+// New asset brief (Phase 6): the record now, the drawing queued
+// -----------------------------------------------------------------------------
+
+const Reference = z.object({ name: z.string(), data: z.string().regex(IMAGE_DATA_URL_SRC, 'a PNG, JPEG or WebP data URL'), style: z.boolean().optional() });
+
+export const BriefInput = z.object({
+  asset: z.object({
+    id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/, 'lowercase letters, digits, - and _'),
+    description: z.string().min(1),
+    kind: AssetKind.optional(),
+    canvas: z.object({ width: z.number().int().positive(), height: z.number().int().positive() }),
+    directions: z.union([z.string(), z.array(z.string())]).optional(),
+    mirror: z.enum(['flip', 'generate']).optional(),
+  }),
+  title: z.string().optional(),
+  instructions: z.string().optional(),
+  animations: z.array(BriefAnimation).default([]),
+  policy: z.object({ mode: TaskMode.optional(), maxUsd: z.number().nonnegative().optional() }).optional(),
+  status: z.enum(['draft', 'queued']).optional(),
+  /** images: task references (refs/), or with style: true style references (art/style/refs/) */
+  references: z.array(Reference).default([]),
+});
+export type BriefInput = z.input<typeof BriefInput>;
+
+function safeName(name: string, fallback: string): string {
+  return path.basename(name).replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || fallback;
+}
+
+/**
+ * The New asset form: the asset record is created at once (free), and its
+ * drawing becomes a queued (or draft) brief task carrying the references and
+ * the animations wanted.
+ */
+export function createBrief(project: Project, input: BriefInput): Task {
+  const b = BriefInput.parse(input);
+  if (project.hasAsset(b.asset.id)) throw new Error(`Asset "${b.asset.id}" already exists`);
+  const names = b.animations.map(a => a.name);
+  if (new Set(names).size !== names.length) throw new Error('Two animations have the same name');
+  for (const a of b.animations.filter(a => a.motion)) {
+    const skeletons = project.listSkeletons().map(id => project.skeleton(id));
+    if (!skeletons.some(s => s.animations[a.motion!])) throw new Error(`No skeleton has a motion "${a.motion}" (for ${a.name})`);
+  }
+  const asset = project.createAsset({ ...b.asset });
+  let task = createTask(
+    project,
+    {
+      kind: 'brief',
+      title: b.title?.trim() || `New ${asset.kind}: ${asset.id}`,
+      assetId: asset.id,
+      instructions: b.instructions ?? '',
+      policy: b.policy,
+      status: 'draft',
+      brief: { animations: b.animations },
+    },
+    'you'
+  );
+  const styleRefs: string[] = [];
+  for (const ref of b.references) {
+    if (!ref.style) {
+      task = addReference(project, task.id, ref);
+      continue;
+    }
+    const m = IMAGE_DATA_URL.exec(ref.data)!;
+    const dir = path.join(project.styleDir, 'refs');
+    fs.mkdirSync(dir, { recursive: true });
+    const base = safeName(ref.name, 'style');
+    const ext = m[1] === 'jpeg' ? 'jpg' : m[1];
+    let rel = `refs/${base}.${ext}`;
+    for (let n = 2; fs.existsSync(path.join(project.styleDir, rel)); n++) rel = `refs/${base}-${n}.${ext}`;
+    fs.writeFileSync(path.join(project.styleDir, rel), fromDataUrl(ref.data));
+    styleRefs.push(rel);
+  }
+  return mutate(project, task.id, t => {
+    t.attachments.styleReferences = styleRefs;
+    if (b.status === 'queued') t.status = 'queued';
+  });
 }
 
 // -----------------------------------------------------------------------------
@@ -295,6 +474,57 @@ export function reopenTask(project: Project, id: string, note: string): Task {
     t.status = 'queued';
     t.thread.push(entry('you', note, 'reopen'));
   });
+}
+
+export type RejectResult = { task: Task; restored: string[]; warnings: string[] };
+
+/**
+ * Not wanted at all: put the scope back as it was at the claim, one
+ * asset_revert per baseline generation, and close the task. Parts with no
+ * generation behind them (imported or hand-made frames), and animations the
+ * task added, are left as they are and listed.
+ */
+export async function rejectTask(project: Project, id: string, note?: string): Promise<RejectResult> {
+  const before = readTask(project, id);
+  if (before.status !== 'review') throw new Error(`Task ${id} is ${before.status}; only a task in review can be rejected`);
+  const restored: string[] = [];
+  const warnings: string[] = [];
+  const baseline = before.baseline ?? {};
+  if (before.assetId && project.hasAsset(before.assetId)) {
+    const assetId = before.assetId;
+    const scope = new Set(Object.keys(baseline));
+    const gens = [...new Set(Object.values(baseline))];
+    for (const genId of gens) {
+      try {
+        const r = await revertAsset(project, { assetId, genId });
+        restored.push(...r.restored);
+        warnings.push(...r.warnings);
+        const extra = r.restored.filter(w => !scope.has(w.split(/[ :]/)[0]));
+        if (extra.length) warnings.push(`${genId} also put back ${extra.join(', ')}, outside the task's scope.`);
+      } catch (e) {
+        warnings.push(`${genId}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    const snapshotted = new Set(
+      fs.existsSync(project.snapshotDir(id))
+        ? fs.readdirSync(project.snapshotDir(id)).flatMap(a => fs.readdirSync(path.join(project.snapshotDir(id), a)).map(d => `${a}/${d}`))
+        : []
+    );
+    const noBaseline = [...snapshotted].filter(k => !baseline[k]);
+    if (noBaseline.length) warnings.push(`No generation to go back to for ${noBaseline.join(', ')}: left as they are (git has the old frames if art/ was committed).`);
+    const added = scopeKeys(project, before)
+      .map(k => `${k.animation}/${k.direction}`)
+      .filter(k => !snapshotted.has(k));
+    if (added.length && snapshotted.size) warnings.push(`Made by the task and left in place: ${added.join(', ')}.`);
+  }
+  const task = mutate(project, id, t => {
+    if (t.status !== 'review') throw new Error(`Task ${id} is ${t.status}; only a task in review can be rejected`);
+    t.status = 'cancelled';
+    if (t.result) t.result.reverted = { at: now(), restored, warnings };
+    const what = restored.length ? `put back ${restored.join(', ')}` : 'nothing to put back';
+    t.thread.push(entry('you', `Rejected: ${what}.${note?.trim() ? ` ${note.trim()}` : ''}`, 'status'));
+  });
+  return { task, restored, warnings };
 }
 
 /** Answer Claude's question: the task goes back in the queue */

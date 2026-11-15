@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Project } from './project.js';
 import type { Annotation, Task } from './schema.js';
-import { claimLive, modeOf, scopeKeys, scopeStage, snapshotFrames } from './tasks.js';
+import { claimLive, frameFileAt, modeOf, scopeKeys, scopeStage, snapshotFrames } from './tasks.js';
 import { contactSheet, type ContactRow } from '../image/sheet.js';
 import { drawAnnotations, maskOverFrame, paintoverSheet } from '../image/annotate.js';
 import { fitWithin } from '../image/raw.js';
@@ -17,12 +17,9 @@ export type LabelledImage = { label: string; png: Buffer };
 
 const MAX_ROWS = 12;
 
-/** "walk/w/3" → the frame file at the task's stage, if it exists */
-export function frameAt(project: Project, task: Task, at: string): string | undefined {
-  if (!task.assetId) return undefined;
-  const [animation, direction, n] = at.split('/');
-  const stage = scopeStage(project, task);
-  return project.listFrameFiles(task.assetId, stage, animation, direction)[Number(n) - 1];
+/** "walk/w/3" → the frame file at the task's stage (or `stage`), if it exists */
+export function frameAt(project: Project, task: Task, at: string, stage: 'raw' | 'frames' = scopeStage(project, task)): string | undefined {
+  return frameFileAt(project, task.assetId, stage, at);
 }
 
 /** The frames a task's scope names: its frame range, or every frame */
@@ -80,10 +77,11 @@ export async function taskImages(project: Project, task: Task): Promise<{ images
 
   const first = scopeKeys(project, task)[0];
   const firstAt = first ? `${first.animation}/${first.direction}/${task.scope?.frames?.[0] ?? 1}` : undefined;
-  const { mask, maskAt, paintover, paintoverAt, references } = task.attachments;
+  const { mask, maskAt, paintover, paintoverAt, references, styleReferences } = task.attachments;
+  // masks and paint-overs are painted on raw frames: edit_image changes those
   if (mask) {
     const at = maskAt ?? firstAt;
-    const frame = at && frameAt(project, task, at);
+    const frame = at && frameAt(project, task, at, 'raw');
     const file = path.join(dir, mask);
     if (!fs.existsSync(file)) missing.push(`mask ${mask}`);
     else if (!frame) missing.push(`the frame the mask was painted on (${at ?? 'none in scope'})`);
@@ -91,7 +89,7 @@ export async function taskImages(project: Project, task: Task): Promise<{ images
   }
   if (paintover) {
     const at = paintoverAt ?? firstAt;
-    const frame = at && frameAt(project, task, at);
+    const frame = at && frameAt(project, task, at, 'raw');
     const file = path.join(dir, paintover);
     if (!fs.existsSync(file)) missing.push(`paint-over ${paintover}`);
     else if (!frame) missing.push(`the frame the paint-over was painted on (${at ?? 'none in scope'})`);
@@ -104,6 +102,14 @@ export async function taskImages(project: Project, task: Task): Promise<{ images
       continue;
     }
     images.push({ label: `Reference ${ref}`, png: await fitWithin(fs.readFileSync(file), 768) });
+  }
+  for (const ref of styleReferences) {
+    const file = path.join(project.styleDir, ref);
+    if (!fs.existsSync(file)) {
+      missing.push(`style reference art/style/${ref}`);
+      continue;
+    }
+    images.push({ label: `Style reference art/style/${ref}: draw in this style`, png: await fitWithin(fs.readFileSync(file), 768) });
   }
   return { images, missing };
 }
@@ -148,7 +154,15 @@ export function taskSummary(project: Project, task: Task) {
     },
     instructions: task.instructions,
     annotations: task.annotations.map(a => ({ id: a.id, type: a.type, at: a.at, note: a.note })),
-    attachments: task.attachments,
+    attachments: {
+      ...task.attachments,
+      // paths a tool can take as they are
+      ...(task.attachments.mask ? { mask: project.rel(path.join(project.taskDir(task.id), task.attachments.mask)) } : {}),
+      ...(task.attachments.paintover ? { paintover: project.rel(path.join(project.taskDir(task.id), task.attachments.paintover)) } : {}),
+      references: task.attachments.references.map(r => project.rel(path.join(project.taskDir(task.id), r))),
+      styleReferences: task.attachments.styleReferences.map(r => project.rel(path.join(project.styleDir, r))),
+    },
+    brief: task.brief,
     dependsOn: task.dependsOn,
     claim: task.claim && { ...task.claim, live: claimLive(task) },
     baseline: task.baseline,

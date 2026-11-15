@@ -102,7 +102,7 @@ export type LedgerEntry = {
   task?: string;
 };
 
-export type HumanKind = 'pick' | 'review' | 'mask' | 'pose';
+export type HumanKind = 'pick' | 'review' | 'mask' | 'pose' | 'annotate' | 'look';
 export type HumanStatus = 'pending' | 'done' | 'cancelled';
 
 export type HumanRequest = {

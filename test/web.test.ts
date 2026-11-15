@@ -112,7 +112,7 @@ describe('mask requests', () => {
     const req = await createMaskRequest(project, { assetId: 'hero', focus: 'the shield' });
     expect(req.payload).toMatchObject({ animation: 'stand', direction: 's', frame: 1, width: 32, height: 32 });
     const got = await call(`/api/requests/${req.id}`);
-    expect(got.body.image).toMatch(/^\/files\/assets\/hero\/raw\/stand\/s\/0001\.png$/);
+    expect(got.body.image).toMatch(/^\/files\/assets\/hero\/raw\/stand\/s\/0001\.png\?v=\w+$/);
 
     // what the painter sends: painted pixels opaque, the rest transparent
     const painted = blank(32, 32);
@@ -188,7 +188,7 @@ describe('web app', () => {
     expect(saved.status).toBe(200);
     expect(project.styleGuide()).toMatchObject({ promptPrefix: 'bright', negative: [], notes: 'n', palette: { file: 'palette.hex', enforce: 'warn' }, references: ['refs/look.png'] });
     expect(saved.body.available).toEqual([]);
-    expect(saved.body.references[0].url).toMatch(/refs\/look\.png$/);
+    expect(saved.body.references[0].url).toMatch(/refs\/look\.png\?v=\w+$/);
   });
 
   it('refuses style edits it has no business making', async () => {

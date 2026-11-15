@@ -1,12 +1,14 @@
 # Atelier — Specification
 
-Status as of 14 Nov 2026: **Phases 0–4 complete, including their gates. Phase 5 built** (§12), with its gate still to run live. All four providers have now run live, Replicate's three models included. Exports have been played in a real webpack game: a pixel and a painted character, a cut-out character moved by `MultiAnimation`, and a tavern taken apart from one mockup and rebuilt from its background plate and props. The Phase 1 leftovers `pixelate`, `asset_revert`, `style_guide_derive` and the Style guide and History pages are built too. Phase 4 has the cut-out export, `normal_map` (a free bevel, or measured depth) and 2D → 3D proxy rotation on Ludo's Directional Sprites, which is built but not the default (§9.2).
+Status as of 15 Nov 2026: **Phases 0–4 complete, including their gates. Phases 5 and 6 built** (§12), with their gates still to run live. All four providers have now run live, Replicate's three models included. Exports have been played in a real webpack game: a pixel and a painted character, a cut-out character moved by `MultiAnimation`, and a tavern taken apart from one mockup and rebuilt from its background plate and props. The Phase 1 leftovers `pixelate`, `asset_revert`, `style_guide_derive` and the Style guide and History pages are built too. Phase 4 has the cut-out export, `normal_map` (a free bevel, or measured depth) and 2D → 3D proxy rotation on Ludo's Directional Sprites, which is built but not the default (§9.2).
 
 **Phase 5, built 14 Nov 2026:** the task queue. You write tasks in the web app (Queue and Task pages, New task on an asset, Request changes with nobody waiting), and Claude works through them later with the `task_*` tools and the `complete-queued-tasks` prompt, within a run budget, per-task caps and per-day caps. §6.7 has the format, §12 the details. 360 offline tests.
 
-**Scoped, not started:** Phase 6 (visual tasks: annotations, paint-overs, poses and briefs drawn in the web app) and Phase 7 (MCP Apps: widgets inline in the conversation).
+**Phase 6, built 15 Nov 2026:** visual tasks. Pins, boxes, arrows, a mask and a paint-over drawn on frames in the asset viewer and carried by a task; `edit_image { paintover }`; joints and motions edited from the Asset page (the keyframe strip) with their redraws queued; a New asset brief; before/after review (slider, onion skin, side by side) with QA, Reopen with markup and Reject, which reverts to the baseline; `human_annotate` and `annotate_frames`. 371 offline tests; the pages checked in a browser.
 
-This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–5 are built so far, and the plan for the rest. For installing and configuring Atelier, see [SETUP.md](./SETUP.md); for using it, see [the guide](./guide/README.md).
+**Scoped, not started:** Phase 7 (MCP Apps: widgets inline in the conversation).
+
+This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–6 are built so far, and the plan for the rest. For installing and configuring Atelier, see [SETUP.md](./SETUP.md); for using it, see [the guide](./guide/README.md).
 
 ---
 
@@ -69,6 +71,7 @@ A companion web app is served from the same process. It handles the steps that n
 | Web app | Runs inside the MCP process on `127.0.0.1`, one per project, each on a stable port derived from the project path (4870–4969) unless `web.port` is set. Running instances register themselves, so a second MCP server or `atelier web` for the same project reuses the running one, and the header can switch between projects. `atelier web` runs it on its own when no MCP server is up. The client is Preact + htm loaded through an import map, with no build step. This replaces the earlier Vite plan: one less toolchain, and `npm install` still builds everything. |
 | Deriving a style | `style_guide_derive` measures what can be measured and leaves the words to the MCP client's own vision: the images come back in the result, and Claude writes `promptPrefix` and the rest with `style_guide_update`. Decided with the user over two alternatives: local analysis alone leaves the most important field empty, and vision alone judges a palette and a pixel size by eye. A model call from the server would need a key and a cost for something the client can already do. |
 | Budgets | A session is one `Project` instance, i.e. one MCP server process or one CLI run. Caps are `budgets.perSessionUsd` and `budgets.perSessionUnits` (`"ludo:credits"`, `"pixellab:generations"`). Non-USD units convert to USD through `budgets.usdPerUnit`. Phase 5 adds caps that outlast a process: `perDayUsd` / `perDayUnits`, summed from the ledger since local midnight; a queue run's `budgetUsd` (from `task_list`), counted from the run's start in this session; and a task's `policy.maxUsd`, counted from the ledger rows tagged with it. |
+| Visual tasks | Markup is drawn in the asset viewer, not a separate editor, so it has the viewer's zoom, pan, playback and onion skin; `#/asset/<id>?task=<id>` points the tools at an existing task. Annotations are on the scope's stage, but masks and paint-overs are always on raw frames: that's what `edit_image` changes, and a normalised frame's pixels can't be mapped back to a raw one. One mask and one paint-over per task. Moving joints and editing a motion are applied at once (free); only the redraw is queued, as one `pose` task per animation. Reject is one `asset_revert` per baseline generation, then `cancelled` with `result.reverted`, rather than a new status. File URLs carry `?v=<mtime>`, so a page sees a changed frame without a reload. |
 | Tasks | Work you ask Claude for (§6.7) is files in `art/tasks/<id>/`, checked in with the game, attachments included: a task is art direction, like `reviewNotes`, and small. Decided 14 Nov 2026 (§14). Two writers share a file, so every write checks `rev` and is renamed into place. The default `policy.mode` is `auto` (`tasks.defaultMode`), since you can always reopen; `plan` is there when spend needs a go-ahead. Request changes with no conversation waiting always becomes a queued `edit` task: the feedback is otherwise lost, and cancelling a task you didn't want is one click. |
 
 ---
@@ -132,11 +135,14 @@ src/
     effects.ts           asset effects/variants applied after normalising, setEffect, palette-swapped copies,
                          collision shapes (box, feet, circle, convex polygon), collision export + preview image
     qa.ts                qaWalkCycle, qaReport
-    human.ts             pick / review / mask / pose requests: create, submit (applies the result), wait (marks the request
-                         watched), cancel; Request changes with nobody waiting → a queued task
+    human.ts             pick / review / mask / pose / annotate / look requests: create, submit (applies the result), wait
+                         (marks the request watched), cancel; Request changes with nobody waiting → a queued task;
+                         poseStarts / applyPoseEdit / previewPose, shared with the web app's joints page
+    annotate.ts          numbering marks, drawing them on frames (annotate_frames, human_annotate's answer), QA findings as marks
     tasks.ts             the task queue: files with rev checks and atomic writes, queue order, the user's moves (queue,
                          cancel, accept, reopen, answer, references), claims (pid liveness, baseline, snapshot), Claude's
-                         moves (update, block, plan, complete), the task's tagged generations, requests and spend
+                         moves (update, block, plan, complete), the task's tagged generations, requests and spend;
+                         markup (annotations, mask and paint-over on raw frames), Reject (revert to the baseline), briefs
     estimate.ts          estimateTask / estimateWork: median ledger cost per direction for the job kind and provider, list
                          prices, "unknown"; batch totals
     taskview.ts          what task_get shows: the scope's sheet, annotated frames, mask and paint-over, references;
@@ -167,6 +173,8 @@ src/
     skeleton.ts          draws a skeleton, alone or over a frame
     sheet.ts             grid slicing/assembly, contact sheets
     annotate.ts          numbered boxes, pins and strokes on a frame; a mask tinted over its frame; a paint-over beside and over it
+    markup.ts            masks (normalised black/white) and paint-overs (checked); paintoverEdit: paint laid over a frame, the
+                         painted area grown into a mask
   export/
     export.ts            sheet + texture-atlas/sprite options + content list fragment; exportProject
     preview.ts           standalone preview HTML using the real packages
@@ -213,6 +221,7 @@ Stack: Node ≥ 22.13 (`node:sqlite`), ESM, TypeScript (strict, NodeNext), `@mod
   exports/<id>/                    <id>.png, <id>.content.json, <id>.preview.html, <id>_<anim>_<dir>.gif,
                                    <id>-normals.png (normal_map), <id>-cutout.png (export_cutout)
   tasks/<tsk id>/                  task.json, refs/, mask.png, paintover.png: work queued for Claude (§6.7), checked in
+  style/refs/                      also where New asset puts style references
   exports/content.json             export_project: every exported asset's items
   exports/cutout-runtime.js, .d.ts CutoutSprite, for games that play cut-outs
   .atelier/provenance.jsonl        one JSON line per generation/operation (checked in)
@@ -351,7 +360,7 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 | `jobs` | One row per op (`gen_…`): asset, provider, kind (`character`, `animation`, `image`, `rotation`, `edit`, `remove-background`, `layers`, `tileset`, `skeleton`, `proxy`, `depth`), status (`pending`, `done`, `failed`, `cancelled`), and the `PendingOp` JSON (provider job ids with directions, character id, animation group, frame count, `target`). Synchronous ops are stored as `done` too, for history. |
 | `ledger` | One row per paid call: session, provider, op, asset, `amount` + `unit` (`usd`, `credits`, `generations`), estimated `usd` (null when there's no rate), `estimated` flag, and `task` (Phase 5: the task a claim was held for; the column is added to older databases on open). |
 | `sessions` | Session id, start time, pid. |
-| `human_requests` | `hum_…` rows: kind (`pick`, `review`, `mask`, `pose`), asset, status (`pending`, `done`, `cancelled`), title, payload (with `task` when made under a claim), result, and `watched_until`: a `job_wait` polling it pushes this a few seconds ahead, so the server knows whether a conversation is still waiting. |
+| `human_requests` | `hum_…` rows: kind (`pick`, `review`, `mask`, `pose`, and Phase 6's `annotate` and `look`), asset, status (`pending`, `done`, `cancelled`), title, payload (with `task` when made under a claim), result, and `watched_until`: a `job_wait` polling it pushes this a few seconds ahead, so the server knows whether a conversation is still waiting. |
 
 ```json
 { "id": "gen_…", "kind": "animation", "provider": "ludo", "animation": "walk",
@@ -380,7 +389,7 @@ Each line looks like this:
 { id, time, assetId?, op, provider?, endpoint?, request?, outputs?, note?, cost?, affectsExport?, task? }
 ```
 
-`task` is set while the session holds a claim (§6.7), except on the web app's own edits (`web_edit`).
+`task` is set while the session holds a claim (§6.7), except on the web app's own edits (`web_edit`, `web_pose`, `web_motion`).
 
 The id is also appended to `asset.history`. Requests are stored with image payloads redacted. `cost` holds the provider's usage for generations.
 
@@ -433,7 +442,7 @@ The id is also appended to `asset.history`. Requests are stored with image paylo
 
 **Templates:** `walk-8` (contacts 0 and 4, left heel first), `run-6` (contacts 0 and 3; frames 2 and 5 have both feet off the ground) and `idle` (4 frames: the knees give and the arms settle). `skeleton_create` copies them into the file, so they can be edited like any motion.
 
-### 6.7 Tasks (`tasks/<id>/`, Phase 5, built)
+### 6.7 Tasks (`tasks/<id>/`, Phases 5–6, built)
 
 A task is work you ask Claude for. It's the reverse of a human request. You write it in the web app, it waits in a queue, and Claude does it in a later conversation ("Using Atelier, complete any queued tasks").
 
@@ -446,8 +455,8 @@ A task is work you ask Claude for. It's the reverse of a human request. You writ
 ```
 art/tasks/tsk_…/
   task.json          Task
-  mask.png           area that may change: opaque, white = change (as masks/ today)          (drawn in Phase 6)
-  paintover.png      your rough paint, RGBA, the size of the frame it was painted on          (drawn in Phase 6)
+  mask.png           area that may change, on the raw frame maskAt: opaque, white = change (as masks/)
+  paintover.png      your rough paint, RGBA, the size of the raw frame paintoverAt
   refs/              images dropped onto the task (the Task page, as data URLs)
 ```
 
@@ -470,13 +479,14 @@ art/tasks/tsk_…/
     { "id": 2, "type": "pin", "at": "walk/w/3", "x": 44, "y": 40, "note": "this is the hand that holds it" },
     { "id": 3, "type": "stroke", "at": "walk/n/4", "points": [[30, 20], [34, 12]], "arrow": true, "colour": "#ff3b30", "note": "tilt it this way" }
   ],
-  "attachments": { "mask": "mask.png", "maskAt": "walk/w/3", "paintover": "paintover.png", "paintoverAt": "walk/w/3", "references": ["refs/staff.png"] },
+  "attachments": { "mask": "mask.png", "maskAt": "walk/w/3", "paintover": "paintover.png", "paintoverAt": "walk/w/3", "references": ["refs/staff.png"], "styleReferences": [] },
+  "brief": { "animations": [{ "name": "walk", "frames": 8, "fps": 10, "motion": "walk" }, { "name": "shoot", "frames": 6, "beats": "draw on 1–3, release on 4" }] },
   "policy": { "mode": "auto", "maxUsd": 0.5 },
   "dependsOn": [],
   "claim": { "session": "ses_…", "pid": 4123, "at": "…" },
   "baseline": { "walk/w": "gen_…", "walk/n": "gen_…", "walk/nw": "gen_…" },
   "fromRequest": "hum_…",
-  "result": { "summary": "…", "generations": ["gen_…"], "requests": ["hum_…"], "usd": 0.12, "units": { "ludo:credits": 2.4 }, "at": "…" },
+  "result": { "summary": "…", "generations": ["gen_…"], "requests": ["hum_…"], "usd": 0.12, "units": { "ludo:credits": 2.4 }, "at": "…", "reverted": { "at": "…", "restored": ["walk/w"], "warnings": [] } },
   "thread": [{ "from": "you", "at": "…", "text": "…", "kind": "note" }, { "from": "claude", "at": "…", "text": "…", "kind": "question" }]
 }
 ```
@@ -497,13 +507,16 @@ art/tasks/tsk_…/
 - **`priority`** is the queue position: lower first, then oldest. New tasks go to the end; the Queue page's drag sets 0, 1, 2…
 - **`thread`** entries have a `kind`: `note`, `question` (blocks the task), `plan` (plan mode; blocks it too), `answer` and `reopen` (yours; both queue it again), and `status` (Claude's summary on completion).
 - **`createdBy`**: `you` (the web app) or `claude` (`task_create`). **`fromRequest`**: the review whose Request changes made it.
-- **`at`** is a frame reference without the stage (the stage is `scope.stage`). Positions are in that frame's pixels; raw frames can be bigger than the canvas.
+- **`at`** is a frame reference without the stage. An annotation's stage is `scope.stage`; `maskAt` and `paintoverAt` are always raw frames, because that's what `edit_image` changes. Positions are in that frame's pixels; raw frames can be bigger than the canvas.
+- **Markup** (Phase 6) is saved with `POST /api/tasks/:id/markup`: annotations, and the mask and paint-over as PNG data URLs checked against their raw frame's size (an empty one is refused; `null` removes it). Only while the task can be edited.
+- **`brief`** (a `brief` task from New asset): the animations wanted, each with frames, fps and mode, and the beats in words or a skeleton `motion`. **`attachments.styleReferences`** are relative to `art/style/`. `task_get` shows both, and hands Claude the attachments as project-relative paths.
+- **`result.reverted`**: set by Reject, with what was put back and what couldn't be.
 - **`policy.mode`** sets how far Claude goes on its own. The default comes from `atelier.json` `tasks.defaultMode`.
   - `auto`: generate, normalise and QA, then leave the result for review.
   - `candidates`: stop at a pick. Claude generates variations and leaves a pick request linked to the task.
   - `plan`: spend nothing. Claude writes a plan and an estimate in the thread and sets the task `blocked`.
   - **`maxUsd`** caps one task: the estimate is checked before anything is submitted, and the ledger afterwards.
-- **`baseline`** records the generation each part of the scope came from when the task was claimed (the newest generation `asset_revert` can restore for that animation/direction). That makes rejecting a result one `asset_revert` per entry, which becomes one button on the task page in Phase 6. The claim also copies the scope's frames to `.atelier/snapshots/<id>/`, for the before/after on the Task page and from `task_complete`.
+- **`baseline`** records the generation each part of the scope came from when the task was claimed (the newest generation `asset_revert` can restore for that animation/direction). That makes rejecting a result one `asset_revert` per entry: **Reject** on the Task page (Phase 6). The claim also copies the scope's frames to `.atelier/snapshots/<id>/`, for the before/after on the Task page and from `task_complete`.
 - **`rev`** goes up on every write. A write that was based on an older `rev` is refused, because the web app and a Claude session can both write a task at the same time. Writes go to a temp file that is then renamed into place.
 - **`claim`** goes stale when its pid is no longer running (the same test as the web app registry), so a crashed session never holds a task: the next `task_claim` takes it over, with a warning.
 - **Tagging:** while a session holds a claim, every provenance entry and ledger row it writes carries `task: "tsk_…"`. History and the task's spend then list what was done for it, without every tool needing a `taskId` argument. With several claims (a batched run), an entry goes to the newest claim on its asset, else the newest claim. Pending ops carry the task too, so a cost recorded when `job_wait` collects later is still tagged. Human requests made under a claim store it in their payload, so `task_complete` lists them. The claim is checked against the file on every tag, so a task cancelled in the web app stops collecting at once.
@@ -910,7 +923,7 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | `generate_variations` | 2–8 candidates into `candidates/<genId>/`, plus a captioned sheet. |
 | `candidate_select` | Promote candidate #n into raw (defaults to where the set was aimed). |
 | `generate_rotation` | One still → the other non-mirrored directions. `method: 'redraw'` (default): PixelLab 8-rotations from the exact still, Ludo camera rotation from the larger original behind it. `method: 'proxy'`: Ludo Directional Sprites, §9.2: a 3D model of the front view (kept in `sources/`), rendered in each direction into `raw/<animation>/<dir>`, on the mirror map. `proxy`: `model`, `style`, `styleParams`, `perspective`, `image`, `backImage`, `redraw`, `rebuild`, `preview` (free, writes nothing); defaults in `providerStyle.ludo.proxy`. Each paid step is its own op, so a timeout leaves a step for `job_wait`, and calling again carries on without paying twice; a chain the budget can't finish doesn't start. Naming the source in `directions` renders it too. |
-| `edit_image` | Edit one raw frame, optionally with a mask. `n > 1` → candidates. |
+| `edit_image` | Edit one raw frame, optionally with a mask. `n > 1` → candidates. `paintover` (Phase 6): an RGBA PNG the frame's size, laid over the frame; its painted area grown by `grow` px (default about 3% of the frame's longer side, at least 2) becomes the mask, joined with `mask` if one is given, and the prompt asks for that area to be redrawn cleanly in the sprite's style, keeping the paint's shapes and colours. OpenAI and Ludo. |
 | `remove_background` | Per raw frame. |
 | `animate_from_prompt` | PixelLab (character id; v3 action or template) or Ludo (each direction's still → sprite sheet). Generates only non-mirrored directions. |
 | `animate_transfer_motion` | Ludo: a named motion, or a video's, on each direction's still, one job per direction. `preset` or `video`, `directions`, `frames`, `duration` (default the preset's), `fromAnimation`, `fps`, `mode`, `prompt`, `model`, `perspective`. A preset's existence is checked before anything is paid for. |
@@ -945,6 +958,8 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | `skeleton_render_guides` | Local. A motion drawn frame by frame, on the character's still or a stand-in figure. With an asset, also saved to `guides/`. `over: raw` lays the requested skeletons on the frames that came back. |
 | `animate_from_skeleton` | PixelLab. Draws a skeleton's motion on a character, into `raw/<as ?? animation>/`, one op per direction, 3–15 frames; contacts come from the motion. `templateId` picks the body joint depth comes from. |
 | `human_pose` | The skeleton editor: drag a character's joints on each direction's still and try a motion on them. Returns straight away; `job_wait` returns what was saved, the animations to redraw, and a rest sheet. `motion` picks the motion offered first. |
+| `human_annotate` | Phase 6. Claude asks you to point at something (`question`, and the stage, animation, direction and frame to open on). The page is the asset viewer with Pin, Box and Arrow. `job_wait` returns the marks and each marked frame drawn with them. |
+| `annotate_frames` | Phase 6. Free. Claude draws numbered pins, boxes and arrows on frames (`annotations`, numbered if they aren't), or `fromQa: true` adds `qa_report`'s findings: a box round each stray speck it found, and round the sprite on a part with another warning or error. Returns the pictures and a `look` request whose page shows the marks over the frames with `message`; the user closes it, with a note if they like. |
 | `export_cutout` | Local. Cuts a character into parts on its bones and bakes the skeleton's motions (`animations`, `directions`, `overlap`, `samples`, `remove`), stored on the asset so `export_asset` repeats it. Returns a sheet of the parts, the rest pose and the first motion. |
 | `normal_map` | Normal maps per frame (`method`, `strength`, `bevel`, `detail`, `relief`, `flipY`, `animations`, `remove`), stored on the asset, rebuilt by every normalise, exported as `<id>-normals.png`. `method: 'bevel'` is local and free; `'depth'` pays Replicate once per drawn frame and keeps the result (§7). Returns a sheet of the frame under three lights. |
 | `web_app` | The web app URL. |
@@ -966,9 +981,6 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 
 | Phase | Tool | Notes |
 | --- | --- | --- |
-| 6 | `edit_image { paintover }` | Your paint is composited onto the raw frame and the edit is masked to the painted area, grown by a few px. The instruction is to make that area match the rest of the frame. OpenAI and Ludo take masks; PixelLab doesn't. |
-| 6 | `human_annotate` | A new request kind: Claude asks you to point at something on a frame. It uses the Phase 6 annotation editor and returns the annotations plus an overlay image. |
-| 6 | `annotate_frames` | Free. Claude (or `qa_report`) draws numbered boxes and notes on frames, to show you what it means. Reviews and task results can carry these. |
 | 7 | widgets on existing tools | `_meta.ui.resourceUri` on `contact_sheet`, `normalise_frames`, `preview_gif`, `qa_report`, `generate_variations`, `human_pick`, `human_review`, `task_list`, `usage_report`, `usage_balance`, `export_asset`. Their text and image content stays as it is (§12, Phase 7). |
 | 7 | app-only tools | `_meta.ui.visibility: ["app"]`, so they're hidden from the model and only widgets call them. `ui_frames` returns frames as data URLs for a scope, chunked. `ui_request_submit` is the same as `POST /api/requests/:id`. `ui_tasks_select` sets the order and selection for a run. `ui_state` lets a widget check whether what it shows has been superseded. |
 
@@ -984,7 +996,7 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
   2. Claude gives the user the URL and opens it in the built-in browser, then calls `job_wait`.
   3. The person submits. The server applies the result (promotes the candidate; sets status, notes, pivot, baseline and attachment points, re-normalising if the geometry changed), records provenance, and marks the row `done`. A review answered with Request changes and notes after its `job_wait` stopped polling (`watched_until` has passed) also becomes a queued `edit` task; the result carries its id and the page says so.
   4. `job_wait { id }` returns the result and a contact sheet.
-- **API:** `GET /api/status | instances | balance | jobs | ledger | history | style | requests[/:id] | assets[/:id] | assets/:id/qa` (a mask request also carries the frame's `image` URL and, once done, the `mask` URL; a pose request carries `stills` and the skeleton's `motions`), `POST /api/requests/:id/preview` (a pose request: `{ direction, joints, motion }` → `{ frames, fps }`, the real retargeting on unsaved joints, so the client has no copy of it), `POST /api/requests/:id` (a pose is `{ poses: { <dir>: { <joint>: { x, y } } }, note? }`: every joint required; a mask is `{ mask: <PNG data URL>, note? }`: painted pixels are those with alpha > 127 and not black; saved opaque, white = change; refused if empty or the wrong size), `POST /api/requests/:id/cancel`, `PATCH /api/assets/:id`, `PATCH /api/style` (`promptPrefix`, `negative`, `notes`, `palette.enforce`, `references`, which must exist under `art/style/`; provider settings stay with `style_guide_update`; returns the same view as `GET`: the guide, the palette's colours, references and other images in `art/style/` with URLs, and a sample prompt), `POST /api/assets/:id/normalise`, `GET /files/<path under art/>`. Tasks (Phase 5): `GET /api/tasks?status=a,b&assetId=` (rows with estimate, readiness, live claim, thumbnail), `POST /api/tasks` (create as `you`, `status` draft or queued), `GET /api/tasks/:id` (plus file URLs, the scope's frames before (snapshot) and now, linked requests, tagged history, dependencies), `PATCH /api/tasks/:id` (the brief, with `rev`; 409 when it changed), `POST /api/tasks/:id/queue | cancel | accept | reopen | answer | note | refs`, `POST /api/tasks/order { ids }`, `GET /api/tasks/estimate?ids=`. A refused move is a 400. `GET /api/status` adds `tasks: { waiting, queued }`.
+- **API:** `GET /api/status | instances | balance | jobs | ledger | history | style | requests[/:id] | assets[/:id] | assets/:id/qa` (a mask request also carries the frame's `image` URL and, once done, the `mask` URL; a pose request carries `stills` and the skeleton's `motions`), `POST /api/requests/:id/preview` (a pose request: `{ direction, joints, motion }` → `{ frames, fps }`, the real retargeting on unsaved joints, so the client has no copy of it), `POST /api/requests/:id` (a pose is `{ poses: { <dir>: { <joint>: { x, y } } }, note? }`: every joint required; a mask is `{ mask: <PNG data URL>, note? }`: painted pixels are those with alpha > 127 and not black; saved opaque, white = change; refused if empty or the wrong size), `POST /api/requests/:id/cancel`, `PATCH /api/assets/:id`, `PATCH /api/style` (`promptPrefix`, `negative`, `notes`, `palette.enforce`, `references`, which must exist under `art/style/`; provider settings stay with `style_guide_update`; returns the same view as `GET`: the guide, the palette's colours, references and other images in `art/style/` with URLs, and a sample prompt), `POST /api/assets/:id/normalise`, `GET /files/<path under art/>`. Tasks (Phase 5): `GET /api/tasks?status=a,b&assetId=` (rows with estimate, readiness, live claim, thumbnail), `POST /api/tasks` (create as `you`, `status` draft or queued), `GET /api/tasks/:id` (plus file URLs, the scope's frames before (snapshot) and now, linked requests, tagged history, dependencies), `PATCH /api/tasks/:id` (the brief, with `rev`; 409 when it changed), `POST /api/tasks/:id/queue | cancel | accept | reopen | answer | note | refs`, `POST /api/tasks/order { ids }`, `GET /api/tasks/estimate?ids=`. A refused move is a 400. `GET /api/status` adds `tasks: { waiting, queued }`. Phase 6: `POST /api/tasks/:id/markup` (annotations, `mask` / `paintover` PNG data URLs with `maskAt` / `paintoverAt`, `null` removes; with `rev`), `POST /api/tasks/:id/reject` (reverts to the baseline: the view plus `restored` and `warnings`), `GET /api/tasks/:id/preview` (what `task_get` shows, as data URLs), `GET /api/briefs` (canvases in use, direction presets, skeleton motions) and `POST /api/briefs` (the asset record and a `brief` task), `GET /api/assets/:id/rig` (each direction's start pose and still, the skeleton, the animations drawn from it; directions with no still are listed, not fatal), `POST /api/assets/:id/rig` (`{ poses, note }`, applied as `web_pose`, returns the frames to redraw), `POST /api/assets/:id/rig/preview` (as the pose request's, plus `draft`: an unsaved motion), `GET /api/skeletons/:id`, `POST /api/skeletons/:id/motions/:name` (a whole motion, replacing the old one; bones checked; returns the assets and animations drawn from it). File URLs carry `?v=<mtime>`.
 - **Client:** `web/app.js`, Preact + htm through an import map (`/vendor/*.mjs` served from `node_modules`), hash routing, polling for status.
 
 | Page | Purpose | Status |
@@ -998,11 +1010,13 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | Atlas preview | Reuses `preview.ts` | Not yet (open `exports/<id>/<id>.preview.html`) |
 | History | The latest 200 provenance entries, or an asset's (`#/history/<id>`, linked from the asset page), filtered by operation and text; ids are what `asset_revert` takes | Built (checked in a browser) |
 | Mask painter (`mask` request) | The raw frame at an integer zoom with a mask overlay: brush (size), erase (or Alt), whole sprite, invert, all, clear; overlay opacity; note; submit | Built (checked in a browser) |
-| Skeleton editor (`pose` request) | Each direction's still with its skeleton: drag joints, arrow keys to nudge, swap left and right, reset, play a motion on the unsaved pose; edited directions marked; note; save | Built (checked in a browser with real rest poses). Bone lengths and a keyframe timeline, in the original plan, aren't: `skeleton_animate` covers motions. Phase 6 makes it reachable from the Asset page and adds a keyframe strip. |
+| Skeleton editor (`pose` request) | Each direction's still with its skeleton: drag joints, arrow keys to nudge, swap left and right, reset, play a motion on the unsaved pose; edited directions marked; note; save | Built (checked in a browser with real rest poses). Bone lengths aren't editable: `skeleton_animate` and the keyframe strip cover motions. |
+| Joints (`#/rig/<asset>`, Phase 6) | **Edit joints** on a character: the skeleton editor without a request, saving at once (`web_pose`) and offering to queue a `pose` task per animation drawn from the old joints. Below it the **keyframe strip**: one motion, frame by frame on the pose on screen (key and contact marks), bone sliders that change or add a key at the selected frame, remove key, add a bone's track, frames, fps, mode, ground lock, copy as a new motion; Play uses the unsaved motion; Save replaces it on the skeleton and offers the redraw | Built (checked in a browser) |
 | Queue | Queued for Claude (drag or arrows to set the order; tick a batch, give a budget, see its estimate and copy the prompt), Waiting for you, Drafts, Finished | Built (checked in a browser) |
-| Task | Write and edit a task (kind, asset, scope, instructions, references, mode, cap, dependencies), queue or cancel it, read and write the thread. Once Claude has finished: the result, spend, linked requests, before/after frames, Accept, or Reopen with a note. A blocked task shows the question or plan and takes an answer. Phase 6 adds the visual tools and Reject → revert | Built (checked in a browser); Phase 6 to come |
-| New asset brief | Assets page: id, kind, canvas, directions, mirror, description, references, the animations wanted, policy. Creates the record now (free) and queues a `brief` task | Phase 6 |
-| Asset page additions | **New task** from the current animation / direction / stage, and the frame when playback is paused. The **Annotate**, **Mask** and **Paint** tools. **Edit joints** opens the skeleton editor | New task built; tools Phase 6 |
+| Task | Write and edit a task (kind, asset, scope, instructions, references, mode, cap, dependencies, a brief's animations), queue or cancel it, read and write the thread. The markup listed, **Mark up on the asset**, **Preview what Claude sees**. Once Claude has finished: the result, spend, linked requests, before and after (slider, onion skin, side by side, playing) with QA for the task's animation, Accept, Reopen with a note or with markup, or **Reject** (revert to the baseline, after a confirm). A blocked task shows the question or plan and takes an answer | Built (checked in a browser) |
+| New asset brief (`#/new-asset`) | id, kind, description, canvas (sizes in use first, then common ones), directions, mirroring, the animations wanted (name, frames, fps, beats or a skeleton motion), references (each a task reference or a style reference), mode and cap. Creates the record now (free) and queues (or drafts) a `brief` task | Built (checked in a browser) |
+| Asset page additions | **New task** from the current animation / direction / stage, and the frame when playback is paused. The markup tools beside V/H/Z: **Pin** (P), **Box** (R), **Arrow** (D, arrowhead optional), **Mask** (M), **Paint** (B), **Pick** (I); E or Alt erases. Mask and Paint switch to raw frames; onion skin shows both neighbours while painting; the style guide's palette as swatches. A side panel lists the numbered marks with their notes (a new mark's note takes the focus; Enter or Esc gives the keys back) and creates a task from them, or with `?task=` saves to that task or reopens it. **Edit joints** opens the joints page | Built (checked in a browser) |
+| Point it out / Look (`annotate`, `look` requests) | The asset viewer opened on the request's frame: Pin, Box and Arrow with notes, sent to Claude; or Claude's marks over the frames with its message, closed with Got it and an optional note. Read-only once answered | Built (checked in a browser) |
 | Inbox | Two lanes. **Waiting for you**: human requests, and tasks in `review` or `blocked`. **Queued for Claude**: queued and claimed tasks. Recent requests below | Built |
 | History additions | A Task column linking each entry to the task it was done for | Built |
 
@@ -1018,7 +1032,7 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | 3 | Skeleton format + editor, templates (`walk-8`, `run-6`, `idle`), `animate_from_skeleton`, `animate_from_keyframes`, skeleton overlay in QA | Two different characters share one walk animation and both pass QA | **Complete** (1 Nov 2026). Gate passed live, with two characters sharing one walk; `human_pose`, the skeleton editor and skeleton QA are built. `animate_from_keyframes` was built in Phase 1. |
 | 4 | Runtime cut-out skeletal animation via `@basementuniverse/animation`, normal maps, 2D → 3D proxy rotation | A cut-out character walks in a real game; a rotated character's directions line up | **Complete** (1 Nov 2026; confirmed 14 Nov). The cut-out half of the gate passed in a game. The rotation half was judged by eye on one live character: details and scale agree between directions, so the directions line up, but no style keeps a painted look, so `proxy` works and isn't the default (§9.2). `normal_map` has its `depth` method. Every step is built, tested and in the guide; what's left are ideas, not gaps. |
 | 5 | Task queue: the task format (§6.7), `task_*` tools, the `complete-queued-tasks` prompt, Queue and Task pages, New task from the Asset page, Request changes → task, cost estimates, per-run and per-day budgets | Tasks queued in `atelier web` with no conversation running are done by one prompt, within its budget; one is accepted, one reopened and finished in a second run | **Built** (14 Nov 2026). Every step, offline-tested (13 task tests, 360 in all) and the pages checked in a browser. The gate needs a live run with Claude and provider credit. |
-| 6 | Visual tasks: annotations, masks and paint-overs on frames, `edit_image { paintover }`, pose and motion tasks, the new-asset brief, before/after review with one-click revert, `human_annotate`, `annotate_frames` | A paint-over fix, a pose change and a brief with a reference image, queued and done with no words beyond the prompt, then accepted (or reverted) in the web app | Scoped |
+| 6 | Visual tasks: annotations, masks and paint-overs on frames, `edit_image { paintover }`, pose and motion tasks, the new-asset brief, before/after review with one-click revert, `human_annotate`, `annotate_frames` | A paint-over fix, a pose change and a brief with a reference image, queued and done with no words beyond the prompt, then accepted (or reverted) in the web app | **Built** (15 Nov 2026). Every step, offline-tested (11 more tests, 371 in all) and every page checked in a browser. The gate, and the live paint-over comparison of OpenAI and Ludo, need a live run with Claude and provider credit. |
 | 7 | MCP Apps: host check, `ui://` resources and their build, frame viewer, candidate picker, review card, queue plan, spend meters, export preview; text fallback kept | Variations picked, reviewed and previewed inline in Claude Desktop with no browser; the same flow still works where widgets don't render | Scoped |
 
 ### The Phase 1 gate (passed 1 Nov 2026)
@@ -1087,7 +1101,7 @@ Estimates were good on all eight live views, so the editor is a small one: dragg
 Today there are three ways to drive Atelier:
 
 1. **You → Claude, in words.** Anything that costs money or needs judgement starts with a message, which Claude turns into tool calls. Claude writes the prompt, picks the provider and settings, normalises, runs QA and reports back, one conversation at a time.
-2. **Claude → you, through requests.** `human_pick`, `human_review`, `human_mask` and `human_pose` write a `hum_…` row and return a URL. Claude opens it in the built-in browser and calls `job_wait`. The person submits, and the server applies the result. Only Claude can start one of these: the mask painter and the skeleton editor can't be reached any other way.
+2. **Claude → you, through requests.** `human_pick`, `human_review`, `human_mask` and `human_pose` write a `hum_…` row and return a URL. Claude opens it in the built-in browser and calls `job_wait`. The person submits, and the server applies the result. Only Claude can start one of these: the mask painter and the skeleton editor can't be reached any other way. (Phase 6 changed this: see below.)
 3. **You → files, directly.** The Asset and Style guide pages change the pivot, baseline, attachment points, fps, mode, contacts, status and style wording, and can re-normalise and run QA. All of that is free, immediate and recorded in provenance, with or without a conversation (`atelier web`).
 
 **What's missing:**
@@ -1142,6 +1156,19 @@ Today there are three ways to drive Atelier:
 **Gate:** On a scratch project, with no conversation running, queue three tasks in `atelier web`: a regenerate with notes, an animation to add, and a `plan` task. One "complete queued tasks" prompt with a budget does the first two within it and writes a plan for the third. You accept one result and reopen the other with a note, and a second run finishes it. Every generation in History links to its task.
 
 ### Phase 6: visual tasks
+
+**Built 15 Nov 2026.** All six steps below, with these choices made while building (§2 "Visual tasks"):
+
+- **Markup lives in the asset viewer.** There's no separate annotation editor: the viewer's tools gained Pin, Box, Arrow, Mask, Paint and Pick, so markup has the same zoom, pan, playback and onion skin. With no task it makes one (scope from the marked frames); `#/asset/<id>?task=<id>` saves to that task, or reopens it when it's in review. `MaskPainter` (the `mask` request) and the asset viewer share the paint-layer code (`makeLayer`, `strokeLayer`, `fillMask`, `maskDataUrl`) rather than one component, since the request page has a fixed zoom and no playback.
+- **Masks and paint-overs are on raw frames,** whatever the scope's stage, because `edit_image` changes raw frames. Picking Mask or Paint switches the viewer to raw on the same frame. One of each per task; painting another frame moves it there after a confirm.
+- **`edit_image { paintover }`** lays the paint over the frame (alpha over), grows the painted area by `grow` px into the mask (default about 3% of the longer side, at least 2), joins a given mask, and adds a sentence to the prompt asking for the area to be redrawn cleanly in the sprite's style with the paint's shapes and colours. Which provider keeps the style better, and the right grow, are open until a live run (§14).
+- **Joints and motions** are edited on `#/rig/<asset>`: the skeleton editor (`PoseEditor`, no longer tied to a request) and the keyframe strip. Saving applies at once (`web_pose`, `web_motion`, untagged), and the redraws are queued as `pose` tasks, one per animation, only when you click **Queue the redraw**. The strip shows linear values on its sliders; the server eases them as before. A slider's range covers its track's values, since angles can pass ±180.
+- **New asset** creates the record with `Project.createAsset` and a `brief` task (`brief.animations`), task references in `refs/`, style references in `art/style/refs/` (`attachments.styleReferences`). Everything is validated before the asset is created, so a refused brief leaves nothing behind.
+- **Reject** reverts each distinct baseline generation, sets the task `cancelled` with `result.reverted` and a thread entry, and lists what it couldn't put back: parts with no generation (imported or hand-made frames), what a generation also restored outside the scope, and animations the task added.
+- **`human_annotate` and `annotate_frames`** are request kinds `annotate` and `look`, both answered on the asset viewer. `annotate_frames { fromQa }` boxes the stray specks `qa_report` finds (exact positions, from `visibleStrays`), and the sprite on the first flagged frame of a part with another warning.
+- **File URLs are versioned** (`?v=<mtime>`), so a frame changed by Reject, a re-normalise or a run shows without reloading the page.
+
+**Not live-tested yet:** the gate below, and the paint-over comparison in step 2.
 
 **Steps:**
 
@@ -1236,6 +1263,7 @@ Today there are three ways to drive Atelier:
 - Palette enforcement for painted styles: `warn` is probably right; `quantise` is better suited to pixel art.
 - Replicate: what the safety filter's dropped layers hold (§9.4). The ledger's prices haven't been compared with the billing page.
 - ~~Tasks (Phase 5): files or DB rows; attachments checked in; the default `policy.mode`; whether Request changes with nobody waiting always makes a task.~~ Decided when building (§2 "Tasks"): files, attachments checked in, `auto`, always. Revisit the attachments if paint-overs turn out large.
+- Paint-overs (Phase 6): which of OpenAI and Ludo keeps the style when redrawing a paint-over, and how far the mask should grow (default about 3% of the frame, `grow` to change it). Needs a live run.
 - MCP Apps (Phase 7): which Claude surfaces is Atelier used from (Desktop chat, Desktop's Code mode, other sessions)? Widgets only help where they render. Step 1 answers this.
 - MCP Apps: build the `ui://` documents when serving them, or with an esbuild step? Do data-URL images and inlined module scripts pass Claude's sandbox CSP?
 

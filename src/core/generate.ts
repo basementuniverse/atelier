@@ -20,6 +20,7 @@ import type { Providers } from '../providers/registry.js';
 import { OpenAIClient } from '../providers/openai.js';
 import type { ImageRequest } from '../providers/provider.js';
 import { blank, decode, encode } from '../image/raw.js';
+import { paintoverEdit } from '../image/markup.js';
 import { readPaletteFile, hex } from '../image/palette.js';
 import { readReferences, readStyleReferences } from './references.js';
 import { largestSource, proxyRotation, type ProxyOptions } from './proxy.js';
@@ -275,6 +276,10 @@ export async function editImage(
     prompt: string;
     /** PNG path (project-relative), white = area to change */
     mask?: string;
+    /** RGBA PNG path (project-relative), the frame's size: rough paint to redraw cleanly */
+    paintover?: string;
+    /** px the paint-over's area grows by to make the mask (default ~3% of the frame) */
+    grow?: number;
     reference?: string;
     n?: number;
     provider?: ProviderName;
@@ -286,9 +291,24 @@ export async function editImage(
   const frame = opts.frame ?? 1;
   const file = project.listFrameFiles(asset.id, 'raw', opts.animation, opts.direction)[frame - 1];
   if (!file) throw new Error(`No raw frame ${frame} at ${opts.animation}/${opts.direction}`);
-  const image = fs.readFileSync(file);
-  const read = (f?: string) => (f ? fs.readFileSync(path.resolve(project.root, f)) : undefined);
+  const read = (f?: string) => {
+    if (!f) return undefined;
+    const abs = path.resolve(project.root, f);
+    if (!fs.existsSync(abs)) throw new Error(`No file ${f}`);
+    return fs.readFileSync(abs);
+  };
+  let image: Buffer = fs.readFileSync(file);
   let mask: Buffer | undefined = read(opts.mask);
+  let prompt = opts.prompt;
+  let painted = '';
+  if (opts.paintover) {
+    // the paint goes into the image, and its area (grown a little) is what may change
+    const p = await paintoverEdit(image, read(opts.paintover)!, { grow: opts.grow, mask });
+    image = p.image;
+    mask = p.mask;
+    painted = ` (paint-over, mask ${Math.round(p.coverage * 100)}%, grown ${p.grow}px)`;
+    prompt = `${opts.prompt}\nThe image has rough paint strokes laid over the sprite in the editable area. Redraw that area cleanly in the sprite's own style, line work and shading, keeping the shapes, placement and colours the paint shows. Leave the rest of the sprite exactly as it is.`;
+  }
   if (mask && provider instanceof OpenAIClient) mask = await openaiMask(image, mask);
   const n = Math.max(1, Math.min(4, opts.n ?? 1));
   return runOp(project, providers, {
@@ -302,12 +322,12 @@ export async function editImage(
         : { stage: 'raw', animation: opts.animation, direction: opts.direction, frame: frame - 1 },
     timeoutSec: opts.timeoutSec ?? 180,
     estimate: provider instanceof OpenAIClient ? provider.estimate(n) : undefined,
-    note: `${opts.animation}/${opts.direction}#${frame}: ${opts.prompt}`,
+    note: `${opts.animation}/${opts.direction}#${frame}${painted}: ${opts.prompt}`,
     submit: () =>
       provider.editImage!({
         image,
         size: workingSize(project, asset),
-        prompt: opts.prompt,
+        prompt,
         mask,
         reference: read(opts.reference),
         n,
