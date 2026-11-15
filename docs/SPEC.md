@@ -8,7 +8,7 @@ Status as of 15 Nov 2026: **Phases 0–4 complete, including their gates. Phases
 
 **Reference images, built 15 Nov 2026:** references as assets of kind `reference` (art direction, never exported); `reference_create`, `reference_extract` (boxes, a mask or a task's marks, with an optional paid clean-up), `reference_generate` (variations, a turnaround, poses or anything else, as separate images or one sheet cut into figures) and `reference_list`; `ref:<asset>[/<label>]` wherever a tool takes references; standing `references` on an asset; `extract_objects { into: 'references' }`; a `reference` task kind; and in the web app a References section, New reference, **Cut out** from boxes or a mask, the Images and Drawn from cards, and references picked in New asset. 382 offline tests; the pages checked in a browser. §12 "Reference images" has the details.
 
-**Scoped, not started:** Phase 7 (MCP Apps: widgets inline in the conversation).
+**Scoped, not started:** Phase 10 (MCP Apps: widgets inline in the conversation), and Phases 7–9 (3D, scoped 15 Nov 2026 after a feasibility study): 8, 3D models of sprites rendered at the game's exact camera in any number of directions; 9, 3D motions from a library shared by every game, projected into any direction; 10, animated 3D characters. §12 "3D: feasibility study" has the findings, §6.8 the formats.
 
 This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–6 are built so far, and the plan for the rest. For installing and configuring Atelier, see [SETUP.md](./SETUP.md); for using it, see [the guide](./guide/README.md).
 
@@ -45,6 +45,7 @@ A companion web app is served from the same process. It handles the steps that n
 - A general image editor. The web app has narrow tools only: pick, pose, mask, crop, pivots.
 - Multi-user or cloud hosting. Atelier is local, single user and bound to `127.0.0.1`.
 - Isometric projection. The user's games are top-down 3/4 view, occasionally side view (platformers) or abstract (card or tile games).
+- A 3D modelling tool. Phases 7–9 use 3D models and motions as stand-ins for drawing: the web app generates, fits, checks and renders them, and places simple boxes; real modelling stays in Blender.
 
 ---
 
@@ -538,6 +539,82 @@ art/tasks/tsk_…/
 
 **Why files and not the DB** (decided 14 Nov 2026): a task is art direction, like `reviewNotes`. It's worth keeping in git next to what was made from it. The DB is gitignored and holds operational state that can be rebuilt or lost. A queue of a few dozen small JSON files is cheap to list.
 
+### 6.8 Views, models and motions (Phases 7–9, designed but not built)
+
+```
+art/motions/<id>.json                 3D motions this game uses: its own, or copied from the library when first used
+art/assets/<id>/models/<genId>.glb    3D models of the asset: generated, or built from primitives in the web app
+$ATELIER_LIBRARY_DIR/motions/<id>.json  motions shared by every game on this machine (default ~/.local/share/atelier/library/)
+```
+
+Renders aren't stored: the same model and view give the same pixels, so they're rebuilt when needed. Renders sent to a provider go to `sources/` with the request, as every input does.
+
+#### The view (`style.view`)
+
+The game's camera, as numbers. Today the projection is a word (`three-quarter`) that each provider maps to its own camera, and the skeleton turns it into a pitch (§6.6 step 4). Phases 7–9 render and project in 3D, so the angle has to be exact and shared:
+
+```json
+"view": { "pitch": 35, "mode": "orthographic", "fov": 30, "directions": "compass-8" }
+```
+
+- **`pitch`** is how far the camera looks down from level, in degrees. The default comes from `projection`: side 0, three-quarter 30, top-down 50, the numbers §6.6 already uses, so existing motions project exactly as before.
+- **`mode`** is `orthographic` (the default: sprites have no perspective) or `perspective`, with `fov` (vertical, degrees) and the camera far enough back to frame the model.
+- **Yaw** is how far a figure is turned from facing the camera, positive towards facing screen-right: `s` 0, `se` 45, `e` 90, `n` 180, `w` −90. That is Ludo's camera rotation mapping as found live (§9.2), so the two agree.
+- **Two new direction presets**, since `sprite` takes free-form names: `compass-16` (`s ssw sw wsw w …`) and `yaw-32` (`y000 y011 y023 … y349`: 11.25° steps named by whole degrees). Mirroring maps a yaw θ to −θ, as `{ e: w }` does today.
+- **Measured, not described.** `model_fit_view` finds the pitch an image was drawn at (§12 Phase 7 step 5). Fitted on a few of a game's assets, it gives `style_guide_derive` a `pitch` to propose.
+
+#### Models (`asset.model`)
+
+A 3D stand-in for an asset. Stored as GLB with +Y up, the asset's front facing +Z (direction `s`), and the ground at y = 0 under the pivot.
+
+```json
+"model": {
+  "file": "models/gen_….glb", "source": "fal:trellis-2", "fromHash": "…",
+  "front": { "yaw": 12 },
+  "fit": { "direction": "s", "pitch": 41, "yaw": 3, "scale": 0.82, "offset": [0, -3], "iou": 0.94 },
+  "primitives": null,
+  "rig": null
+}
+```
+
+- **`front.yaw`** turns the model so its front faces `s`. Generators don't agree on which way is forward: in Phase 4 one model came back a quarter-turn round (§9.2).
+- **`fit`** is the view the source image was drawn at, with the silhouette IoU it reached.
+- **`primitives`** is set when the model was built from boxes, cylinders and spheres on the Model page (§12 Phase 7 step 6) rather than generated. The GLB is rebuilt from it.
+- **`rig`** (Phase 9) is the skeleton a provider put in the GLB, and its map to the humanoid bones below.
+- The `proxy` record (§6.3) becomes a model with `source: 'ludo'`.
+- **Checked in, like `depth/`,** because it was paid for and every later render depends on it. Generated GLBs run to several MB (Ludo's were 6.6–7.3 MB), so that's an open question (§14).
+
+#### Motions (`art/motions/<id>.json`, and the library)
+
+3D bone rotations over time, for any humanoid.
+
+```json
+{
+  "version": 1,
+  "id": "sword-slash",
+  "name": "Sword and shield slash",
+  "bones": "vrm-humanoid",
+  "fps": 30, "frames": 28, "loop": false,
+  "contacts": { "leftFoot": [[0, 27]], "rightFoot": [[0, 10], [18, 27]] },
+  "root": { "inPlace": true, "translation": [[0, 0.98, 0], "…"] },
+  "rotations": { "hips": [[0, 0, 0, 1], "…"], "spine": ["…"], "leftUpperArm": ["…"] },
+  "source": { "kind": "mixamo", "file": "Sword And Shield Slash.fbx", "license": "Mixamo: use in games; the files mustn't be redistributed", "redistributable": false },
+  "tags": ["attack", "melee"]
+}
+```
+
+- **Bones are VRM 1.0 humanoid bones** (`hips`, `spine`, `chest`, `neck`, `head`, `leftUpperLeg`, `leftLowerLeg`, `leftFoot`, `leftUpperArm`, …; 15 required, up to 55 with fingers). Rotations are local quaternions in VRM's *normalised* space, where every bone's rotation is identity in a T-pose facing +Z with +Y up. A motion then doesn't depend on any one rig's bone axes: retargeting copies rotations, and only the lengths come from the character. It's the convention three-vrm and VRM Animation (`.vrma`) use, and maps to it from Mixamo, Unity, Unreal and SMPL are published.
+- **Samples, not keys,** at `fps`. Motion capture is dense anyway, and samples keep importing exact. A second of body motion is about 25 KB at 4 decimals.
+- **`root.translation`** is in hip heights, so a jump scales to the character. `inPlace` strips forward travel, which is kept separately for root motion.
+- **`contacts`** are frame ranges with a foot planted. They're detected on import from the foot's height and speed, and can be edited. When an animation is drawn from the motion they become its `contacts`.
+- **Why JSON and not a standard file as the store.** BVH has an Euler order per joint and no rest convention, and FBX is binary and proprietary: both are import formats only. VRMA is the right standard, but it's binary glTF, so it diffs badly and every edit needs a writer. JSON matches the skeleton files (§6.6) and goes through zod like everything else. VRMA is still supported both ways, so a motion can leave Atelier.
+- **The library** is shared by every game on the machine. A project looks an id up in `art/motions/` first, then in the library. Using a library motion copies it into `art/motions/`, so a game repo is reproducible on its own; the copy keeps `source`.
+- **Licences travel with the motion.** `redistributable: false` (Mixamo) means the file mustn't be published, for example in a public repo. Exports are frames, never motion files, so a shipped game carries none of them.
+
+#### A 3D body per character (`asset.rig.body`)
+
+Bone lengths and offsets in 3D, in the frame's pixels, alongside the 2D rest poses Phase 3 already keeps: `{ source: 'rest' | 'sam3d' | 'model', lengths: { <bone>: px }, offsets: { shoulders, hips, … } }`. From the rest poses, the front view gives widths, the side view gives forward offsets, and both give heights after undoing the pitch (§6.6). SAM 3D Body can estimate it from one still instead, and in Phase 9 it comes from the rigged model. The humanoid template fills in whatever is missing.
+
 ---
 
 ## 7. Frame processing (as built)
@@ -998,8 +1075,21 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 
 | Phase | Tool | Notes |
 | --- | --- | --- |
-| 7 | widgets on existing tools | `_meta.ui.resourceUri` on `contact_sheet`, `normalise_frames`, `preview_gif`, `qa_report`, `generate_variations`, `human_pick`, `human_review`, `task_list`, `usage_report`, `usage_balance`, `export_asset`. Their text and image content stays as it is (§12, Phase 7). |
-| 7 | app-only tools | `_meta.ui.visibility: ["app"]`, so they're hidden from the model and only widgets call them. `ui_frames` returns frames as data URLs for a scope, chunked. `ui_request_submit` is the same as `POST /api/requests/:id`. `ui_tasks_select` sets the order and selection for a run. `ui_state` lets a widget check whether what it shows has been superseded. |
+| 7 | `generate_model` | Paid. An asset's image (the larger original behind a canvas still, background removed) → a GLB in `models/` and `asset.model`, through `provider`: fal (`trellis-2`, `hunyuan3d`, `sam3d`) or Ludo (`prop`, `hero`). `backImage` for a back view. |
+| 7 | `model_fit_view` | Free. Finds the yaw, pitch, scale and offset the source was drawn at (§12 Phase 7 step 5), seeded by SAM 3D's pose when it made the model. Returns the render over the source and the IoU. |
+| 7 | `render_model` | Free. Any view and yaw, any passes (colour, lit, depth, normals, mask, parts), returned as images; `save` writes them as raw frames. |
+| 7 | `generate_rotation { method: 'model', output }` | `direct`, `pixel` or `redraw` (§12 Phase 7 step 7), in any direction preset including `yaw-32`, with one scale for every direction. `direct` and `pixel` are free after the model. |
+| 7 | `human_model` | A `model` request: opens the Model page on an asset (check the fit, set the front, the box editor). `job_wait` returns what was saved. |
+| 7 | `normal_map { method: 'model' }` | Normals rendered from the model at each direction's view. |
+| 8 | `motion_list` / `motion_get` | Free. The library's and the project's motions with source and licence; a sheet of a mannequin from four directions. |
+| 8 | `motion_import` | Files (BVH, FBX, GLB, VRMA, SMPL-H) are free; `meshy: <action_id>` is one paid animation call. `into: library \| project`. |
+| 8 | `motion_edit` | Free. Trim, loop (cross-fade the seam), mirror, speed and resample, in place, tags. |
+| 8 | `body_estimate` | A character's 3D body (§6.8) from its rest poses (free) or SAM 3D Body (paid). |
+| 8 | `motion` on `animate_from_skeleton`, `skeleton_render_guides`, `export_cutout`, `animate_transfer_motion` | A 3D motion id where a skeleton motion's name goes today. |
+| 9 | `rig_model` | Auto-rig the asset's model with Meshy, Tripo or Ludo, mapped to VRM humanoid bones (`model.rig`). |
+| 9 | `animate_from_model` | Library motions on the rigged model, per direction: `direct`, `pixel`, `video` (Ludo's transfer motion) or `keypoints` (PixelLab). |
+| 10 | widgets on existing tools | `_meta.ui.resourceUri` on `contact_sheet`, `normalise_frames`, `preview_gif`, `qa_report`, `generate_variations`, `human_pick`, `human_review`, `task_list`, `usage_report`, `usage_balance`, `export_asset`. Their text and image content stays as it is (§12, Phase 10). |
+| 10 | app-only tools | `_meta.ui.visibility: ["app"]`, so they're hidden from the model and only widgets call them. `ui_frames` returns frames as data URLs for a scope, chunked. `ui_request_submit` is the same as `POST /api/requests/:id`. `ui_tasks_select` sets the order and selection for a run. `ui_state` lets a widget check whether what it shows has been superseded. |
 
 ---
 
@@ -1038,6 +1128,9 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | History additions | A Task column linking each entry to the task it was done for | Built |
 | References (Assets page, `#/new-reference`) | Assets split into game assets and **References and mockups**. **New reference** uploads images (free), optionally split as a sheet | Built (checked in a browser) |
 | Reference and asset page additions | On a reference or scene: the **Images** card (each image's `ref:` name, labels editable on references, the assets drawn from it), **Cut out** in the markup panel (boxes on the raw image, or the mask, into a new reference, free), New task as kind `reference`, **New asset from this**; geometry, animation, QA and status are hidden on references. On other assets: the **Drawn from** card (standing references with thumbnails; add a reference or one image of it; remove). New asset lists the library to pick from (all of one, or single images) | Built (checked in a browser) |
+| Model (`#/model/<asset>`, also the `model` request) | The asset's model in an orbit view. **Game view** snaps to `style.view`. A ring of thumbnails, one per direction, rendered live. The source sprite over the render at its fitted view (onion skin or difference) to judge the fit. Front (yaw zero), scale and ground handles. **Render directions** (free) and **Redraw** (queues a task). **Box editor**: boxes, cylinders and spheres placed over the fitted view, snapping to each other and the ground | Phase 7 |
+| Motions (`#/motions`) | The library's and the project's motions, with tags, source and licence. A 3D preview on a mannequin, and on a chosen character's projected skeleton in each direction. Trim, loop, mirror and speed. Drop BVH, FBX, GLB or VRMA files to import | Phase 8 |
+| Asset page additions (3D) | A **Model** card (thumbnail, source, fit IoU, Open). The joints page's motion picker lists 3D motions too | Phases 7–8 |
 
 ---
 
@@ -1052,7 +1145,10 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | 4 | Runtime cut-out skeletal animation via `@basementuniverse/animation`, normal maps, 2D → 3D proxy rotation | A cut-out character walks in a real game; a rotated character's directions line up | **Complete** (1 Nov 2026; confirmed 14 Nov). The cut-out half of the gate passed in a game. The rotation half was judged by eye on one live character: details and scale agree between directions, so the directions line up, but no style keeps a painted look, so `proxy` works and isn't the default (§9.2). `normal_map` has its `depth` method. Every step is built, tested and in the guide; what's left are ideas, not gaps. |
 | 5 | Task queue: the task format (§6.7), `task_*` tools, the `complete-queued-tasks` prompt, Queue and Task pages, New task from the Asset page, Request changes → task, cost estimates, per-run and per-day budgets | Tasks queued in `atelier web` with no conversation running are done by one prompt, within its budget; one is accepted, one reopened and finished in a second run | **Built** (14 Nov 2026). Every step, offline-tested (13 task tests, 360 in all) and the pages checked in a browser. The gate needs a live run with Claude and provider credit. |
 | 6 | Visual tasks: annotations, masks and paint-overs on frames, `edit_image { paintover }`, pose and motion tasks, the new-asset brief, before/after review with one-click revert, `human_annotate`, `annotate_frames` | A paint-over fix, a pose change and a brief with a reference image, queued and done with no words beyond the prompt, then accepted (or reverted) in the web app | **Built** (15 Nov 2026). Every step, offline-tested (11 more tests, 371 in all) and every page checked in a browser. The gate, and the live paint-over comparison of OpenAI and Ludo, need a live run with Claude and provider credit. |
-| 7 | MCP Apps: host check, `ui://` resources and their build, frame viewer, candidate picker, review card, queue plan, spend meters, export preview; text fallback kept | Variations picked, reviewed and previewed inline in Claude Desktop with no browser; the same flow still works where widgets don't render | Scoped |
+| 7 | 3D models and views: the game's camera as numbers (`style.view`); one renderer (three.js) for the web app and for headless renders; image → 3D through fal (TRELLIS.2, Hunyuan3D, SAM 3D Objects) beside Ludo; fitting a model to the view its sprite was drawn at; the Model page (orbit, game view, direction ring, box editor); renders into any number of directions (direct, pixelated or redrawn); normals from the model | The baler re-angled to the Recycling Centre's camera and accepted next to the original; one car image → 32 directions that agree in shape and size, driven round the game | Scoped (feasibility study 15 Nov 2026) |
+| 8 | 3D motions: the motion format and a library shared by every game; importers (BVH, FBX, glTF/VRMA, Meshy's library, SMPL-H); a 3D body per character; projection to PixelLab's keypoints with depth order; cut-outs from 3D motions; a mannequin video for Ludo's transfer motion; the Motions page | `hero` and the goblin each get a library walk and a slash across the body in 8 directions, drawn by PixelLab and passing QA; a painted character gets the slash through Ludo; a cut-out of the slash plays in the game | Scoped |
+| 9 | Animated 3D characters: character → model → auto-rig (Meshy, Tripo, Ludo); library motions played on the rigged model locally; frames per direction (direct for pre-rendered and pixel styles, or the character's own render as Ludo's motion video); normals per frame; quadrupeds | A pre-rendered (or pixelated) character with walk, run and an attack in 8 directions, normals included, plays in the game; a quadruped walks | Scoped |
+| 10 | MCP Apps: host check, `ui://` resources and their build, frame viewer, candidate picker, review card, queue plan, spend meters, export preview; text fallback kept | Variations picked, reviewed and previewed inline in Claude Desktop with no browser; the same flow still works where widgets don't render | Scoped |
 
 ### The Phase 1 gate (passed 1 Nov 2026)
 
@@ -1215,7 +1311,153 @@ Asked for after Phase 6: split reference images into layers, cut props or charac
 
 **Not live-tested yet:** how well OpenAI and PixelLab keep a character across a turnaround and poses from one cut-out, whether sheets come back with figures apart often enough to split, and the redraw clean-up on a partly hidden object.
 
-### Phase 7: MCP Apps (interactive widgets)
+### Ideas noticed while scoping 5–7
+
+- **Standing direction notes.** Notes pinned to an asset or to the style guide ("the staff is always in his right hand") that go into every prompt for it. Accepting a task could offer to keep its lesson as one.
+- **Task templates.** Saved instructions you reuse, such as "our walk: 8 frames, contacts 0 and 4, these beats".
+- **Unattended runs.** The prompt run nightly with a budget, by a scheduled Claude session that can reach the local server or by Claude Code's non-interactive mode behind an `atelier work` command. Results wait in the Queue for review.
+- **Run now** in the web app, for tasks that need no judgement (a masked edit with its instruction written), through `runOp` with no Claude involved. Only once the per-day budget is in place.
+- **Browser notifications** (the Notification API) when a task reaches `review` or `blocked` while the web app is open.
+- **QA → task.** A "fix this" button next to each `qa_report` issue on the Asset page, which queues a task scoped to the flagged frames with the issue as an annotation.
+- **Elicitation.** MCP elicitation for small confirmations, such as a budget. Hosts support it unevenly, so nothing should depend on it.
+
+### 3D: feasibility study (15 Nov 2026)
+
+Asked for on 15 Nov 2026 as two "moonshots":
+
+1. **3D skeletal animation for 2D sprites.** Motions in 3D, from an offline library shared by every game (and per game), projected through the game's camera into any of 4 or 8 directions, perhaps with a simple 3D body round them as a template for drawing.
+2. **3D models from sprites.** Detect a sprite's perspective, fit a simple 3D model (cuboids, for the Recycling Centre's baler), texture it, rotate it in the web app, then render it down or redraw it from the render. The Recycling Centre's cars need 32 directions that agree in shape and size, which redrawing directions one by one hasn't managed. A model would also give relighting and normal maps.
+
+**Verdict: both are feasible now, in most of what was asked.** Almost every hard part is already a hosted model or something Atelier has built. Each feature has one part that is a real research risk:
+
+| Part | Feasible? | How |
+| --- | --- | --- |
+| A motion library shared by every game | Yes, plain engineering | JSON motions on VRM humanoid bones (§6.8), imported from BVH, FBX and glTF/VRMA. Sources with usable licences exist (below). |
+| Projecting a 3D motion into any direction | Yes, and it slots into what's built | It replaces §6.6's side-view-only motions with real 3D: arms swing across the body, the body turns, depth order changes mid-swing. The output is the same 18 keypoints PixelLab's `/animate-with-skeleton-v3` already draws from, which passed the Phase 3 gate. |
+| A body round the skeleton as a drawing template | Yes for painted styles; to be tried | A mannequin rendered from the motion, sent as the `video` of Ludo's transfer motion (built, §9.2), which accepts a video URL instead of a preset. For pixel art the keypoints route is better. |
+| Image → 3D model | Yes: hosted and cheap | TRELLIS.2, Hunyuan3D, Tripo, Meshy and SAM 3D on fal.ai, plus Ludo's `prop` and `hero` (built). $0.02–1.10 a model. |
+| Detecting the sprite's perspective | Yes | SAM 3D Objects returns the object's rotation, translation and scale relative to the camera, and the camera pose. Without it, fitting by rendering and comparing silhouettes is local and free; Atelier's `measureYaw` already does the yaw half. |
+| A simple model made of primitives | Partly | Fitting primitives to a single image automatically isn't solved and hosted. PrimitiveAnything (Tencent, SIGGRAPH 2025, open source) fits primitives to a *mesh*, and Hunyuan3D-Part segments a mesh into parts with boxes, but both are self-hosted only. The practical route: generate a mesh (more faithful than boxes anyway), and offer a box editor in the web app for hard-surface props where simple, exact geometry is wanted. |
+| Rotating it in the web app | Yes | three.js through the import map, as Preact is loaded: no build step. |
+| Rendering it down directly | Yes | Exact silhouettes and one scale for every direction, which is exactly the cars' problem. It looks 3D: right for `prerendered-3d`, and for pixel art after `pixelate` and the palette (pre-rendered sprites are a classic route). Phase 4 found that 3D renders don't keep a painted look. |
+| Redrawing from the render in the game's style | **The research risk** | Edit models now take structure as input. Qwen-Image-Edit-2511 (on Replicate, already a provider) takes several images, and depth, edge and keypoint maps; OpenAI's edit model takes several images. Whether 32 redrawn directions stay consistent with each other is untested. Mitigations: redraw at low strength, several directions in one image, and QA of each redraw's silhouette against its render. |
+| Relighting and normal maps | Yes | A normal pass from the model is exact for rendered frames, and close for redrawn ones (checked by silhouette first). |
+
+A cheaper, 2D-only option for re-angling a single sprite like the baler should be compared first: camera-angle LoRAs for Qwen-Image-Edit change a picture's camera by prompt (fal: `fal-ai/qwen-image-edit-2511-multiple-angles`, 96 camera positions; the 2509 version is $0.035 a megapixel). There's no model and no guarantee between directions, but it's one call.
+
+**What's new since Phase 4.** Phase 4's proxy rotation used Ludo's Directional Sprites, where Ludo renders and styles the model: 8 named directions, Ludo's cameras (`low` was the closest to a three-quarter sprite) and styles that repaint the art. Phases 7–9 keep the model and **render it in Atelier**: any yaw (32 directions are no harder than 8), the game's exact pitch, orthographic or perspective, one scale for every direction, depth and normals for free, and a choice of what happens to the render afterwards.
+
+**Motion sources** (checked 15 Nov 2026):
+
+| Source | What | Licence | Use |
+| --- | --- | --- | --- |
+| CMU Graphics Lab | About 2,600 mocap clips (BVH, ASF/AMC, C3D) from 144 subjects | Free for research and in commercial products; the data itself mustn't be resold, even converted | Library seed: walks, runs, jumps, fights, gestures. Raw: clips need trimming and looping. |
+| Mixamo (Adobe) | Thousands of clips, FBX, on any uploaded rig | Free; fine in games; the raw files mustn't be redistributed | The personal library (`redistributable: false`). |
+| Rokoko free pack | 16 walk and run cycles, with fingers | Cleared for personal and commercial use | Library seed. |
+| Meshy animation library | About 700 presets (ids 0–696) through the API, with a JSON catalogue | Meshy's output terms | Rig a mannequin once ($0.20 on fal; 5 credits direct), then each clip is $0.12–0.14 on fal (3 credits direct), up to 10 per call; the bone tracks of the animated GLB are imported. Meshy also has text to motion. |
+| HY-Motion 1.0 (Tencent, Dec 2025) | Open text → motion model, SMPL-H output, 200+ motion categories | Open weights; check its licence for commercial use | Self-hosted only (about 24 GB VRAM), so a later, optional sidecar. |
+| SFU, Bandai Namco research sets | Mocap | Research or non-commercial only | Not used. |
+
+**Image → 3D providers** (checked 15 Nov 2026):
+
+- **On fal.ai:** TRELLIS.2 (Microsoft, MIT weights, PBR textures), about $0.30 a model. Hunyuan3D v2, $0.16. SAM 3D Objects, $0.02 a call, returning a GLB, a Gaussian splat and, per object, a rotation (quaternion), translation, scale and the camera pose. Tripo P2, about $1.10. Meshy's rigging, $0.20, plus $0.12 a clip.
+- **Directly:** Meshy has image to 3D, rigging with a choice of skeleton templates (Mixamo, Unity Humanoid, Unreal's mannequin and others; the model must be textured and face +Z) and its animation library. Tripo rigs bipeds, quadrupeds, hexapods, octopods, birds, serpents and aquatic creatures, with 100+ presets. Ludo (built): `prop` 4 credits, `hero` 15, rigging 1.
+- **fal is the one new adapter worth adding.** One key and one queue API cover TRELLIS.2, Hunyuan3D, SAM 3D, Tripo, Meshy's rigging and the angle LoRAs, so separate Meshy and Tripo adapters can wait until something only their own APIs do is needed.
+
+**`@basementuniverse/camera-3d`** (read 15 Nov 2026). Its parameters (position, target, up, `fov`, `mode` perspective or orthographic) are the right shape for `style.view`, so a game that draws with it and Atelier could share one camera. Its maths needs fixing before anything depends on it:
+
+- `project()` divides by the clip-space z instead of w. `@basementuniverse/vec` matrices are row-major and `mulv` is M·v, so the perspective matrix as written is the transpose of the usual one. Perspective depth comes out about one world unit off, and the orthographic projection, which should divide by w = 1, is distorted by depth.
+- The orthographic box scales its height by the aspect ratio as well as its width.
+- `screenToWorld` mirrors x relative to `project()`.
+
+Atelier keeps its own projection in `core/view.ts`, tested against three.js, with a test that `camera-3d` agrees with it once fixed.
+
+### Phase 7: 3D models and views
+
+**Steps:**
+
+1. **Spike, by hand, before building** (about half a day, a few dollars). Write down what's found under this phase, as the provider runs were in §9.
+   - The baler (painted, three-quarter view): models from TRELLIS.2, Hunyuan3D and SAM 3D on fal, and Ludo's `prop`. How each handles the back it can't see, and whether SAM 3D's camera pose matches the art.
+   - Render each at the Recycling Centre's camera (front-on, higher) with three.js. Redraw the best render in the game's style with Qwen-Image-Edit-2511 (the render and the original as inputs, with and without a depth map) and with OpenAI's edit model. Compare both with the 2D-only angle LoRA.
+   - A car: one image → model → 32 directions at the game's view, rendered directly, pixelated, and redrawn (one direction per call, then 4 or 8 per image).
+   - Decide from this which output route is the default for each `render`.
+2. **The view.** `style.view` (§6.8), the `compass-16` and `yaw-32` presets, `yawOf(direction)`, and `core/view.ts`: pure orthographic and perspective projection, tested against three.js's matrices. §6.6's projection becomes a call into it. At the same pitch, existing motions must retarget to the same pixels: a regression test on the Phase 3 gate's frames.
+3. **One renderer.**
+   - `web/three/render.js` (three.js from `node_modules` through the import map) renders a GLB at a view and yaw into passes: colour (unlit albedo, and lit by the style guide's light), depth (light = near, as `depth/`), normals (green up, as `normals.ts`), mask and part ids.
+   - The web app uses it directly. Tools use it through `core/render.ts`, which drives the same page in headless Chromium (Playwright, an optional dependency like `verify-preview`), kept warm between calls. Without Playwright, render tools say so and point to the web app.
+   - Same file and view, same pixels: tested by hash.
+   - Considered: `headless-gl` is a native build, against the stack's no-native-build rule (§4). Blender as a sidecar gives the best renders but is a large install; worth adding later for quality.
+4. **Models.** An `imageTo3d` capability, on Ludo (`/assets/3d-model`, built) and a new **fal adapter** (`providers/fal.ts`: the queue API, `FAL_KEY`) for TRELLIS.2, Hunyuan3D and SAM 3D Objects, with fakes and fixtures like every provider (§13).
+   - `generate_model` sends the larger original behind a canvas still (`largestSource`), background removed, and a back view when there is one (Phase 4: `back_image` stopped Ludo inventing a backpack).
+   - It writes `models/<genId>.glb` and `asset.model`, through `runOp` as every paid call does.
+   - The `proxy` record becomes a model.
+5. **Fitting.** `model_fit_view` renders the model on a grid of yaw and pitch and scores each render against the source by silhouette IoU plus a coarse colour term (as `measureYaw` does). It refines around the best with scale and offset, and writes `model.fit`. It's seeded by SAM 3D's pose when SAM 3D made the model, and is free after the model. With pitch fitted on a few of a game's assets, `style_guide_derive` can propose `view.pitch`: the Recycling Centre's camera, measured rather than described.
+6. **The Model page** (§11), opened from the Asset page or by `human_model`. Its **box editor** builds a model from boxes, cylinders and spheres placed over the fitted view, for hard-surface props where simple, exact geometry beats a generated mesh. The source is projected onto them as their texture. Faces the camera never saw are marked, so a redraw knows to invent them. Saved as `model.primitives` and rebuilt as a GLB.
+7. **Renders into frames:** `generate_rotation { method: 'model', output }`, writing to `raw/<animation>/<dir>`.
+   - **`direct`:** the colour pass for each direction, all fitted with **one scale and the model's ground point as the pivot**, so size and footing agree exactly. Free.
+   - **`pixel`:** `direct`, then the asset's `pixelate` recipe and the palette (§7). PixelLab's `/image-to-pixelart` (unused so far, §9.1) is worth trying here too.
+   - **`redraw`:** each render, or its depth or edge pass, plus the source as the style reference, through an edit model (Qwen-Image-Edit-2511 on Replicate, OpenAI, or Ludo's edit with a reference). The prompt asks for the first image repainted in the second's style, keeping its outline. `perImage` (default 1) puts several directions in one image, if the spike shows that helps. QA compares each redraw's silhouette with its render (below IoU 0.9 warns, naming the frames) and its colours with the source.
+8. **Normals and light.** `normal_map { method: 'model' }` uses the normal pass at each direction's view: exact for `direct` frames, and laid on redrawn ones once their silhouettes are checked. A lit preview on the Model page turns the light round the model (the Phase 4 idea of a light that follows the mouse).
+9. **Export** needs nothing new: 32 directions are 32 direction names to `sprite`.
+
+**Gate:**
+- The baler, re-angled to the Recycling Centre's camera, is accepted next to the original and passes `qa_report`.
+- One car image → 32 directions at the game's view, rendered, and redrawn if the spike says that works. Every direction's silhouette is within IoU 0.9 of the model's own projection. It's exported and driven round the game.
+
+### Phase 8: 3D motions
+
+Steps 1–6 need only Phase 7's view (step 2), not its renderer, so they can start first if wanted.
+
+**Steps:**
+
+1. **Format and library** (§6.8): the zod schema, the library directory, lookup (project, then library), copying on first use with `source`, and `motion_list` / `motion_get`.
+2. **Importers** (`motion_import`):
+   - BVH: a small parser, any channel order.
+   - glTF, GLB and VRMA: the GLB's JSON and binary chunks read directly.
+   - FBX: three.js's `FBXLoader` in the renderer page, since there's no good FBX parser for Node.
+   - SMPL-H: HY-Motion's output.
+   - Each goes through a bone map (Mixamo, CMU, Meshy's `meshyrig`, Tripo, SMPL-H, Unreal's mannequin) into normalised VRM rotations, the way three-vrm retargets Mixamo clips. On the way in: in-place, contacts detected, and the loop seam measured.
+3. **Editing** (`motion_edit`, free): trim, loop (cross-fade the seam), mirror (swap left and right), speed and resample, in place, rename and tag.
+4. **Meshy's library as a source** (`motion_import { meshy: <action_id> }`). A stock mannequin is rigged once and its rig task kept. Each clip after that is one paid animation call, whose GLB is imported. The catalogue is free to list, for a picker.
+5. **A body per character** (`body_estimate`, §6.8): from the 2D rest poses Phase 3 already has, or `method: 'sam3d'`, SAM 3D Body on the character's still (fal: 70 keypoints in 3D, about $0.02).
+6. **Projection.** For each frame:
+   - Forward kinematics on the body with the motion's rotations; the ground lock generalised from §6.6 (each foot against its own rest height, in 3D); root translation in hip heights; then `core/view.ts` at the direction's yaw.
+   - The output is what Phase 3 consumes: PixelLab's 18 keypoints, with `z_index` from projected depth, and eyes, ears and nose placed from the head's 3D orientation instead of guessed. They're retargeted as *rest joint + projected move*, so the character keeps its own drawn rest pose.
+   - So `animate_from_skeleton`, `skeleton_render_guides`, skeleton QA and `export_cutout` take a 3D motion as well as a skeleton motion.
+   - A 2D skeleton motion becomes a 3D one (side-view angles are rotations about the body's left–right axis), so there's one path.
+   - PixelLab's `direction` takes 8 values. For 16 or 32 directions the nearest is sent, and the keypoints carry the true angle (to test).
+7. **Cut-outs from 3D motions.** `export_cutout` already bakes each direction (§7). From a 3D motion, a limb swinging at the camera shortens, and near and far limbs swap depth mid-swing, so depth order becomes per frame: a draw-order track on each part.
+8. **The painted route:** `animate_transfer_motion { motion }`. The motion plays on a mannequin with the character's body, rendered at the direction's view as a short video (WebCodecs in the renderer page, no ffmpeg) and sent as Ludo's `video`. Which formats, lengths and sizes Ludo takes is the first thing to check.
+9. **The Motions page** (§11).
+
+**Gate:** `hero` and the goblin (the Phase 3 pair) each get a library walk and a slash across the body, which §6.6's side-view motions can't express, in 8 directions. PixelLab draws them, and both pass `qa_report` with skeleton following. A painted character gets the slash in 3 directions through Ludo. A cut-out of the slash plays in the game.
+
+### Phase 9: animated 3D characters
+
+The two halves together: a character's own model, rigged, playing library motions, rendered per direction.
+
+**Steps:**
+
+1. **Rigging** (`rig_model`): Meshy (bipeds; the skeleton template chosen to match a bone map), Tripo (its rig check first, then biped, quadruped, bird and other types), or Ludo (1 credit). The rig's bones are mapped to VRM humanoid bones on `model.rig`, and the character's body (§6.8) then comes from the model rather than from 2D poses.
+2. **Motions played locally.** Library motions are retargeted onto the rigged model in the renderer (three.js's `AnimationMixer`), so after the rig a motion costs nothing per clip, unlike provider presets.
+3. **Frames per direction:** `animate_from_model { motion, directions, output }`.
+   - **`direct` and `pixel`:** rendered frames with one scale for every direction, and a normal map per frame. Contacts, fps and loop come from the motion.
+   - **`video`:** the character's own render as Ludo's transfer-motion video, onto its painted still. A better guide than Phase 8's mannequin.
+   - **`keypoints`:** the rigged model's projected joints to PixelLab, as in Phase 8.
+   - Per-frame redraws aren't offered: frame-by-frame edits flicker, while the other routes keep each frame tied to its neighbours.
+4. **Quadrupeds and other bodies:** Tripo's rig types with bone maps of their own, motions from Tripo's or Meshy's presets where they fit. This is Phase 3's quadruped skeleton idea, done in 3D.
+
+**Gate:** A `prerendered-3d` (or pixelated) character with walk, run and an attack in 8 directions, normals included, rendered from its rigged model, plays in the game. A quadruped walks in 4 directions.
+
+### Ideas noticed while scoping 7–9
+
+- **Video → motion.** Motion capture from a phone video, or from a generated video, with a pose-tracking model such as GVHMR (used to build HY-Motion's data) or SAM 3D Body over each frame. It would make the library open-ended.
+- **Attachment points from the model.** A sword on the hand bone, rendered as its own layer per frame: the Phase 4 idea, exact now.
+- **Shadows from the model.** A real cast shadow under the style guide's light instead of an ellipse.
+- **Scenes in 3D.** SAM 3D lays out several objects from one image with their poses, so a mockup could become a 3D blockout, with each prop rendered at the game's camera.
+- **Tiles from models.** A wall or cliff module rendered at the game's view into a tileset.
+
+### Phase 10: MCP Apps (interactive widgets)
 
 **What they are** (checked 14 Nov 2026, §15):
 
@@ -1249,23 +1491,13 @@ Asked for after Phase 6: split reference images into layers, cut props or charac
 2. **Frame viewer, read-only.** On `contact_sheet`, `normalise_frames`, `preview_gif` and `qa_report`: playback per animation and direction, zoom, pivot and baseline overlays, and QA flags on the frames they concern.
 3. **Candidate picker.** On `generate_variations` and `human_pick`. Also on `extract_objects { dryRun }`, to choose which objects to keep (the "layer picker" idea from Phase 2).
 4. **Review card.** On `human_review`: play, then Approve, Request changes or Reject with notes. Geometry edits stay in the web app, behind a link.
-5. **Queue plan.** On `task_list` at the start of a run: the batch with its estimates and checkboxes, and a budget field. **Run selected** sends the selection. This is where Phase 5 and Phase 7 meet.
+5. **Queue plan.** On `task_list` at the start of a run: the batch with its estimates and checkboxes, and a budget field. **Run selected** sends the selection. This is where Phase 5 and Phase 10 meet.
 6. **Spend meters** on `usage_report` and `usage_balance`. An **export preview** on `export_asset`: the real `@basementuniverse` packages, inlined into the resource rather than loaded from unpkg, play the sprite. This is also the Phase 1 leftover Atlas preview, shared with the web app.
 7. **Later, only if 2–5 work well:** the mask painter, skeleton editor and annotation tools as side-panel widgets.
 
 **Gate:** In Claude Desktop, generate variations, pick one inline, review inline and preview the export inline, with no browser. The same flow still works in a host without widgets (Claude Code), through URLs and text.
 
 **Development:** MCP Inspector shows resources but doesn't fully render apps. The ext-apps repo's `basic-host` does. The ext-apps skills plugin helps in Claude Code (`/plugin marketplace add modelcontextprotocol/ext-apps`, then install `mcp-apps`).
-
-### Ideas noticed while scoping 5–7
-
-- **Standing direction notes.** Notes pinned to an asset or to the style guide ("the staff is always in his right hand") that go into every prompt for it. Accepting a task could offer to keep its lesson as one.
-- **Task templates.** Saved instructions you reuse, such as "our walk: 8 frames, contacts 0 and 4, these beats".
-- **Unattended runs.** The prompt run nightly with a budget, by a scheduled Claude session that can reach the local server or by Claude Code's non-interactive mode behind an `atelier work` command. Results wait in the Queue for review.
-- **Run now** in the web app, for tasks that need no judgement (a masked edit with its instruction written), through `runOp` with no Claude involved. Only once the per-day budget is in place.
-- **Browser notifications** (the Notification API) when a task reaches `review` or `blocked` while the web app is open.
-- **QA → task.** A "fix this" button next to each `qa_report` issue on the Asset page, which queues a task scoped to the flagged frames with the issue as an annotation.
-- **Elicitation.** MCP elicitation for small confirmations, such as a budget. Hosts support it unevenly, so nothing should depend on it.
 
 ---
 
@@ -1282,7 +1514,8 @@ Asked for after Phase 6: split reference images into layers, cut props or charac
 - **Pixel exactness matters.** Use the RGBA helpers in `image/raw.ts` (blit, flips, bbox) rather than `sharp` compositing when offsets can be negative or exact placement matters.
 - **Paths:** tool inputs are relative to the game project root, and output messages use `project.rel()`.
 - **A task's `instructions`, annotations and attachments are the user's** (Phase 5). Claude never rewrites them. It writes in the thread and in `result`.
-- **Widgets hold no state of their own** (Phase 7). Anything a widget changes goes through a tool, into the same files and DB as the web app, so the conversation, the web app and the widget always agree.
+- **Widgets hold no state of their own** (Phase 10). Anything a widget changes goes through a tool, into the same files and DB as the web app, so the conversation, the web app and the widget always agree.
+- **3D axes** (Phases 7–9): +Y up, a model's front faces +Z (direction `s`), and positive yaw turns a figure to face screen-right, as Ludo's camera rotation does (§9.2). Every render comes from one module (`web/three/render.js`), in the web app and headless, so the Model page shows exactly what a tool writes.
 - **TypeScript 7** (`tsc` 7.0.2) builds the project. If tooling misbehaves, pinning `typescript@5` is fine.
 
 ---
@@ -1297,8 +1530,15 @@ Asked for after Phase 6: split reference images into layers, cut props or charac
 - ~~Tasks (Phase 5): files or DB rows; attachments checked in; the default `policy.mode`; whether Request changes with nobody waiting always makes a task.~~ Decided when building (§2 "Tasks"): files, attachments checked in, `auto`, always. Revisit the attachments if paint-overs turn out large.
 - Paint-overs (Phase 6): which of OpenAI and Ludo keeps the style when redrawing a paint-over, and how far the mask should grow (default about 3% of the frame, `grow` to change it). Needs a live run.
 - References: which of OpenAI and PixelLab keeps a character's design across a turnaround and poses, and whether `layout: sheet` or `separate` should be the default (§12 "Reference images"). Needs a live run.
-- MCP Apps (Phase 7): which Claude surfaces is Atelier used from (Desktop chat, Desktop's Code mode, other sessions)? Widgets only help where they render. Step 1 answers this.
+- MCP Apps (Phase 10): which Claude surfaces is Atelier used from (Desktop chat, Desktop's Code mode, other sessions)? Widgets only help where they render. Step 1 answers this.
 - MCP Apps: build the `ui://` documents when serving them, or with an esbuild step? Do data-URL images and inlined module scripts pass Claude's sandbox CSP?
+- 3D (Phase 7): which output route keeps a painted look across many directions: redrawing renders one at a time, several per image, or neither? How much does each image → 3D model invent of the side it can't see? The step 1 spike answers both.
+- 3D: headless renders through Playwright's Chromium (one renderer, an optional dependency), or a software rasteriser in Node for the simple passes? Is WebGL in headless Chromium fast and deterministic enough on this machine?
+- 3D: check models into the game repo (like `depth/`) or keep them out (like `sources/`)? Generated GLBs run to several MB.
+- Motions (Phase 8): JSON as the store (§6.8 argues for it), or `.vrma` files with JSON only as a view?
+- Motions: what Ludo's transfer motion accepts as `video` (formats, length, size), and whether a mannequin video transfers as well as real footage.
+- Motions: how PixelLab's skeleton endpoint copes with keypoints that cross the body (a slash, a turn), and with directions beyond its 8.
+- `camera-3d`: fix its projection in the package (§12 "3D: feasibility study"), so that games and Atelier share one camera?
 
 ## 15. References
 
