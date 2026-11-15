@@ -44,7 +44,7 @@ These style guide fields shape every generation:
 
 `light` and `notes` are stored for you and Claude to read. They aren't sent to providers, so if lighting matters, put it in `promptPrefix` too.
 
-The web app's **Style guide** page shows the palette and references, and edits `promptPrefix`, `negative`, `notes`, the palette's `enforce` and which references are used. Everything else, provider settings included, goes through Claude.
+The web app's **Style guide** page shows the palette and references, and edits `promptPrefix`, `negative`, `notes`, the palette's `enforce` and which references are used. Click a reference image to open it full size, with the asset viewer's zoom and pan. Everything else, provider settings included, goes through Claude.
 
 **Template:**
 
