@@ -44,12 +44,13 @@ function listPrice(project: Project, provider: ProviderName, kind: JobKind, fram
           rotation: { amount: 0.5, unit: 'credits' as const },
           edit: { amount: 0.5, unit: 'credits' as const },
           'remove-background': { amount: 0.5, unit: 'credits' as const },
+          reference: { amount: 0.5, unit: 'credits' as const },
           // a 3-direction walk was 13.5 credits live
           animation: { amount: 4.5, unit: 'credits' as const },
         } as Partial<Record<JobKind, { amount: number; unit: CostUnit }>>
       )[kind];
     case 'openai': {
-      if (!['image', 'edit', 'rotation', 'character'].includes(kind)) return undefined;
+      if (!['image', 'edit', 'rotation', 'character', 'reference'].includes(kind)) return undefined;
       const usd = ROUGH_PER_IMAGE[project.styleGuide().providerStyle.openai.quality] ?? 0.07;
       return { amount: usd, unit: 'usd' };
     }
@@ -67,6 +68,9 @@ function listPrice(project: Project, provider: ProviderName, kind: JobKind, fram
 
 /** How many directions (images) one job of this op drew: a provider job is one direction */
 function unitsOf(job: JobRow): number {
+  // a reference op drawn as separate images, one request each, with no provider jobs to count
+  const ref = job.op.reference;
+  if (job.op.kind === 'reference' && ref && ref.frame === undefined && !ref.split && !job.op.jobs.length) return Math.max(1, ref.labels.length);
   const dirs = new Set(job.op.jobs.map(j => j.direction ?? j.jobId));
   return Math.max(1, dirs.size);
 }
@@ -150,6 +154,9 @@ function workFor(project: Project, task: Task): Work[] | undefined {
       return [{ kind: 'animation', count: nDirs, frames: frames ?? 8, provider: 'pixellab' }];
     case 'variations':
       return [{ kind: 'image', count: 4 }];
+    case 'reference':
+      // a cut-out is free; variations, a turnaround or poses are an image each, about four
+      return [{ kind: 'reference', count: 4 }];
     case 'brief': {
       // a still and its rotations, then each animation wanted in every drawn direction
       const n = asset ? nDirs : 3;

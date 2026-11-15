@@ -217,3 +217,11 @@ ol.marks.read li { align-items: baseline; padding: 0; }
 @media (max-width: 760px) {
   .bones { grid-template-columns: 1fr; }
 }
+
+/* reference images */
+.clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.ref-images figure.ref input { width: 120px; }
+.lib-ref { border-top: 1px solid var(--line); padding-top: 6px; }
+.lib-image { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 3px; border: 2px solid transparent; background: none; }
+.lib-image img { max-width: 72px; max-height: 72px; }
+.lib-image.on { border-color: var(--accent); border-radius: var(--radius); }

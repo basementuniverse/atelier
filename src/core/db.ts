@@ -10,7 +10,7 @@ import type { ProviderName } from './env.js';
  * art/.atelier/atelier.db (gitignored). Uses node:sqlite, so no native build.
  */
 
-export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers' | 'tileset' | 'skeleton' | 'proxy' | 'depth';
+export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers' | 'tileset' | 'skeleton' | 'proxy' | 'depth' | 'reference';
 export type JobStatus = 'pending' | 'done' | 'failed' | 'cancelled';
 
 /** Where a job's images go when it finishes */
@@ -57,6 +57,12 @@ export type PendingOp = {
   depth?: { hash: string; width: number; height: number };
   /** the task this op was submitted for (Phase 5), so a cost recorded when it's collected is tagged too */
   task?: string;
+  /**
+   * reference: images for a reference asset, kept as drawn (trimmed, never fitted to a canvas).
+   * `labels` name them in order; `frame` (0-based) replaces one image; `append` adds after the
+   * ones there, else they replace them all; `split` cuts a sheet into its separate figures.
+   */
+  reference?: { labels: string[]; frame?: number; append?: boolean; split?: boolean };
   /** proxy: which step of the chain this is, and what it was built from (see core/proxy.ts) */
   proxy?: {
     step: 'image' | 'model' | 'stills';

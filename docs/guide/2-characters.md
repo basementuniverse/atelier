@@ -121,6 +121,8 @@ Start from a design made elsewhere: ChatGPT, an artist or a sketch. Save the fro
 
 You can import a whole animation the same way: a list of PNGs, or a sprite sheet sliced by `columns`/`rows` or `cellWidth`/`cellHeight` (`import_frames`).
 
+**A character from a mockup, or one design in several directions and poses first?** Cut it out into a reference, draw a turnaround and poses from it, and then draw the sprite from those. See [Reference images](10-references.md#recipe-a-character-in-other-directions-and-poses).
+
 ## More animations
 
 Ask for each one by name, with its beats:

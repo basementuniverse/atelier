@@ -18,9 +18,9 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 
 | Tool | Does | Key parameters |
 | --- | --- | --- |
-| `asset_create` | Creates an asset | `id`, `description`, `kind`, `canvas`, `directions` (`"8"`, `"4"`, `"side"`, `"1"` or a list), `mirror` |
+| `asset_create` | Creates an asset | `id`, `description`, `kind`, `canvas`, `directions` (`"8"`, `"4"`, `"side"`, `"1"` or a list), `mirror`, `references` (standing, e.g. `["ref:knight-turn"]`) |
 | `asset_list` / `asset_get` | Lists assets / shows one, with its frames and jobs | |
-| `asset_update` | Edits the record | `patch`: `pivot`, `baselineY`, `canvas`, `animations.<a>.fps`/`contacts`, `attachmentPoints`, `status`, `tileset.tiles.<t>.fields` |
+| `asset_update` | Edits the record | `patch`: `pivot`, `baselineY`, `canvas`, `animations.<a>.fps`/`contacts`, `attachmentPoints`, `status`, `tileset.tiles.<t>.fields`, `references`, `reference.labels` |
 | `asset_set_mirror` | Changes mirroring | `mirror`: `"flip"`, `"generate"` or a map |
 | `asset_history` | Every generation and operation on an asset | |
 | `asset_revert` | Lists generations, or puts one back from `sources/` for free | `genId` (leave out to list), `index` for a candidate |
@@ -29,7 +29,7 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 
 | Tool | Does | Key parameters |
 | --- | --- | --- |
-| `generate_character` | A still pose in every direction | `extraPrompt`, `seed`, `proportions`, `templateId`, `references`, `styleReferences` |
+| `generate_character` | A still pose in every direction | `extraPrompt`, `seed`, `proportions`, `templateId`, `references` (default: the asset's own), `styleReferences` |
 | `generate_image` | One still (prop, icon, tile, one direction) | `prompt`, `animation`, `direction`, `transparent`, `seed`, `references`, `styleReferences` |
 | `generate_variations` | 2–8 candidates for one still | `n`, `prompt`, `direction`, `references`, `styleReferences` |
 | `candidate_select` | Promotes a candidate into `raw/` | `index`, `genId` |
@@ -69,7 +69,18 @@ See [Skeletons](8-skeletons.md). `skeleton_estimate` and `animate_from_skeleton`
 | --- | --- | --- |
 | `import_frames` | PNGs or a sliced sprite sheet into `raw/` | `animation`, `direction`, `files` or `sheet {columns, rows \| cellWidth, cellHeight}` |
 | `import_tileset` | Slices a tile sheet into a tileset | `file`, `tileSize`, `spacing`, `margin`, `names` |
-| `extract_objects` | Cuts objects out of layers into props | `dryRun`, `names`, `scale`, `sources`, `into`, `mergeDistance`, `minArea`, `minSolid` |
+| `extract_objects` | Cuts objects out of layers into props (or `into: "references"`) | `dryRun`, `names`, `scale`, `sources`, `into`, `mergeDistance`, `minArea`, `minSolid` |
+
+## Reference images
+
+Art direction for other assets, never exported. See [Reference images](10-references.md).
+
+| Tool | Does | Key parameters |
+| --- | --- | --- |
+| `reference_create` | A reference from images (free); `split` cuts a sheet into its figures | `id`, `description`, `images`, `labels`, `split`, `append` |
+| `reference_extract` | Cuts things out of an image into a reference, by boxes, a mask or a task's marks. Free, unless `cleanup` is `background` or `redraw` | `assetId`, `id`, `description`, `image`, `regions`, `mask`, `taskId`, `marks`, `padding`, `cleanup`, `append` |
+| `reference_generate` | Draws variations, a turnaround, poses or anything else from references (paid: PixelLab or OpenAI) | `id`, `from`, `mode` (`variations` \| `turnaround` \| `poses` \| `custom`), `items`, `count`, `directions`, `layout` (`separate` \| `sheet`), `description`, `prompt`, `append` |
+| `reference_list` | Every reference and mockup, with its `ref:` names and the assets drawn from it (free) | |
 
 ## Processing and QA (free)
 
@@ -112,7 +123,7 @@ All effect tools take `remove: true` to undo.
 
 ## Task queue
 
-Tasks are written in the web app; Claude works through them. See [The task queue](9-tasks.md). Marks, masks and paint-overs are drawn on the asset page; new assets are described with **New asset**; joints and motions are changed with **Edit joints**.
+Tasks are written in the web app; Claude works through them. See [The task queue](9-tasks.md). Marks, masks and paint-overs are drawn on the asset page; new assets are described with **New asset**; joints and motions are changed with **Edit joints**. A **reference** task is drawn on a reference or a mockup: Claude cuts out what it marks with `reference_extract { taskId }`.
 
 | Tool | Does | Key parameters |
 | --- | --- | --- |
@@ -151,6 +162,7 @@ Several tools take a frame as a string:
 | `raw:stand/s` | Raw frame 1 of `stand`, facing `s` |
 | `frames:walk/w/3` | Normalised frame 3 (1-based) of `walk`, facing `w` |
 | `layers:2` / `layers:<genId>/2` | Layer 2 of the latest (or a given) `decompose_layers` set |
+| `ref:knight` / `ref:knight/front` / `ref:knight/2` | Every image of an asset (a reference's images; any other asset's first raw frame per direction), or one by label or number. In a list of references, `ref:knight` expands to all its images |
 | `art/style/refs/x.png` | A file, relative to the game root |
 
 Style-guide file settings (`palette.file`, `colorImage`, `styleImage`) are relative to `art/style/` instead.
@@ -187,7 +199,7 @@ art/style/refs/                       reference images and mockups (convention)
 art/style/palette.hex, palette.png    palette (from palette_extract)
 art/skeletons/<id>.json               a skeleton: bones and motions, shared by characters
 art/tasks/<id>/task.json              a task: what you asked, your marks, its thread and result (+ refs/, mask.png, paintover.png)
-art/assets/<id>/asset.json            the asset record
+art/assets/<id>/asset.json            the asset record (a reference: kind "reference", its images in raw/stand/default/)
 art/assets/<id>/raw/<anim>/<dir>/     frames as generated or imported
 art/assets/<id>/frames/<anim>/<dir>/  normalised frames
 art/assets/<id>/candidates/<genId>/   variations

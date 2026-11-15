@@ -21,7 +21,7 @@ import {
   type OpResult,
 } from './pipeline.js';
 import { generateCharacterFromImage } from './generate.js';
-import { readFrameRef, readReferences, readStyleReferences } from './references.js';
+import { frontReference, readFrameRef, readStyleReferences } from './references.js';
 import { applyAssetEffects } from './effects.js';
 import { PixelLabError, characterEndpoint, extractCharacterId, isBusy, whileBusy } from '../providers/pixellab.js';
 import { normaliseFrames, type NormaliseReport } from '../image/normalise.js';
@@ -88,7 +88,7 @@ export async function generateCharacter(
     /** PixelLab body proportions (default: the style guide's) */
     proportions?: PixelLabProportions;
     provider?: ProviderName;
-    /** the character to build on (a concept or a south-facing sprite): frame references or project-relative paths */
+    /** the character to build on (a concept or a south-facing sprite): frame references, ref: specs or project-relative paths (default: the asset's references) */
     references?: string[];
     /** style references for this call instead of the style guide's ([] for none) */
     styleReferences?: string[];
@@ -112,12 +112,12 @@ export async function generateCharacter(
   const needs8 = providerDirs.some(d => d.includes('-'));
   const pl = style.providerStyle.pixellab;
   const sized = pixellabCharacterSize(project, asset);
-  const references = readReferences(project, asset, opts.references);
+  const front = frontReference(project, asset, opts.references);
   const styleImages = readStyleReferences(project, asset, opts.styleReferences);
   const pro = pl.characterMode === 'pro';
   const warnings = [sized.warning].filter((w): w is string => !!w);
-  if (references.length > 1) warnings.push(`PixelLab characters take one reference; used ${opts.references![0]}.`);
-  if (styleImages.length && !references.length && !pro) {
+  if (front && front.of > 1) warnings.push(`PixelLab characters take one reference; used ${front.name} of ${front.of}.`);
+  if (styleImages.length && !front && !pro) {
     warnings.push(
       "PixelLab's standard characters take no style image, so the style references weren't used. Set providerStyle.pixellab.characterMode to 'pro' (10-25 generations) to use them."
     );
@@ -136,7 +136,7 @@ export async function generateCharacter(
     view: pl.view,
     colorImage: readPaletteImage(project),
     forceColors: pl.forceColors,
-    reference: references[0],
+    reference: front?.png,
     styleImage: pro ? styleImages[0] : undefined,
   };
   const result = await runOp(project, providers, {
@@ -151,7 +151,7 @@ export async function generateCharacter(
       if (characterId) project.updateAsset(asset.id, { provider: { pixellab: { characterId } } });
     },
     extra: sub => ({ characterId: extractCharacterId(sub.response), animation: opts.animation ?? DEFAULT_STAND_ANIMATION }),
-    note: `pixellab character (${characterEndpoint(request)}), ${sized.size.width}px${opts.references?.length ? ` from ${opts.references[0]}` : ''}`,
+    note: `pixellab character (${characterEndpoint(request)}), ${sized.size.width}px${front ? ` from ${front.name}` : ''}`,
   });
   return warnings.length ? { ...result, warnings: [...warnings, ...result.warnings] } : result;
 }

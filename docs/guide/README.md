@@ -2,7 +2,7 @@
 
 These pages teach you to use Atelier, from your first character to a finished, exported tileset. Read them in order the first time. After that, use them as recipes: each page opens with what it covers and gives prompts you can copy.
 
-> **Covers Phases 0–6** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, cut-outs, normal maps, 3D proxy rotation, export, the task queue, and drawing on frames to show Claude what you mean). All four providers have been run live and the exports played in a real game. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
+> **Covers Phases 0–6 and reference images** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, cut-outs, normal maps, 3D proxy rotation, export, the task queue, drawing on frames to show Claude what you mean, and references: cutting things out of mockups and drawing variations, turnarounds and poses from them). All four providers have been run live and the exports played in a real game. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
 
 **Before you start:** install Atelier, add at least one API key and connect it to Claude, following [SETUP.md](../SETUP.md) steps 1–6.
 
@@ -17,6 +17,7 @@ These pages teach you to use Atelier, from your first character to a finished, e
 | 7 | [Jobs, costs and fixing things](7-jobs-costs.md) | Handle slow jobs, budgets, balances and failures, and go back to an earlier generation |
 | 8 | [Skeletons](8-skeletons.md) | Share one walk between characters, write your own motions, fix joints by hand, and animate characters at runtime as cut-outs |
 | 9 | [The task queue](9-tasks.md) | Write tasks in the web app while no conversation is running, mark up frames, paint over them, change joints and motions, brief new assets, then have Claude do them all with one prompt and a budget |
+| 10 | [Reference images](10-references.md) | Cut props or a character out of a mockup by pointing at them, draw variations, a turnaround or poses from it, and draw sprites from those |
 | — | [Tool reference](reference.md) | Look up every tool by task, plus frame references and the CLI |
 
 ## How Atelier works, in two minutes
@@ -72,6 +73,7 @@ Effects, mirroring and the palette are reapplied every time you normalise, so yo
 | **Task** | Work you write in the web app for Claude to do later (`tsk_…`). It waits in the queue until a conversation runs it. |
 | **Markup** | Numbered pins, boxes and arrows with notes, a mask and a paint-over, drawn on frames to show what you mean. |
 | **Paint-over** | Rough paint over a raw frame showing the change you want; `edit_image` redraws it cleanly in the sprite's style. |
+| **Reference** | An asset of kind `reference`: images to work from (a cut-out, variations, a turnaround), never exported. Tools point at it as `ref:<id>` or `ref:<id>/<label>`. |
 
 ## Asking Claude well
 

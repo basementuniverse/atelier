@@ -12,6 +12,7 @@ import { ReplicateClient } from '../providers/replicate.js';
 import { blank, blit, decode, encode, imageSize, resize, type Rgba } from '../image/raw.js';
 import { cropObject, findObjects, type FindObjectsOptions, type FoundObject } from '../image/objects.js';
 import { contactSheet, type ContactRow } from '../image/sheet.js';
+import { referenceFromCrop } from './refsheets.js';
 
 /**
  * Taking a mockup apart: decompose_layers splits an image into RGBA layers
@@ -70,7 +71,7 @@ export async function ensureSceneAsset(project: Project, opts: { assetId: string
 }
 
 /** The image a layer or object operation works on: a frame reference, "layers:<genId>/<n>", or a path */
-function resolveImage(project: Project, asset: AssetRecord, ref?: string): { png: Buffer; file: string; label: string; origin?: string } {
+export function resolveImage(project: Project, asset: AssetRecord, ref?: string): { png: Buffer; file: string; label: string; origin?: string } {
   if (ref?.startsWith('layers:')) {
     const m = ref.match(/^layers:(?:([^/]+)\/)?(\d+)$/);
     if (!m) throw new Error(`Layer references look like "layers:<genId>/<n>" or "layers:<n>" (latest set): ${ref}`);
@@ -94,7 +95,7 @@ function resolveImage(project: Project, asset: AssetRecord, ref?: string): { png
 }
 
 /** A copy that fits in max × max (for review sheets of large images) */
-async function thumbnail(png: Buffer, max: number, smooth: boolean): Promise<Buffer> {
+export async function thumbnail(png: Buffer, max: number, smooth: boolean): Promise<Buffer> {
   const { width, height } = await imageSize(png);
   if (width <= max && height <= max) return png;
   return sharp(png).resize(max, max, { fit: 'inside', kernel: smooth ? 'lanczos3' : 'nearest' }).png().toBuffer();
@@ -168,8 +169,11 @@ export type ExtractOptions = FindObjectsOptions & {
   assetId: string;
   /** frame references, "layers:<genId>/<n>" / "layers:<n>", or paths. Default: every layer of the latest set, else the asset's image */
   sources?: string[];
-  /** 'assets' (default): one new prop asset per object; 'candidates': crops fitted to targetAssetId's canvas, to pick from */
-  into?: 'assets' | 'candidates';
+  /**
+   * 'assets' (default): one new prop asset per object; 'candidates': crops fitted to targetAssetId's
+   * canvas, to pick from; 'references': one reference asset per object, kept as drawn (art direction, not exported)
+   */
+  into?: 'assets' | 'candidates' | 'references';
   targetAssetId?: string;
   /** new asset ids: names[i] for the i-th object, else <prefix>-01, -02… (default prefix: <assetId>-obj) */
   names?: string[];
@@ -337,6 +341,17 @@ export async function extractObjects(project: Project, opts: ExtractOptions): Pr
       f.obj.assetId = ids[i];
     }
     project.record({ assetId: asset.id, op: 'extract_objects', note: `${found.length} object(s) → ${ids.join(', ')}`, affectsExport: false });
+  }
+
+  if (!opts.dryRun && found.length && into === 'references') {
+    const ids = nextIds(project, opts.prefix ?? `${asset.id}-ref`, found.length, opts.names);
+    for (const [i, f] of found.entries()) {
+      await referenceFromCrop(project, ids[i], `cut from ${asset.id} (${f.label})`, f.crop, `ref:${asset.id}`);
+      const b = f.obj.bbox;
+      project.record({ assetId: ids[i], op: 'extract_objects', note: `${asset.id} ${f.label}: ${b.right - b.left + 1}×${b.bottom - b.top + 1} at (${b.left}, ${b.top})`, affectsExport: false });
+      f.obj.assetId = ids[i];
+    }
+    project.record({ assetId: asset.id, op: 'extract_objects', note: `${found.length} object(s) → references ${ids.join(', ')}`, affectsExport: false });
   }
 
   if (!opts.dryRun && found.length && into === 'candidates' && target) {

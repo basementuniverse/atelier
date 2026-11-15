@@ -8,6 +8,7 @@ import { fromProviderDirection } from './directions.js';
 import { listCandidates, selectCandidate } from './generate.js';
 import { normaliseAsset } from './ops.js';
 import { restoreTiles } from './tiles.js';
+import { revertReference } from './refsheets.js';
 import { sheetLayout } from '../providers/ludo.js';
 
 /**
@@ -177,6 +178,15 @@ function planFor(project: Project, asset: AssetRecord, op: PendingOp): Plan | un
           return [];
         },
       };
+    case 'reference': {
+      const images = files.filter(f => /^image-\d+\.png$/.test(path.basename(f)));
+      const frame = op.reference?.frame;
+      return {
+        what: [frame !== undefined ? `reference image ${frame + 1}` : `${images.length} reference image(s)${op.reference?.append ? ' (added again)' : ''}`],
+        animations: [],
+        restore: () => revertReference(project, asset.id, op, images),
+      };
+    }
     default:
       return undefined; // layers, depth, joints and 3D models aren't frames
   }

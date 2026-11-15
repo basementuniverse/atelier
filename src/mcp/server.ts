@@ -42,6 +42,8 @@ import { formatIssues, qaReport, qaWalkCycle } from '../core/qa.js';
 import { cancelRequest, createAnnotateRequest, createLookRequest, createMaskRequest, createPickRequest, createPoseRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
 import { drawOnFrames, numbered, qaAnnotations, type AnnotationDraft } from '../core/annotate.js';
 import { decomposeLayers, extractObjects, layerSheet, listLayerSets } from '../core/layers.js';
+import { createReference, extractReference, generateReference, referenceSheet } from '../core/refsheets.js';
+import { isReferenceKind, referenceImages, resolveRef } from '../core/references.js';
 import { generateTileset, importTileSheet } from '../core/tiles.js';
 import { animateFromSkeleton, createSkeleton, estimateRest, renderGuides, restSheet, setMotion } from '../core/rig.js';
 import { MOTION_TEMPLATE_NAMES, type MotionTemplate } from '../core/skeleton.js';
@@ -104,11 +106,11 @@ const providerArg = z
 const referencesArg = z
   .array(z.string())
   .optional()
-  .describe('Images of the subject to build on (a concept, an earlier design): frame references ("raw:stand/s") or PNG paths relative to the project root. PixelLab and OpenAI; not Ludo.');
+  .describe('Images of the subject to build on (a concept, an earlier design): "ref:<asset>" (every image of a reference, e.g. a turnaround), "ref:<asset>/<n or label>" ("ref:knight-sheet/front"), frame references ("raw:stand/s") or PNG paths relative to the project root. Default: the asset\'s own references (asset_create / asset_update { references }). PixelLab (one image: the one labelled front/s, else the first) and OpenAI (up to 4); not Ludo.');
 const styleReferencesArg = z
   .array(z.string())
   .optional()
-  .describe("Style references for this call instead of the style guide's references ([] for none): frame references or project-relative PNG paths");
+  .describe("Style references for this call instead of the style guide's references ([] for none): frame references, ref: specs or project-relative PNG paths");
 
 const timeoutArg = z.number().int().nonnegative().max(900).optional();
 const motionTemplateArg = z.enum(MOTION_TEMPLATE_NAMES as [MotionTemplate, ...MotionTemplate[]]);
@@ -137,6 +139,8 @@ const vecSchema = z.object({ x: z.number(), y: z.number() });
 /** Told to every client on connect: how the task queue works, so "complete any queued tasks" needs no prompt */
 export const INSTRUCTIONS = `Atelier makes 2D game art for one game project: a style guide, assets with fixed canvases, provider generation (paid, budgeted), local frame processing, QA and export.
 
+Reference images are assets of kind 'reference' (art direction, never exported): reference_create from images, reference_extract to cut props or a character out of a mockup (boxes, a mask, or a task's marks), reference_generate for variations, a turnaround or poses. Other assets draw from them with references: ["ref:<id>"] or ["ref:<id>/<label>"], per call or standing on the asset (asset_create / asset_update { references }).
+
 Human steps (human_pick, human_review, human_mask, human_pose, human_annotate) return a URL at once: give it to the user, open it in the browser, then job_wait. To show the user something on the frames, draw it with annotate_frames.
 
 The task queue: the user writes tasks in the web app (Queue page) for you to do later. When asked to "complete queued tasks" (the complete-queued-tasks prompt has the full protocol): task_list (with the user's budgetUsd if they gave one), then for each ready task in order: task_claim, task_get (look at the images: they show what the user saw), do the work with the normal tools, normalise and QA, then task_complete with a summary. Policy "candidates": stop at a human_pick and complete with it. Policy "plan": spend nothing, task_update { plan }. A task's paint-over goes to edit_image { paintover } on its paintoverAt frame (its mask, if any, as mask); a brief's references and styleReferences go to generation as references and styleReferences. Need an answer? task_update { block: "<question>" } and move on: don't ask in chat mid-run. Never rewrite a task's instructions; write in its thread.`;
@@ -157,7 +161,8 @@ function queuePrompt(args: { budgetUsd?: string; assetId?: string; limit?: strin
    - task_claim, then task_get. Look at every image: the annotations are numbered to match their notes, the mask shows what may change, the paint-over shows what the user wants.
    - Do the work with the normal tools, then normalise_frames and qa_report for what changed. Finish with task_complete and a short summary of what you did and anything the user should check.
    - Masks and paint-overs are on raw frames (maskAt, paintoverAt). A paint-over: edit_image { paintover, mask if there is one } on that frame, with the instructions as the prompt; other frames in the scope get the same change by edit_image with the paint-over's result as reference, or by regenerating them. Annotations are on the scope's stage; their numbers match their notes.
-   - A brief: the asset exists already. Draw it (generate_character, or generate_image for a prop) with the task's references as references and styleReferences as styleReferences, then each animation in brief.animations (animate_from_skeleton for one with a motion, else animate_from_prompt with its frames and beats), at its fps.
+   - A brief: the asset exists already. Draw it (generate_character, or generate_image for a prop) with the task's references as references and styleReferences as styleReferences (an asset with its own references, ref: ids picked in the brief, uses them when a call passes none: pass both when the task has references too), then each animation in brief.animations (animate_from_skeleton for one with a motion, else animate_from_prompt with its frames and beats), at its fps.
+   - A reference task: it's on a reference or a scene (mockup). Cut out what its boxes or mask show with reference_extract { taskId } into a new reference with a clear description (cleanup "redraw" when the cut is cluttered or partly hidden), then reference_generate what the instructions ask for (variations, a turnaround, poses). Name new references after what they show. Note their ref: ids in the summary.
    - A pose task: the joints were changed in the web app. Redraw the animations in scope with animate_from_skeleton, then skeleton QA.
    - Policy "candidates": generate variations, create a human_pick for them, and task_complete without waiting for the pick.
    - Policy "plan": spend nothing. Write the plan and its estimate with task_update { plan }, which blocks the task for the user's go-ahead.
@@ -367,7 +372,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Create asset',
       description:
-        'Create an asset record. Canvas, pivot and baseline are fixed per asset and every frame is normalised to them. directions: a preset ("8", "4", "side", "1") or a list of names. mirror: "flip" makes east-facing directions flips of west-facing ones (saves credits, but swaps anything held in one hand or worn on one side), "generate" draws every direction, or an explicit {target: source} map; the default is atelier.json defaults.mirror. If the design is clearly one-sided, or you are unsure, ask the user. Painted/3D styles are downscaled from about 1024px, so give them bigger canvases (128+) than pixel art.',
+        'Create an asset record (for a reference image, use reference_create instead). Canvas, pivot and baseline are fixed per asset and every frame is normalised to them. directions: a preset ("8", "4", "side", "1") or a list of names. mirror: "flip" makes east-facing directions flips of west-facing ones (saves credits, but swaps anything held in one hand or worn on one side), "generate" draws every direction, or an explicit {target: source} map; the default is atelier.json defaults.mirror. If the design is clearly one-sided, or you are unsure, ask the user. Painted/3D styles are downscaled from about 1024px, so give them bigger canvases (128+) than pixel art.',
       inputSchema: {
         id: z.string().describe('lowercase id, e.g. "hero" or "goblin-archer"'),
         description: z.string().describe('What it looks like; used in prompts'),
@@ -377,11 +382,18 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         baselineY: z.number().int().optional().describe('Row the feet stand on'),
         directions: z.union([z.string(), z.array(z.string())]).optional(),
         mirror: z.union([z.boolean(), mirrorPolicy, z.record(z.string(), z.string())]).optional(),
+        references: z
+          .array(z.string())
+          .optional()
+          .describe('Standing subject references for every generation of this asset that passes none: "ref:<reference>" (all its images), "ref:<reference>/<label>", frame references or paths. E.g. ["ref:knight-poses"] to draw a sprite from a character sheet.'),
       },
     },
     args =>
       run(() => {
-        const asset = project.createAsset(args);
+        const { references, ...input } = args;
+        for (const r of references ?? []) if (r.startsWith('ref:')) resolveRef(project, r);
+        let asset = project.createAsset(input);
+        if (references?.length) asset = project.updateAsset(asset.id, { references });
         const style = project.styleGuide();
         const notes: string[] = [];
         if (style.render !== 'pixel' && Math.max(asset.canvas.width, asset.canvas.height) < 96) {
@@ -477,7 +489,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Update asset',
       description:
-        'Deep-merge a patch into an asset record (e.g. canvas, pivot, baselineY, animations.walk.fps, animations.walk.contacts, attachmentPoints, defaultAnimation, status); null deletes a key. Recorded in the asset history. Use asset_set_mirror to change mirroring. After canvas/pivot/baseline changes, run normalise_frames.',
+        'Deep-merge a patch into an asset record (e.g. canvas, pivot, baselineY, animations.walk.fps, animations.walk.contacts, attachmentPoints, defaultAnimation, status, references (standing subject references, e.g. ["ref:knight-poses"]), reference.labels for a reference\'s images); null deletes a key. Recorded in the asset history. Use asset_set_mirror to change mirroring. After canvas/pivot/baseline changes, run normalise_frames.',
       inputSchema: { id: z.string(), patch: z.record(z.string(), z.unknown()) },
     },
     ({ id, patch }) =>
@@ -700,7 +712,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         mask: z.string().optional().describe('PNG path relative to the project root'),
         paintover: z.string().optional().describe("RGBA PNG path relative to the project root, the raw frame's size: rough paint to redraw cleanly (joined with mask, if given)"),
         grow: z.number().int().min(0).max(64).optional().describe("px the paint-over's area grows by to make the mask; default about 3% of the frame's longer side"),
-        reference: z.string().optional().describe('reference image path'),
+        reference: z.string().optional().describe('reference image: a path, a frame reference or a ref: spec ("ref:knight/front")'),
         n: z.number().int().min(1).max(4).optional(),
         provider: providerArg,
         timeoutSec: timeoutArg,
@@ -761,11 +773,11 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Extract objects',
       description:
-        'Cut separate objects out of an image with transparency (local, free): by default every layer of the asset\'s latest decompose_layers set. Pieces close together are merged into one object, and specks are dropped. Skipped, and listed with the reason: anything covering most of the image (background), anything mostly faint (shadows, glows, ghosts of other layers) and an object on a second layer (the copy closest to the source is kept). into "assets" (default) creates one single-direction prop asset per object (raw/stand/default, canvas = the object plus padding, standing on its baseline), ready for normalise_frames and export_asset; into "candidates" fits them to targetAssetId\'s canvas as a candidate set for candidate_select / human_pick. Use dryRun first to see what would be cut, then name the objects with names.',
+        'Cut separate objects out of an image with transparency (local, free): by default every layer of the asset\'s latest decompose_layers set. Pieces close together are merged into one object, and specks are dropped. Skipped, and listed with the reason: anything covering most of the image (background), anything mostly faint (shadows, glows, ghosts of other layers) and an object on a second layer (the copy closest to the source is kept). into "assets" (default) creates one single-direction prop asset per object (raw/stand/default, canvas = the object plus padding, standing on its baseline), ready for normalise_frames and export_asset; into "candidates" fits them to targetAssetId\'s canvas as a candidate set for candidate_select / human_pick; into "references" makes each a reference asset (prefix default <assetId>-ref), to draw variations from or point other assets at. Use dryRun first to see what would be cut, then name the objects with names.',
       inputSchema: {
         assetId: z.string(),
         sources: z.array(z.string()).optional().describe('"layers:<genId>/<n>", "layers:<n>" (latest set), frame references or PNG paths'),
-        into: z.enum(['assets', 'candidates']).optional(),
+        into: z.enum(['assets', 'candidates', 'references']).optional().describe('assets (default): props to export; candidates: for targetAssetId; references: one reference asset per object, kept as drawn, for reference_generate or as ref: references'),
         targetAssetId: z.string().optional().describe('for into "candidates"'),
         names: z.array(z.string()).optional().describe('ids for the new assets, in the order objects are listed (reading order)'),
         prefix: z.string().optional().describe('id prefix for unnamed objects (default <assetId>-obj → -01, -02…)'),
@@ -794,9 +806,148 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         ];
         if (r.candidates) lines.push(`Candidate set ${r.candidates} on ${args.targetAssetId}: pick with candidate_select or human_pick.`);
         if (!args.dryRun && r.objects.some(o => o.assetId)) {
-          lines.push('Next: asset_update each new asset\'s description, then normalise_frames and export_asset (or export_project).');
+          lines.push(
+            args.into === 'references'
+              ? 'Next: asset_update each new reference\'s description, then reference_generate for variations, a turnaround or poses, or point an asset at it (references: ["ref:<id>"]).'
+              : 'Next: asset_update each new asset\'s description, then normalise_frames and export_asset (or export_project).'
+          );
         }
         return [text(lines.join('\n')), ...(r.sheet ? [image(r.sheet)] : [])];
+      })
+  );
+
+  // ---------------------------------------------------------------------------
+  // Reference images
+  // ---------------------------------------------------------------------------
+
+  const referenceText = (id: string) => {
+    const a = project.asset(id);
+    const labels = a.reference?.labels ?? [];
+    return `Reference ${id} (${labels.length} image(s)): ${labels.map((l, i) => `ref:${id}/${l === String(i + 1) ? l : `${i + 1} (${l})`}`).join(', ')}`;
+  };
+  const refSheet = async (id: string): Promise<Content[]> => {
+    try {
+      return [image(await referenceSheet(project, id))];
+    } catch {
+      return [];
+    }
+  };
+
+  server.registerTool(
+    'reference_create',
+    {
+      title: 'Create a reference',
+      description:
+        "Local, free. A reference asset (kind 'reference') from images: a mockup, concept art, a character sheet, an image in art/style/refs/. A reference is art direction, never exported: other assets draw from it with references: [\"ref:<id>\"] (every image) or \"ref:<id>/<label>\" (one), per call or standing (asset_create / asset_update { references }). Its images are kept as they are (trimmed to what's visible and centred on one canvas), as the frames of raw/stand/default, labelled. split cuts each image into its separate figures (on transparency or a flat background), for a sheet that's already drawn. Mockups to take apart (decompose_layers, then extract_objects { into: 'references' }) or to point at with reference_extract can stay scene assets.",
+      inputSchema: {
+        id: z.string().describe('new reference id, e.g. "knight-concept"'),
+        description: z.string().describe('what it shows; the subject in reference_generate prompts'),
+        images: z.array(z.string()).min(1).describe('PNG/JPEG paths relative to the project root, or ref: specs to copy'),
+        labels: z.array(z.string()).optional().describe('one per image (or per figure with split), used in ref:<id>/<label>: "front", "oak"'),
+        split: z.boolean().optional().describe('cut each image into its separate figures'),
+        append: z.boolean().optional().describe('add to an existing reference'),
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await createReference(project, args);
+        return [text([`${r.created ? 'Created' : 'Added to'} ${referenceText(r.asset.id)}`, ...r.warnings.map(w => `- ${w}`)].join('\n')), ...(await refSheet(r.asset.id))];
+      })
+  );
+
+  server.registerTool(
+    'reference_extract',
+    {
+      title: 'Cut a reference out of an image',
+      description:
+        "Cut one or more things out of an image into a reference asset: props, a character, an element of a mockup. Point at them with regions (boxes in the image's pixels; look at the image first, e.g. contact_sheet stage raw), a mask (white = keep), or taskId: the box marks and mask the user drew on the asset in the web app. Each box becomes one image of the reference, labelled by its label (or the mark's note). The image is the asset's first raw image by default, or image: a frame reference, \"layers:<genId>/<n>\" (a decompose_layers layer, already cut out) or a path. cleanup: none (default, free: the crops as they are, with whatever was behind them), background (the provider's background removal on each: Replicate/PixelLab/Ludo/OpenAI, cheap) or redraw (each drawn again on its own from its crop, whole and on transparency, completing what was hidden: one image each, PixelLab or OpenAI). Next: reference_generate for variations, a turnaround or poses, or point an asset at it with references.",
+      inputSchema: {
+        assetId: z.string().describe('the asset to cut from: a scene (mockup), a reference, or any asset'),
+        id: z.string().describe('the new reference, e.g. "trees" or "knight"'),
+        description: z.string().optional().describe('what it shows (default "cut from <assetId>"); write it, since reference_generate uses it as the subject'),
+        image: z.string().optional().describe('frame reference ("raw:stand/default/2"), "layers:<genId>/<n>" or a path; default the asset\'s first image'),
+        regions: z.array(z.object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive(), label: z.string().optional() })).optional().describe("boxes in the image's pixels"),
+        mask: z.string().optional().describe('PNG path, the image\'s size, white = keep (e.g. from human_mask)'),
+        taskId: z.string().optional().describe("use this task's box marks (on raw frames) and mask"),
+        marks: z.array(z.number().int().positive()).optional().describe("with taskId: only these marks' boxes"),
+        padding: z.number().int().nonnegative().max(256).optional().describe('px kept around each box (default 0)'),
+        cleanup: z.enum(['none', 'background', 'redraw']).optional(),
+        prompt: z.string().optional().describe('redraw: added to the prompt'),
+        append: z.boolean().optional().describe('add to an existing reference'),
+        provider: providerArg,
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await extractReference(project, providers, args);
+        const lines = [
+          `${r.created ? 'Created' : 'Added to'} ${referenceText(r.assetId)}`,
+          ...r.pieces.map((p, i) => `${i + 1}. ${p.label}: ${p.box.width}×${p.box.height} at (${p.box.x}, ${p.box.y}) of ${p.from}`),
+          ...r.warnings.map(w => `- ${w}`),
+        ];
+        if (r.result) lines.push(opSummary(r.result));
+        return [text(lines.join('\n')), ...(await refSheet(r.assetId))];
+      })
+  );
+
+  server.registerTool(
+    'reference_generate',
+    {
+      title: 'Draw a reference from a reference',
+      description:
+        "New reference images drawn from existing ones (an image model with the source as its subject reference; PixelLab or OpenAI, not Ludo), into a reference asset. mode: variations (more of the same kind of thing: trees from a tree, bushes, flowers; items name each, or count), turnaround (the same character in directions, default s w n: front, side, back), poses (items: \"running\", \"swinging a sword\"…) or custom (items: what each shows). layout separate (default): one image per item, one request each, labelled. sheet: one image with them all side by side (one request, more consistent between them, smaller each), cut into its figures and labelled when the count matches. The subject is the source's description unless description is given, so write a good one. Results are ref:<id>/<label>: point a character at them (generate_character { references: [\"ref:<id>/s\"] }, or asset_create { references }) to draw a sprite from the sheet. Waits up to timeoutSec, then leaves the job for job_wait.",
+      inputSchema: {
+        id: z.string().describe('the reference to make, e.g. "knight-turnaround"'),
+        from: z.array(z.string()).min(1).describe('what to draw from: "ref:<asset>", "ref:<asset>/<label>", a bare asset id, or an image path (up to 4 images are sent)'),
+        mode: z.enum(['variations', 'turnaround', 'poses', 'custom']),
+        items: z.array(z.string()).optional().describe('variations: what each should be ("a pine", "a birch"); poses: the poses; custom: what each image shows'),
+        count: z.number().int().min(1).max(8).optional().describe('variations without items (default 4)'),
+        directions: z.array(z.string()).optional().describe('turnaround facings (default ["s", "w", "n"]); any of s sw w nw n ne e se'),
+        layout: z.enum(['separate', 'sheet']).optional(),
+        prompt: z.string().optional().describe('added to every prompt (after the subject)'),
+        description: z.string().optional().describe("the subject, and the new reference's description (default the source's description)"),
+        styleReferences: styleReferencesArg,
+        append: z.boolean().optional().describe('add to an existing reference'),
+        seed: z.number().int().optional(),
+        provider: providerArg,
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await generateReference(project, providers, args);
+        const lines = [`Plan (${args.layout ?? 'separate'}): ${r.plan.map(p => p.label).join(', ')}`, opSummary(r.result)];
+        if (r.result.done.length) lines.unshift(referenceText(args.id));
+        return [text(lines.join('\n')), ...(r.result.done.length ? await refSheet(args.id) : [])];
+      })
+  );
+
+  server.registerTool(
+    'reference_list',
+    {
+      title: 'List references',
+      description: "Free. Every reference asset (and scene mockup) with its images' labels, where it came from, and which assets point at it in their references.",
+      inputSchema: {},
+    },
+    () =>
+      run(() => {
+        const assets = project.listAssets();
+        const refs = assets.filter(a => isReferenceKind(a));
+        return [
+          text(
+            refs.map(a => ({
+              id: a.id,
+              kind: a.kind,
+              description: a.description,
+              images: referenceImages(project, a).map(i => `ref:${a.id}/${i.label}`),
+              made: a.reference?.made,
+              mode: a.reference?.mode,
+              from: a.reference?.from,
+              usedBy: assets.filter(b => b.references?.some(r => r === `ref:${a.id}` || r.startsWith(`ref:${a.id}/`))).map(b => b.id),
+            }))
+          ),
+        ];
       })
   );
 

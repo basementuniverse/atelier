@@ -22,11 +22,11 @@ import type { ImageRequest } from '../providers/provider.js';
 import { blank, decode, encode } from '../image/raw.js';
 import { paintoverEdit } from '../image/markup.js';
 import { readPaletteFile, hex } from '../image/palette.js';
-import { readReferences, readStyleReferences } from './references.js';
+import { readFrameRef, readReferences, readStyleReferences } from './references.js';
 import { largestSource, proxyRotation, type ProxyOptions } from './proxy.js';
 
 /** How to describe a facing in a prompt */
-const FACING: Record<string, string> = {
+export const FACING: Record<string, string> = {
   s: 'front view, facing the viewer',
   sw: 'three-quarter front view, facing down-left',
   w: 'side view, facing left',
@@ -50,6 +50,7 @@ const KIND_FOR_ASSET: Record<AssetRecord['kind'], ImageRequest['kind']> = {
   ui: 'ui',
   scene: 'background',
   tileset: 'tile',
+  reference: 'generic',
 };
 
 /** The direction a single image is drawn facing: south if the asset has it, else the first generated one */
@@ -78,7 +79,7 @@ export type GenerateImageOptions = {
   candidates?: boolean;
   transparent?: boolean;
   timeoutSec?: number;
-  /** images of the subject to draw: frame references or project-relative paths */
+  /** images of the subject to draw: frame references, ref: specs or project-relative paths (default: the asset's references) */
   references?: string[];
   /** style references for this call instead of the style guide's ([] for none) */
   styleReferences?: string[];
@@ -329,7 +330,7 @@ export async function editImage(
         size: workingSize(project, asset),
         prompt,
         mask,
-        reference: read(opts.reference),
+        reference: opts.reference ? readFrameRef(project, asset, opts.reference) : undefined,
         n,
         transparent: true,
       }),

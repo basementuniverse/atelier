@@ -96,9 +96,12 @@ Paint or generate a whole scene, then cut every object out of it as a separate p
 | `maxShare` / `includeBackground` | You want the floor or wall layer too |
 | `sources` | Only some layers, or a split that isn't the latest: `["layers:2", "layers:<genId>/3"]` |
 | `into: "candidates"` + `targetAssetId` | You want a mockup object as a new look for an *existing* asset (then `candidate_select`) |
+| `into: "references"` | You want the objects as references to draw variations from, not as props yet ([Reference images](10-references.md)) |
 | `prefix` | Automatic names (`tavern-obj-01`, …) instead of `names` |
 
 If a layer split puts an object's shadow on its own layer, leave that layer out (`sources`) or add a shadow back with `drop_shadow`.
+
+**Only want a few things from a mockup, or want more like them?** Point at them instead: box them on the mockup's page, cut them out into a reference, and draw variations from it. See [Reference images](10-references.md#recipe-cut-props-out-of-a-mockup).
 
 ## Props from images you already have
 

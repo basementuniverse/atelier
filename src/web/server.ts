@@ -48,7 +48,9 @@ import {
   TaskPatch,
 } from '../core/tasks.js';
 import { batchEstimate, estimateTask, formatEstimate } from '../core/estimate.js';
-import type { Task } from '../core/schema.js';
+import type { AssetRecord, Task } from '../core/schema.js';
+import { isReferenceKind, referenceImages, resolveRef } from '../core/references.js';
+import { createReference, extractReference, slugLabel } from '../core/refsheets.js';
 
 /**
  * The companion web app: a small JSON API over the same Project and database
@@ -118,8 +120,29 @@ const AssetPatch = z
         })
       )
       .optional(),
+    /** standing subject references: ref: specs */
+    references: z.array(z.string().regex(/^ref:/, 'a ref: spec')).nullable().optional(),
+    /** a reference's image labels */
+    reference: z.object({ labels: z.array(z.string().min(1)) }).strict().optional(),
   })
   .strict();
+
+const ImageUpload = z.object({ name: z.string().default('image'), data: z.string().regex(/^data:image\/(png|jpeg|webp);base64,/, 'a PNG, JPEG or WebP data URL') });
+const NewReference = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/, 'lowercase letters, digits, - and _'),
+  description: z.string().min(1),
+  images: z.array(ImageUpload).min(1),
+  split: z.boolean().optional(),
+});
+const ExtractBody = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/, 'lowercase letters, digits, - and _'),
+  description: z.string().optional(),
+  /** the raw frame the marks are on: animation/direction/frame */
+  at: z.string().regex(/^[^/]+\/[^/]+\/\d+$/),
+  regions: z.array(z.object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive(), label: z.string().optional() })).default([]),
+  mask: z.string().regex(/^data:image\/png;base64,/).optional(),
+  append: z.boolean().optional(),
+});
 
 /** What the Style guide page can change. Provider settings stay with style_guide_update. */
 const StylePatch = z
@@ -185,6 +208,19 @@ export async function startWebServer(
     }
     return undefined;
   };
+
+  /** An asset's standing references, each with the images it stands for (or why it doesn't resolve) */
+  const referencesView = (a: AssetRecord) =>
+    (a.references ?? []).map(spec => {
+      try {
+        return { spec, images: resolveRef(project, spec).map(i => ({ label: i.label, url: fileUrl(i.file) })) };
+      } catch (e) {
+        return { spec, images: [], error: e instanceof Error ? e.message : String(e) };
+      }
+    });
+
+  /** The assets whose standing references point at this one */
+  const usedBy = (id: string) => project.listAssets().filter(b => b.references?.some(r => r === `ref:${id}` || r.startsWith(`ref:${id}/`))).map(b => b.id);
 
   /** The style guide as the Style guide page shows it: files turned into URLs, colours read from the palette file */
   const styleView = () => {
@@ -294,6 +330,10 @@ export async function startWebServer(
       motions: project.listSkeletons().flatMap(sk => Object.keys(project.skeleton(sk).animations).map(m => ({ skeleton: sk, motion: m }))),
       render: project.styleGuide().render,
       ids: assets.map(a => a.id),
+      /** reference assets and mockups to draw a new asset from, with their images */
+      references: assets
+        .filter(a => isReferenceKind(a))
+        .map(a => ({ id: a.id, kind: a.kind, description: a.description, images: referenceImages(project, a).map(i => ({ label: i.label, url: fileUrl(i.file) })) })),
     };
   };
 
@@ -468,6 +508,23 @@ export async function startWebServer(
       }
     }
 
+    if (resource === 'references' && method === 'POST') {
+      const b = NewReference.parse(body);
+      try {
+        const r = await createReference(project, {
+          id: b.id,
+          description: b.description,
+          pngs: b.images.map(i => Buffer.from(i.data.slice(i.data.indexOf(',') + 1), 'base64')),
+          labels: b.split ? undefined : b.images.map((i, n) => slugLabel(path.basename(i.name, path.extname(i.name)), String(n + 1))),
+          split: b.split,
+        });
+        return { assetId: r.asset.id, warnings: r.warnings };
+      } catch (e) {
+        if (e instanceof Error && !(e instanceof z.ZodError)) throw new HttpError(400, e.message);
+        throw e;
+      }
+    }
+
     if (resource === 'skeletons') {
       if (!id || !project.hasSkeleton(id)) throw new HttpError(404, `No skeleton ${id}`);
       if (!sub && method === 'GET') return project.skeleton(id);
@@ -479,6 +536,10 @@ export async function startWebServer(
         return project.listAssets().map(a => ({
           id: a.id,
           kind: a.kind,
+          description: a.description,
+          reference: isReferenceKind(a),
+          references: a.references ?? [],
+          labels: isReferenceKind(a) ? referenceImages(project, a).map(i => i.label) : undefined,
           status: a.status,
           canvas: a.canvas,
           animations: Object.keys(a.animations),
@@ -498,10 +559,47 @@ export async function startWebServer(
           raw: framesOf(id, 'raw'),
           candidates: listCandidates(project, id).map(c => ({ ...c, files: c.files.map(fileUrl) })),
           pending: project.pending(id).map(p => ({ id: p.id, kind: p.kind, provider: p.provider, animation: p.animation })),
+          references: referencesView(project.asset(id)),
+          images: isReferenceKind(project.asset(id)) ? referenceImages(project, project.asset(id)).map(i => ({ label: i.label, index: i.index, url: fileUrl(i.file) })) : undefined,
+          usedBy: isReferenceKind(project.asset(id)) ? usedBy(id) : undefined,
         };
       }
       if (!sub && method === 'PATCH') {
-        return project.editAsset(id, AssetPatch.parse(body), 'web_edit').asset;
+        const patch = AssetPatch.parse(body);
+        for (const r of patch.references ?? []) {
+          try {
+            resolveRef(project, r);
+          } catch (e) {
+            throw new HttpError(400, e instanceof Error ? e.message : String(e));
+          }
+        }
+        const labels = patch.reference?.labels;
+        if (labels) {
+          const n = referenceImages(project, project.asset(id)).length;
+          if (!isReferenceKind(project.asset(id))) throw new HttpError(400, `"${id}" is not a reference`);
+          if (labels.length !== n) throw new HttpError(400, `"${id}" has ${n} image(s): give ${n} labels`);
+          if (new Set(labels).size !== labels.length) throw new HttpError(400, 'Two images have the same label');
+        }
+        return project.editAsset(id, patch, 'web_edit').asset;
+      }
+      if (sub === 'extract' && method === 'POST') {
+        // a free cut-out of what the marks show, into a reference (Claude's reference_extract, without the cleanup)
+        const b = ExtractBody.parse(body);
+        try {
+          const r = await extractReference(project, providers, {
+            assetId: id,
+            id: b.id,
+            description: b.description,
+            image: `raw:${b.at}`,
+            regions: b.regions,
+            maskPng: b.mask ? Buffer.from(b.mask.slice(b.mask.indexOf(',') + 1), 'base64') : undefined,
+            append: b.append,
+          });
+          return { assetId: r.assetId, created: r.created, pieces: r.pieces, warnings: r.warnings };
+        } catch (e) {
+          if (e instanceof Error && !(e instanceof z.ZodError)) throw new HttpError(400, e.message);
+          throw e;
+        }
       }
       if (sub === 'normalise' && method === 'POST') {
         const results = await normaliseAsset(project, { assetId: id });

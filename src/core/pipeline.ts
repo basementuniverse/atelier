@@ -28,6 +28,7 @@ import { importEstimate } from './rig.js';
 import { importProxyStep, sha256 } from './proxy.js';
 import { readFrameRef } from './references.js';
 import { importDepth } from './normals.js';
+import { importReferenceOp } from './refsheets.js';
 
 /**
  * How provider work is tracked and how results land on disk. Every generation:
@@ -403,6 +404,9 @@ async function importOp(
   }
   if (op.kind === 'depth') {
     return [...warnings, ...(await importDepth(project, provider, assetId, op, ok))];
+  }
+  if (op.kind === 'reference') {
+    return [...warnings, ...(await importReferenceOp(project, provider, assetId, op, ok))];
   }
   return [...warnings, ...(await importImages(project, provider, assetId, op, ok))];
 }

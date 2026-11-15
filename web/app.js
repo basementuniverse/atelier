@@ -101,6 +101,7 @@ function App() {
   else if (page === 'asset') body = html`<${AssetPage} id=${route[1]} key=${location.hash} />`;
   else if (page === 'rig') body = html`<${RigPage} assetId=${route[1]} key=${route[1]} />`;
   else if (page === 'new-asset') body = html`<${NewAsset} />`;
+  else if (page === 'new-reference') body = html`<${NewReference} />`;
   else if (page === 'history') body = html`<${History} assetId=${route[1]} key=${route[1]} />`;
   else if (page === 'style') body = html`<${StyleGuide} />`;
   else if (page === 'request') body = html`<${RequestPage} id=${route[1]} key=${route[1]} onDone=${status.reload} />`;
@@ -338,25 +339,97 @@ function Inbox({ others = [] }) {
 // Assets
 // -----------------------------------------------------------------------------
 
+function AssetThumb({ a }) {
+  return html`<a class="thumb" href=${`#/asset/${a.id}`}>
+    <div class=${`img checker${a.pixel ? ' crisp' : ''}`}>${a.thumbnail ? html`<img src=${a.thumbnail} alt="" />` : html`<span class="muted">no frames</span>`}</div>
+    <div class="row" style="justify-content:space-between;margin-top:6px">
+      <strong>${a.id}</strong>${a.reference ? html`<span class="pill">${a.kind}</span>` : html`<span class=${`pill ${a.status}`}>${a.status}</span>`}
+    </div>
+    ${a.reference
+      ? html`<div class="muted clip" title=${a.description}>${a.description}</div>`
+      : html`<div class="muted">${a.canvas.width}×${a.canvas.height} · ${a.animations.length} anim · ${a.directions.length} dir${a.references.length ? ' · from a reference' : ''}</div>`}
+    ${a.export?.stale && html`<div class="stale" title=${a.export.changesSince.join('\n')}>changed since export</div>`}
+  </a>`;
+}
+
 function Assets() {
   const assets = useApi('assets', { interval: 10000 });
   if (assets.error) return html`<p class="error-box">${assets.error}</p>`;
+  const list = assets.data ?? [];
+  const refs = list.filter(a => a.reference);
   return html`
     <div class="row" style="justify-content:space-between">
       <h1>Assets</h1>
       <a class="button primary" href="#/new-asset" title="Describe a new asset: the record is made now, the drawing is queued for Claude">New asset</a>
     </div>
-    <div class="thumbs">
-      ${(assets.data ?? []).map(
-        a => html`<a class="thumb" href=${`#/asset/${a.id}`}>
-          <div class=${`img checker${a.pixel ? ' crisp' : ''}`}>${a.thumbnail ? html`<img src=${a.thumbnail} alt="" />` : html`<span class="muted">no frames</span>`}</div>
-          <div class="row" style="justify-content:space-between;margin-top:6px">
-            <strong>${a.id}</strong><span class=${`pill ${a.status}`}>${a.status}</span>
-          </div>
-          <div class="muted">${a.canvas.width}×${a.canvas.height} · ${a.animations.length} anim · ${a.directions.length} dir</div>
-          ${a.export?.stale && html`<div class="stale" title=${a.export.changesSince.join('\n')}>changed since export</div>`}
-        </a>`
-      )}
+    <div class="thumbs">${list.filter(a => !a.reference).map(a => html`<${AssetThumb} a=${a} key=${a.id} />`)}</div>
+    <div class="row" style="justify-content:space-between;margin-top:24px">
+      <h2 style="margin:0">References and mockups</h2>
+      <a class="button" href="#/new-reference" title="Add an image to work from: a mockup, concept art, a character sheet">New reference</a>
+    </div>
+    <p class="muted" style="margin-top:4px">Art direction, never exported. Box or mask what you like on one to cut it out, or queue a task for variations, a turnaround or poses. New assets can be drawn from them.</p>
+    ${!refs.length && html`<p class="muted">None yet.</p>`}
+    <div class="thumbs">${refs.map(a => html`<${AssetThumb} a=${a} key=${a.id} />`)}</div>
+  `;
+}
+
+/** #/new-reference: images uploaded as a reference asset (free), optionally cut into the figures on a sheet */
+function NewReference() {
+  const assets = useApi('assets');
+  const [f, setF] = useState({ id: '', description: '', split: false });
+  const [files, setFiles] = useState([]); // { name, data }
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState();
+  const set = (k, v) => setF(prev => ({ ...prev, [k]: v }));
+  const taken = (assets.data ?? []).some(a => a.id === f.id);
+  const idOk = /^[a-z0-9][a-z0-9-_]*$/.test(f.id) && !taken;
+  const addFiles = async e => {
+    const picked = [...e.target.files];
+    e.target.value = '';
+    const read = await Promise.all(picked.map(async file => ({ name: file.name, data: await readDataUrl(file) })));
+    setFiles(list => [...list, ...read]);
+    if (!f.id && picked[0]) set('id', picked[0].name.replace(/\.[^.]+$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''));
+  };
+  const submit = async () => {
+    setSaving(true);
+    setError(undefined);
+    try {
+      const r = await api('references', { method: 'POST', body: { id: f.id, description: f.description.trim(), images: files, split: f.split } });
+      location.hash = `#/asset/${r.assetId}`;
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return html`
+    <div class="row" style="margin-bottom:8px">
+      <a class="back" href="#/assets" title="Back to assets" aria-label="Back to assets">‹</a>
+      <h1 style="margin:0">New reference</h1>
+    </div>
+    <p class="muted" style="margin-top:0">An image to work from: a mockup, concept art, a character sheet. Free. On its page you can box or mask parts of it to cut them out, and queue variations, a turnaround or poses for Claude.</p>
+    <div class="card stack" style="max-width:720px">
+      <div class="row">
+        <label class="row" style="gap:6px">id <input type="text" value=${f.id} placeholder="knight-concept" onInput=${e => set('id', e.target.value.trim().toLowerCase())} /></label>
+        ${f.id && !idOk && html`<span class="warn-text">${taken ? 'taken' : 'lowercase letters, digits, - and _'}</span>`}
+      </div>
+      <label class="stack" style="gap:4px">what it shows
+        <textarea rows="2" value=${f.description} placeholder="A knight in dented blue plate armour with a red plume" onInput=${e => set('description', e.target.value)} />
+      </label>
+      <label class="row" style="gap:6px">images <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange=${addFiles} /></label>
+      <div class="row">
+        ${files.map(
+          (x, i) => html`<figure class="ref">
+            <img class="checker" src=${x.data} alt=${x.name} />
+            <figcaption class="muted">${x.name} <a href="javascript:void 0" onClick=${() => setFiles(list => list.filter((_, j) => j !== i))}>remove</a></figcaption>
+          </figure>`
+        )}
+      </div>
+      <label class="row" style="gap:6px"><input type="checkbox" checked=${f.split} onChange=${e => set('split', e.target.checked)} /> It's a sheet: cut it into the separate figures on it (they need empty space or a flat background between them)</label>
+      <div class="row">
+        <button class="primary" disabled=${saving || !idOk || !f.description.trim() || !files.length} onClick=${submit}>Create reference</button>
+      </div>
+      ${error && html`<p class="error-box">${error}</p>`}
     </div>
   `;
 }
@@ -373,6 +446,7 @@ function NewAsset() {
   const [f, setF] = useState({ id: '', kind: 'character', description: '', width: '', height: '', directions: '4', mirror: '', instructions: '', mode: '', maxUsd: '' });
   const [animations, setAnimations] = useState([]);
   const [refs, setRefs] = useState([]); // { name, data, style }
+  const [library, setLibrary] = useState(() => (hashQuery().ref ? [hashQuery().ref] : [])); // ref: specs
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState();
   const o = opts.data;
@@ -401,6 +475,7 @@ function NewAsset() {
             canvas: { width: Number(f.width), height: Number(f.height) },
             directions: f.directions,
             ...(f.mirror ? { mirror: f.mirror } : {}),
+            ...(library.length ? { references: library } : {}),
           },
           instructions: f.instructions,
           animations: animations.filter(a => a.name),
@@ -490,7 +565,26 @@ function NewAsset() {
       </div>
       <div class="card stack">
         <h2>References</h2>
-        <p class="muted" style="margin:0">A concept, a sketch, an earlier design. Tick "style" for images of the look rather than the subject: those go to art/style/refs/.</p>
+        ${o.references.length > 0 &&
+        html`<div class="stack">
+          <p class="muted" style="margin:0">Draw it from a reference you have: pick all of one, or single images. They stay on the asset, so every later generation of it uses them too.</p>
+          ${o.references.map(r => {
+            const all = `ref:${r.id}`;
+            const on = spec => library.includes(spec);
+            const flip = spec => setLibrary(list => (list.includes(spec) ? list.filter(x => x !== spec) : [...list.filter(x => spec !== all || !x.startsWith(`${all}/`)), spec]));
+            return html`<div class="stack lib-ref" style="gap:4px">
+              <label class="row" style="gap:6px"><input type="checkbox" checked=${on(all)} onChange=${() => flip(all)} /><strong>${r.id}</strong> <span class="muted clip" title=${r.description}>${r.description}</span></label>
+              <div class="row" style="gap:4px">
+                ${r.images.map(im => {
+                  const spec = `${all}/${im.label}`;
+                  const picked = on(all) || on(spec);
+                  return html`<button class=${`lib-image${picked ? ' on' : ''}`} disabled=${on(all)} title=${spec} onClick=${() => flip(spec)}><img class="checker" src=${im.url} alt=${im.label} /><span class="muted">${im.label}</span></button>`;
+                })}
+              </div>
+            </div>`;
+          })}
+        </div>`}
+        <p class="muted" style="margin:0">Or add images: a concept, a sketch, an earlier design. Tick "style" for images of the look rather than the subject: those go to art/style/refs/.</p>
         <label class="row" style="gap:6px">add <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange=${addFiles} /></label>
         <div class="row">
           ${refs.map(
@@ -725,6 +819,7 @@ const TASK_KINDS = {
   regenerate: 'Redo an animation or a direction',
   animate: 'Add an animation',
   variations: 'More options to pick from',
+  reference: 'Cut out, vary or turn a reference image',
   pose: 'Joints or a motion changed: redraw',
   brief: 'A new asset',
   note: 'Anything else, in words',
@@ -2693,6 +2788,95 @@ function simplifyPoints(points, min = 1.5) {
  * `target` is what the markup is for: { task } (a task view, opened from the Task page), { request } (an
  * annotate or look request), or nothing (a new task). `initial` is { stage, anim, dir, frame } to open on.
  */
+/**
+ * On a reference or a mockup: its images with the ref: spec each one goes by (labels editable), and the
+ * assets drawn from it. On any other asset: the references it's drawn from, which Claude sends with every
+ * generation of it that names none.
+ */
+function ReferencesCard({ d, library, onChange }) {
+  const asset = d.asset;
+  const isRef = asset.kind === 'reference' || asset.kind === 'scene';
+  const [labels, setLabels] = useState();
+  const [error, setError] = useState();
+  const [busy, setBusy] = useState(false);
+  const patch = async body => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await api(`assets/${asset.id}`, { method: 'PATCH', body });
+      setLabels(undefined);
+      await onChange();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (isRef) {
+    const images = d.images ?? [];
+    if (!images.length) return null;
+    const editing = labels ?? images.map(i => i.label);
+    const dirty = labels && labels.some((l, i) => l !== images[i].label);
+    return html`<div class="card stack" style="margin-bottom:12px">
+      <div class="row" style="justify-content:space-between">
+        <h2 style="margin:0">Images</h2>
+        <span class="muted">${d.usedBy?.length ? html`Drawn from by ${d.usedBy.map((u, i) => html`${i ? ', ' : ''}<a href=${`#/asset/${u}`}>${u}</a>`)}` : 'No asset is drawn from it yet: pick it in New asset, or on an asset under "Drawn from".'}</span>
+      </div>
+      <div class="row ref-images">
+        ${images.map(
+          (im, i) => html`<figure class="ref">
+            <img class="checker" src=${im.url} alt=${im.label} />
+            <figcaption class="stack" style="gap:2px">
+              ${asset.kind === 'reference'
+                ? html`<input type="text" value=${editing[i]} aria-label=${`Label of image ${i + 1}`} onInput=${e => setLabels(editing.map((l, j) => (j === i ? e.target.value.trim().toLowerCase().replace(/[^a-z0-9-_]+/g, '-') : l)))} />`
+                : ''}
+              <code class="muted" title="How Claude and other assets point at this image">ref:${asset.id}/${editing[i]}</code>
+            </figcaption>
+          </figure>`
+        )}
+      </div>
+      ${dirty && html`<div class="row"><button class="primary" disabled=${busy} onClick=${() => patch({ reference: { labels: editing } })}>Save labels</button><button class="link" onClick=${() => setLabels(undefined)}>Undo</button></div>`}
+      ${error && html`<p class="error-box">${error}</p>`}
+    </div>`;
+  }
+  const refs = d.references ?? [];
+  const options = (library ?? []).filter(a => a.reference && a.id !== asset.id);
+  if (!refs.length && !options.length) return null;
+  const add = spec => spec && !refs.some(r => r.spec === spec) && patch({ references: [...refs.map(r => r.spec), spec] });
+  return html`<div class="card stack" style="margin-bottom:12px">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Drawn from</h2>
+      <span class="muted">Claude sends these with every generation of ${asset.id} that names no references of its own.</span>
+    </div>
+    ${refs.length > 0 &&
+    html`<div class="row">
+      ${refs.map(
+        r => html`<figure class="ref">
+          <div class="row" style="gap:2px">${r.images.slice(0, 4).map(im => html`<img class="checker" style="max-width:${r.images.length > 1 ? 60 : 120}px" src=${im.url} alt=${im.label} />`)}</div>
+          <figcaption class="muted">
+            <a href=${`#/asset/${r.spec.slice(4).split('/')[0]}`}>${r.spec}</a>${r.images.length > 1 ? ` (${r.images.length} images)` : ''}
+            ${r.error && html`<span class="warn-text">${r.error}</span>`}
+            <button class="link" disabled=${busy} onClick=${() => patch({ references: refs.filter(x => x.spec !== r.spec).map(x => x.spec) })}>remove</button>
+          </figcaption>
+        </figure>`
+      )}
+    </div>`}
+    ${options.length > 0 &&
+    html`<label class="row" style="gap:6px">add
+      <select value="" disabled=${busy} onChange=${e => add(e.target.value)}>
+        <option value="">a reference…</option>
+        ${options.map(
+          a => html`<optgroup label=${a.id}>
+            <option value=${`ref:${a.id}`}>${a.id}${(a.labels?.length ?? 0) > 1 ? `: all ${a.labels.length} images` : ''}</option>
+            ${(a.labels?.length ?? 0) > 1 && a.labels.map(l => html`<option value=${`ref:${a.id}/${l}`}>${a.id}/${l}</option>`)}
+          </optgroup>`
+        )}
+      </select>
+    </label>`}
+    ${error && html`<p class="error-box">${error}</p>`}
+  </div>`;
+}
+
 function AssetEditor({ assetId, review, onReviewed, target, initial }) {
   const data = useApi(`assets/${assetId}`);
   const [stage, setStage] = useState();
@@ -2736,6 +2920,8 @@ function AssetEditor({ assetId, review, onReviewed, target, initial }) {
   const style = useApi(target?.request ? null : 'style');
   const [scopeEdit, setScopeEdit] = useState();
   const [draftTask, setDraftTask] = useState({ kind: 'edit', title: '', instructions: '' });
+  const [cut, setCut] = useState({ id: '', description: '' });
+  const library = useApi(target?.request ? null : 'assets');
   const [markNote, setMarkNote] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -3172,7 +3358,7 @@ function AssetEditor({ assetId, review, onReviewed, target, initial }) {
       const created = await api('tasks', {
         method: 'POST',
         body: {
-          kind: draftTask.kind,
+          kind: taskKind,
           title: draftTask.title.trim() || (markup.annotations[0]?.note ? `${asset.id}: ${markup.annotations[0].note}` : `Changes to ${asset.id}`),
           assetId: asset.id,
           status,
@@ -3189,6 +3375,35 @@ function AssetEditor({ assetId, review, onReviewed, target, initial }) {
       const layers = layersBody();
       if (Object.keys(layers).length) await api(`tasks/${created.id}/markup`, { method: 'POST', body: { ...layers, rev: created.rev } });
       location.hash = `#/task/${created.id}`;
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // a reference or a mockup: what the boxes (and the mask) show, cut out into a new reference, free
+  const isRef = asset && (asset.kind === 'reference' || asset.kind === 'scene');
+  const boxes = markup.annotations.filter(a => a.type === 'box');
+  const cutAt = boxes[0]?.at ?? markup.mask?.at;
+  const cutBoxes = markup.stage === 'raw' || !boxes.length ? boxes.filter(b => b.at === cutAt) : [];
+  const cutMask = markup.mask && markup.mask.at === cutAt && !layerEmpty(markup.mask.canvas) ? markup.mask : undefined;
+  const taskKind = isRef ? (['reference', 'note'].includes(draftTask.kind) ? draftTask.kind : 'reference') : draftTask.kind;
+  const cutOut = async () => {
+    setSaving(true);
+    setError(undefined);
+    try {
+      const res = await api(`assets/${asset.id}/extract`, {
+        method: 'POST',
+        body: {
+          id: cut.id,
+          ...(cut.description.trim() ? { description: cut.description.trim() } : {}),
+          at: cutAt,
+          regions: cutBoxes.map(b => ({ ...b.rect, ...(b.note ? { label: b.note } : {}) })),
+          ...(cutMask ? { mask: maskDataUrl(cutMask.canvas) } : {}),
+        },
+      });
+      location.hash = `#/asset/${res.assetId}`;
     } catch (e) {
       setError(e.message);
     } finally {
@@ -3255,13 +3470,29 @@ function AssetEditor({ assetId, review, onReviewed, target, initial }) {
       ${!notesOnly && !lookOnly && (markup.mask || viewTool === 'mask') && layerCard('mask', 'Mask: what may change')}
       ${!notesOnly && !lookOnly && (markup.paint || viewTool === 'paint' || viewTool === 'pick') && layerCard('paint', 'Paint-over')}
       ${!t && !r &&
+      isRef &&
+      hasMarkup &&
+      html`<fieldset class="stack">
+        <legend>Cut out into a new reference</legend>
+        ${cutBoxes.length || cutMask
+          ? html`<p class="muted" style="margin:0">Free. ${cutBoxes.length ? `${cutBoxes.length} box${cutBoxes.length > 1 ? 'es' : ''}, each one image named by its note` : 'The masked area'}${cutBoxes.length && cutMask ? ', limited to the mask' : ''}, from raw ${cutAt}.${boxes.length > cutBoxes.length ? ' Boxes on other frames are left out.' : ''} For variations, a turnaround or poses, queue a reference task below instead, or from the new reference.</p>`
+          : html`<p class="warn-text" style="margin:0">Draw the boxes on the raw image (or paint a mask) to cut them out.</p>`}
+        <div class="row">
+          <label class="row" style="gap:6px">id <input type="text" style="width:160px" value=${cut.id} placeholder="trees" onInput=${e => setCut({ ...cut, id: e.target.value.trim().toLowerCase() })} /></label>
+        </div>
+        <input type="text" value=${cut.description} placeholder="what it shows (Claude draws from this)" onInput=${e => setCut({ ...cut, description: e.target.value })} />
+        <div class="row">
+          <button disabled=${saving || !(cutBoxes.length || cutMask) || !/^[a-z0-9][a-z0-9-_]*$/.test(cut.id)} onClick=${cutOut}>Cut out</button>
+        </div>
+      </fieldset>`}
+      ${!t && !r &&
       hasMarkup &&
       html`<fieldset class="stack">
         <legend>New task</legend>
         <div class="row">
           <label class="row" style="gap:6px">kind
-            <select value=${draftTask.kind} onChange=${e => setDraftTask({ ...draftTask, kind: e.target.value })}>
-              ${['edit', 'regenerate', 'animate', 'note'].map(k2 => html`<option value=${k2}>${k2}</option>`)}
+            <select value=${taskKind} onChange=${e => setDraftTask({ ...draftTask, kind: e.target.value })}>
+              ${(isRef ? ['reference', 'note'] : ['edit', 'regenerate', 'animate', 'note']).map(k2 => html`<option value=${k2}>${k2}</option>`)}
             </select>
           </label>
           <label class="row" style="gap:6px">animation <input type="text" style="width:100px" value=${scopeNow.animation} onInput=${e => setScopeField('animation', e.target.value.trim())} /></label>
@@ -3277,7 +3508,7 @@ function AssetEditor({ assetId, review, onReviewed, target, initial }) {
           <input type="number" min="1" style="width:60px" value=${scopeNow.to} aria-label="Last frame" onInput=${e => setScopeField('to', e.target.value)} />
         </label>
         <input type="text" value=${draftTask.title} placeholder="title (default: the first note)" onInput=${e => setDraftTask({ ...draftTask, title: e.target.value })} />
-        <textarea rows="3" value=${draftTask.instructions} placeholder="What to change, in words: the marks show where" onInput=${e => setDraftTask({ ...draftTask, instructions: e.target.value })} />
+        <textarea rows="3" value=${draftTask.instructions} placeholder=${isRef ? 'What to make from what you marked: "four variations of each tree", "this character from the front, side and back, and running"' : 'What to change, in words: the marks show where'} onInput=${e => setDraftTask({ ...draftTask, instructions: e.target.value })} />
         <div class="row">
           <button class="primary" disabled=${saving} onClick=${() => saveMarkup('queued')}>Queue it</button>
           <button disabled=${saving} onClick=${() => saveMarkup('draft')}>Save as draft</button>
@@ -3400,17 +3631,19 @@ function AssetEditor({ assetId, review, onReviewed, target, initial }) {
         <a
           class="button"
           title="Ask Claude for a change to what you're looking at: it waits in the queue"
-          href=${`#/task/new?${new URLSearchParams({ asset: asset.id, stage: stage ?? 'frames', ...(anim ? { anim } : {}), ...(dir ? { dir } : {}), ...(!playing && images.length > 1 ? { frame: String(frame + 1) } : {}) })}`}
+          href=${`#/task/new?${new URLSearchParams({ asset: asset.id, stage: stage ?? 'frames', ...(isRef ? { kind: 'reference' } : {}), ...(anim ? { anim } : {}), ...(dir ? { dir } : {}), ...(!playing && images.length > 1 ? { frame: String(frame + 1) } : {}) })}`}
         >New task</a>
+        ${asset.kind === 'reference' && html`<a class="button" title="A new asset drawn from this reference: the brief, with it picked" href=${`#/new-asset?${new URLSearchParams({ ref: `ref:${asset.id}` })}`}>New asset from this</a>`}
         ${asset.kind === 'character' && html`<a class="button" title="Drag the skeleton's joints, or edit a motion's keyframes" href=${`#/rig/${encodeURIComponent(asset.id)}`}>Edit joints</a>`}
         <a href=${`#/history/${encodeURIComponent(asset.id)}`}>History</a>
-        <span class=${`pill ${asset.status}`}>${asset.status}</span>
+        ${asset.kind !== 'reference' && html`<span class=${`pill ${asset.status}`}>${asset.status}</span>`}
       </div>
     </div>`}
     <p class="muted" style="margin-top:0">${asset.description} · ${asset.canvas.width}×${asset.canvas.height} · ${asset.kind}</p>
     ${d.export?.stale &&
     html`<p class="notice">Changed since it was exported on ${fmtTime(d.export.exportedAt)} (${d.export.changesSince.join('; ')}). Export it again to update the game.</p>`}
     ${asset.reviewNotes && html`<p>Last review: ${asset.reviewNotes}</p>`}
+    ${!review && !target?.request && html`<${ReferencesCard} d=${d} library=${library.data} onChange=${data.reload} />`}
     <div class=${`editor${d.pixel ? ' crisp' : ''}`}>
       <div class="stack">
         <div class="card">
@@ -3519,7 +3752,7 @@ function AssetEditor({ assetId, review, onReviewed, target, initial }) {
           </div>
           <p class="muted" style="margin:0">Pivot, baseline and attachment point edits are applied with your decision (frames are re-normalised if needed).</p>
         </div>`}
-        ${!target?.request && html`<div class="card stack">
+        ${!target?.request && asset.kind !== 'reference' && html`<div class="card stack">
           <h2>Geometry</h2>
           ${!editable && html`<p class="muted" style="margin:0">Switch to normalised frames to edit.</p>`}
           <span class="seg">
@@ -3536,7 +3769,7 @@ function AssetEditor({ assetId, review, onReviewed, target, initial }) {
           </dl>
           <p class="muted" style="margin:0">With the Place tool (V), click the frame to place the selected item. Blue cross = pivot (sprite origin), red line = baseline.</p>
         </div>`}
-        ${spec && !target?.request &&
+        ${spec && !target?.request && asset.kind !== 'reference' &&
         html`<div class="card stack">
           <h2>Animation: ${anim}</h2>
           <label class="row">fps <input type="number" min="1" max="60" value=${spec.fps} onInput=${e => setSpec('fps', Number(e.target.value))} style="width:80px" /></label>
@@ -3548,7 +3781,11 @@ function AssetEditor({ assetId, review, onReviewed, target, initial }) {
           </label>
           <div class="muted">contacts: ${spec.contacts?.length ? spec.contacts.join(', ') : 'none'} (tick frames in the strip)</div>
         </div>`}
-        ${!target?.request && html`<div class="card stack">
+        ${!target?.request && asset.kind === 'reference' && (message || error) && html`<div class="card stack">
+          ${message && html`<div class="muted">${message}</div>`}
+          ${error && html`<div class="error-box">${error}</div>`}
+        </div>`}
+        ${!target?.request && asset.kind !== 'reference' && html`<div class="card stack">
           <div class="row">
             ${!review && html`<button class="primary" onClick=${save}>Save</button>`}
             <button

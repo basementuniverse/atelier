@@ -517,8 +517,37 @@ export type PixelateConfig = z.infer<typeof PixelateConfig>;
 /**
  * 'scene': a mockup or concept image to take apart (decompose_layers, extract_objects), not exported as a sprite.
  * 'tileset': a set of tiles for tile-map; the canvas is one tile, each animation is a tile (see `tileset`).
+ * 'reference': reference images (a cut-out from a mockup, variations, a turnaround or poses), art direction for
+ *   other assets (`ref:<id>`), never exported. Its images are the frames of raw/stand/default (see `reference`).
  */
-export const AssetKind = z.enum(['character', 'object', 'prop', 'tile', 'effect', 'ui', 'scene', 'tileset']);
+export const AssetKind = z.enum(['character', 'object', 'prop', 'tile', 'effect', 'ui', 'scene', 'tileset', 'reference']);
+
+/** A box in an image's pixels */
+export const Rect = z.object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() });
+
+/** kind 'reference': what its images are and where they came from */
+export const ReferenceInfo = z.object({
+  /** one per image (frame), in order: "front", "oak", "variation-2"; empty for none */
+  labels: z.array(z.string()).default([]),
+  /** how it was made */
+  made: z.enum(['import', 'extract', 'generate']).optional(),
+  /** generate: what was asked for */
+  mode: z.enum(['variations', 'turnaround', 'poses', 'custom']).optional(),
+  /** the image it was cut from or drawn from */
+  from: z
+    .object({
+      /** ref: specs, asset ids or project-relative paths */
+      sources: z.array(z.string()).default([]),
+      /** extract: the boxes cut out, in the source image's pixels */
+      regions: z.array(Rect.extend({ label: z.string().optional() })).optional(),
+      /** extract: a mask limited what was kept */
+      masked: z.boolean().optional(),
+      /** extract: the task whose marks said where */
+      task: z.string().optional(),
+    })
+    .optional(),
+});
+export type ReferenceInfo = z.infer<typeof ReferenceInfo>;
 
 /** tile-map's TileAlignment: where a tile image sits in its cell (bottom for tiles taller than the grid) */
 export const TileAlignment = z.enum(['top-left', 'top', 'top-right', 'left', 'center', 'right', 'bottom-left', 'bottom', 'bottom-right']);
@@ -597,6 +626,13 @@ export const AssetRecord = z.object({
   tileset: TilesetInfo.optional(),
   /** palette_swap copies: the asset this one's raw frames come from */
   derivedFrom: z.object({ assetId: z.string() }).optional(),
+  /** kind 'reference': labels for its images and where they came from */
+  reference: ReferenceInfo.optional(),
+  /**
+   * Subject references every generation for this asset uses when a call passes none:
+   * "ref:<asset>" (all its images), "ref:<asset>/<n or label>", frame references or project-relative paths
+   */
+  references: z.array(z.string()).optional(),
   status: z.enum(['draft', 'approved', 'rejected']).default('draft'),
   /** Notes from the last human review */
   reviewNotes: z.string().optional(),
@@ -619,7 +655,7 @@ export type AssetRecord = z.infer<typeof AssetRecord>;
 // tasks/<id>/task.json — work you ask Claude for (the reverse of a human request)
 // -----------------------------------------------------------------------------
 
-export const TaskKind = z.enum(['brief', 'edit', 'regenerate', 'animate', 'pose', 'variations', 'note']);
+export const TaskKind = z.enum(['brief', 'edit', 'regenerate', 'animate', 'pose', 'variations', 'reference', 'note']);
 export type TaskKind = z.infer<typeof TaskKind>;
 export const TaskStatus = z.enum(['draft', 'queued', 'claimed', 'review', 'done', 'blocked', 'cancelled']);
 export type TaskStatus = z.infer<typeof TaskStatus>;
@@ -642,7 +678,7 @@ export const FrameAt = z.string().regex(/^[^/]+\/[^/]+\/\d+$/, 'animation/direct
 const Point = z.tuple([z.number(), z.number()]);
 
 export const Annotation = z.discriminatedUnion('type', [
-  z.object({ id: z.number().int().positive(), type: z.literal('box'), at: FrameAt, rect: z.object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() }), note: z.string().default(''), colour: Hex.optional() }),
+  z.object({ id: z.number().int().positive(), type: z.literal('box'), at: FrameAt, rect: Rect, note: z.string().default(''), colour: Hex.optional() }),
   z.object({ id: z.number().int().positive(), type: z.literal('pin'), at: FrameAt, x: z.number(), y: z.number(), note: z.string().default(''), colour: Hex.optional() }),
   z.object({ id: z.number().int().positive(), type: z.literal('stroke'), at: FrameAt, points: z.array(Point).min(2), arrow: z.boolean().default(false), note: z.string().default(''), colour: Hex.optional() }),
 ]);

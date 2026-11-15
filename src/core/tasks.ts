@@ -5,6 +5,7 @@ import { newId } from './project.js';
 import { Annotation, AssetKind, BriefAnimation, FrameAt, Task, TaskKind, TaskMode, TaskScope, TaskStatus, type ThreadEntry } from './schema.js';
 import { listGenerations, revertAsset } from './revert.js';
 import { checkPaintover, normaliseMask } from '../image/markup.js';
+import { resolveRef } from './references.js';
 import { imageSize } from '../image/raw.js';
 import { taskSpend } from './costs.js';
 import { z } from 'zod';
@@ -365,6 +366,8 @@ export const BriefInput = z.object({
     canvas: z.object({ width: z.number().int().positive(), height: z.number().int().positive() }),
     directions: z.union([z.string(), z.array(z.string())]).optional(),
     mirror: z.enum(['flip', 'generate']).optional(),
+    /** reference assets to draw it from, standing on the asset: "ref:<id>" or "ref:<id>/<label>" */
+    references: z.array(z.string().regex(/^ref:/, 'a ref: spec')).optional(),
   }),
   title: z.string().optional(),
   instructions: z.string().optional(),
@@ -394,7 +397,10 @@ export function createBrief(project: Project, input: BriefInput): Task {
     const skeletons = project.listSkeletons().map(id => project.skeleton(id));
     if (!skeletons.some(s => s.animations[a.motion!])) throw new Error(`No skeleton has a motion "${a.motion}" (for ${a.name})`);
   }
-  const asset = project.createAsset({ ...b.asset });
+  for (const r of b.asset.references ?? []) resolveRef(project, r);
+  const { references: standing, ...record } = b.asset;
+  let asset = project.createAsset(record);
+  if (standing?.length) asset = project.updateAsset(asset.id, { references: standing });
   let task = createTask(
     project,
     {

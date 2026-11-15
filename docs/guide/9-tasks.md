@@ -30,7 +30,7 @@ Everything Claude generates while it holds a task is tagged with the task. The H
 
 In the web app, open an asset, stop playback on the frame that's wrong, and click **New task**. The form starts with that asset, animation, direction and frame. Or click **New task** on the Queue page.
 
-- **Kind:** `edit` (change frames), `regenerate` (redo an animation or a direction), `animate` (add an animation: type its new name), `variations` (options to pick from), `pose` (joints or a motion changed: redraw), `brief` (a new asset) or `note` (anything else).
+- **Kind:** `edit` (change frames), `regenerate` (redo an animation or a direction), `animate` (add an animation: type its new name), `variations` (options to pick from), `pose` (joints or a motion changed: redraw), `reference` (cut something out of a reference or a mockup, and draw variations, a turnaround or poses from it: see [Reference images](10-references.md#recipe-from-the-web-app)), `brief` (a new asset) or `note` (anything else).
 - **Scope:** which animation, directions and frames the task covers. Leave them empty for all of them.
 - **Instructions:** what to change and how it should look. Claude never rewrites these. It answers in the task's thread.
 - **References:** drop in a concept, an earlier design or a screenshot. They're saved in the task's `refs/` folder.
@@ -60,6 +60,8 @@ Words are slow for "this bit, here". The asset viewer has markup tools next to P
 3. Under **New task**, check the scope (it starts as the frames you marked), write the instructions, and click **Queue it**.
 
 To add marks to a task you already wrote, click **Mark up on the asset** on its page, then **Save to the task**.
+
+**On a reference or a mockup,** the panel also has **Cut out**: the boxes (or the mask) become a new reference straight away, for free. The New task there is a `reference` task.
 
 **Masks and paint-overs go on raw frames**, because raw frames are what `edit_image` changes. Picking Mask or Paint switches the viewer to raw. Each task has one mask and one paint-over, each on one frame. Painting on another frame moves it there, after asking.
 
@@ -95,7 +97,7 @@ On the Assets page, click **New asset**:
 - **Canvas:** the sizes your other assets use are offered first ("32×32 like hero"), then common sizes.
 - **Directions and mirroring:** as `asset_create` takes them.
 - **Animations wanted:** each with a name, frames and fps, and either the beats in words or a skeleton motion to draw it from.
-- **References:** tick **style** on an image of the look rather than the subject. Style references go to `art/style/refs/`, the rest to the task.
+- **References:** pick from your [reference images](10-references.md) (all of one, or single images); they stay on the asset, so later generations use them too. Or add image files: tick **style** on an image of the look rather than the subject. Style references go to `art/style/refs/`, the rest to the task.
 
 **Create and queue** makes the asset record straight away (free) and queues a `brief` task to draw it. Claude generates the still with your references, then each animation.
 

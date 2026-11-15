@@ -155,6 +155,7 @@ async function normalsGrid(project: Project, asset: AssetRecord, rows: SheetRow[
 
 export async function exportAsset(project: Project, assetId: string): Promise<ExportResult> {
   const asset = project.asset(assetId);
+  if (asset.kind === 'reference') throw new Error(`"${assetId}" is a reference: art direction for other assets (ref:${assetId}), not game content, so it isn't exported.`);
   if (asset.kind === 'tileset') return exportTileset(project, asset);
   const config = project.config();
   const { rows, warnings } = collectRows(project, asset);
@@ -315,6 +316,10 @@ export async function exportProject(
   const skipped: ProjectExportResult['skipped'] = [];
   for (const asset of project.listAssets()) {
     if (opts.assets && !opts.assets.includes(asset.id)) continue;
+    if (asset.kind === 'reference') {
+      skipped.push({ assetId: asset.id, reason: 'a reference (art direction, not game content)' });
+      continue;
+    }
     if (opts.onlyApproved && asset.status !== 'approved') {
       skipped.push({ assetId: asset.id, reason: `status is ${asset.status}` });
       continue;

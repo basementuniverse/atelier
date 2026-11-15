@@ -137,6 +137,7 @@ What each kind of image needs:
 | **Character concept** (one design to build on) | Pass it as `references` to `generate_character`, or import it as a frame. See [Characters](2-characters.md#recipe-from-your-own-concept-art). |
 | **Prop or item concept** | Pass it as `references` to `generate_image` / `generate_variations` (PixelLab, OpenAI), or import it directly. See [Props](3-props.md#props-from-images-you-already-have). |
 | **An existing tile sheet** | `import_tileset`. See [Tilesets](4-tilesets.md#recipe-import-a-tile-sheet-you-already-have). |
+| **Anything to keep working from** (a mockup you'll point at, a character sheet, a set of props you like) | Make it a reference (`reference_create`, or **New reference** in the web app): then cut parts out of it, draw variations, turnarounds and poses from it, and draw assets from it as `ref:<id>`. See [Reference images](10-references.md). |
 
 **Asking an image model for references that work well:**
 

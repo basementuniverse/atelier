@@ -108,6 +108,11 @@ describe('MCP server', () => {
         // Phase 6
         'human_annotate',
         'annotate_frames',
+        // reference images
+        'reference_create',
+        'reference_extract',
+        'reference_generate',
+        'reference_list',
       ].sort()
     );
   });
