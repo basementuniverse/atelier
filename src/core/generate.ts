@@ -23,6 +23,7 @@ import { blank, decode, encode } from '../image/raw.js';
 import { paintoverEdit } from '../image/markup.js';
 import { readPaletteFile, hex } from '../image/palette.js';
 import { readFrameRef, readReferences, readStyleReferences } from './references.js';
+import { rotateFromModel, type ModelRotationOptions } from './models.js';
 import { largestSource, proxyRotation, type ProxyOptions } from './proxy.js';
 
 /** How to describe a facing in a prompt */
@@ -203,13 +204,27 @@ export async function generateRotation(
     directions?: string[];
     provider?: ProviderName;
     timeoutSec?: number;
-    /** redraw: an image model draws each direction. proxy: render every direction from a 3D model (Ludo) */
-    method?: 'redraw' | 'proxy';
+    /** redraw: an image model draws each direction. proxy: render every direction from a 3D model (Ludo). model: render the asset's own model */
+    method?: 'redraw' | 'proxy' | 'model';
     proxy?: Omit<ProxyOptions, 'assetId' | 'from' | 'animation' | 'directions' | 'provider' | 'timeoutSec'>;
+    model?: Omit<ModelRotationOptions, 'assetId' | 'animation' | 'directions' | 'provider' | 'timeoutSec'>;
+    /** method model: a preset (compass-16, yaw-32 …) as well as a list */
+    directionPreset?: string;
   }
 ): Promise<OpResult> {
+  if (opts.method === 'model') {
+    return rotateFromModel(project, providers, {
+      ...opts.model,
+      assetId: opts.assetId,
+      animation: opts.animation,
+      directions: opts.directionPreset ?? opts.directions,
+      provider: opts.provider,
+      timeoutSec: opts.timeoutSec,
+    });
+  }
+  if (opts.directionPreset) throw new Error('directionPreset is for method "model": other methods draw the asset\'s own directions.');
   if (opts.method === 'proxy') {
-    const { method, proxy, ...shared } = opts;
+    const { method, proxy, model, directionPreset, ...shared } = opts;
     return proxyRotation(project, providers, { ...shared, ...proxy });
   }
   const asset = project.asset(opts.assetId);

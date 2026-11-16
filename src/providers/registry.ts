@@ -8,6 +8,7 @@ import { PixelLabClient } from './pixellab.js';
 import { LudoClient } from './ludo.js';
 import { OpenAIClient } from './openai.js';
 import { ReplicateClient } from './replicate.js';
+import { FalClient } from './fal.js';
 
 /**
  * Provider preference by the style guide's `render`, first match wins.
@@ -15,12 +16,18 @@ import { ReplicateClient } from './replicate.js';
  * does) and matting (a fallback for background removal).
  */
 export const ROUTES: Record<StyleGuide['render'], ProviderName[]> = {
-  pixel: ['pixellab', 'ludo', 'openai', 'replicate'],
-  painted: ['ludo', 'openai', 'pixellab', 'replicate'],
-  'prerendered-3d': ['ludo', 'openai', 'pixellab', 'replicate'],
+  pixel: ['pixellab', 'ludo', 'openai', 'replicate', 'fal'],
+  painted: ['ludo', 'openai', 'pixellab', 'replicate', 'fal'],
+  'prerendered-3d': ['ludo', 'openai', 'pixellab', 'replicate', 'fal'],
 };
 
-export const IMAGE_PROVIDERS = ['pixellab', 'ludo', 'openai', 'replicate'] as const;
+/**
+ * Image → 3D (Phase 7): fal first, because it renders faithfully and costs
+ * cents; Ludo's create3DModel is the fallback. Not routed by render.
+ */
+export const MODEL_ROUTE: ProviderName[] = ['fal', 'ludo'];
+
+export const IMAGE_PROVIDERS = ['pixellab', 'ludo', 'openai', 'replicate', 'fal'] as const;
 export type ImageProviderName = (typeof IMAGE_PROVIDERS)[number];
 
 const LUDO_ART_STYLE: Record<StyleGuide['render'], string> = {
@@ -74,6 +81,9 @@ export class Providers {
         case 'replicate':
           client = new ReplicateClient({ apiKey: requireKey('replicate') });
           break;
+        case 'fal':
+          client = new FalClient({ apiKey: requireKey('fal') });
+          break;
       }
       this.cache.set(name, client);
     }
@@ -119,6 +129,8 @@ export class Providers {
       provider.style = { ...style.providerStyle.openai };
     } else if (provider instanceof ReplicateClient) {
       provider.style = { ...style.providerStyle.replicate };
+    } else if (provider instanceof FalClient) {
+      provider.style = { ...style.providerStyle.fal };
     }
     return provider;
   }
@@ -140,7 +152,7 @@ export class Providers {
       }
       return this.configure(project, p);
     }
-    const route = ROUTES[project.styleGuide().render];
+    const route = capability === 'model' ? MODEL_ROUTE : ROUTES[project.styleGuide().render];
     for (const name of route) {
       if (!this.has(name) || !accept(name)) continue;
       const p = this.get(name);
@@ -160,7 +172,8 @@ export class Providers {
 
 const STATIC_CAPABILITIES: Record<ImageProviderName, readonly Capability[]> = {
   pixellab: ['image', 'edit', 'remove-background', 'rotate', 'character', 'animate-character', 'tileset', 'skeleton', 'balance'],
-  ludo: ['image', 'edit', 'remove-background', 'rotate', 'animate-image', 'animate-keyframes', 'transfer-motion', 'proxy', 'balance'],
+  ludo: ['image', 'edit', 'remove-background', 'rotate', 'animate-image', 'animate-keyframes', 'transfer-motion', 'proxy', 'model', 'balance'],
   openai: ['image', 'edit'],
   replicate: ['remove-background', 'layers', 'depth'],
+  fal: ['model'],
 };

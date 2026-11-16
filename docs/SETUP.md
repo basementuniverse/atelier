@@ -41,7 +41,7 @@ Check that `.env` is **not** in the commit (`git ls-files | grep env` should lis
 cd ~/Projects/atelier
 npm install      # installs dependencies and builds dist/ (the "prepare" script)
 npm run prepare  # only if ignore-scripts=true or for some other reason the "prepare" script wasn't run automatically
-npm test         # 98 tests, no network needed
+npm test         # 427 tests, no network needed
 npm link         # puts the `atelier` command on your PATH
 atelier          # prints help
 ```
@@ -121,11 +121,22 @@ Replicate runs the models Atelier uses to split a mockup into layers (`qwen/qwen
 
 Replicate has no balance endpoint, so `atelier balance` shows a note instead of a bar. Atelier prices each run from Replicate's list prices (marked as estimates in the ledger), so `budgets.perSessionUsd` still caps it. Outputs are deleted an hour after a run finishes; Atelier downloads them straight away, but a job left pending for over an hour has to be run again.
 
-### 4e. Optional settings
+### 4e. fal.ai (3D models from images)
+
+fal runs the image → 3D models `generate_model` uses: TRELLIS.2 (the default, about $0.30 a model, textured), Hunyuan3D v2 (about $0.48 textured) and SAM 3D Objects (about $0.02, which also returns the object's pose). Without it, `generate_model` falls back to Ludo's `prop` (4 credits) and `hero` (15) models. Everything after the model (fitting, rendering 32 directions, normals, the Model page) is free and needs no key.
+
+1. Go to <https://fal.ai> and sign in.
+2. **Add credit.** Go to *Dashboard → Billing* and add a payment method or prepaid credit.
+3. **Create a key.** Go to <https://fal.ai/dashboard/keys> → **Add key** → name it `atelier` → copy it (it looks like `<id>:<secret>`).
+4. In `.env`: `FAL_KEY=<id>:<secret>`
+
+fal has no balance endpoint for keys, so `atelier balance` shows a note instead of a bar. Atelier prices each model from fal's list prices (marked as estimates in the ledger), so `budgets.perSessionUsd` still caps it. To use another fal model, map a name to its endpoint id in the style guide: `providerStyle.fal.endpoints`.
+
+### 4f. Optional settings
 
 - `ATELIER_GAME_COMPONENTS=/home/gordon/Projects/game-components`: preview pages fall back to these `build/` files when a game has no `node_modules` copy of the packages.
 
-### 4f. Checking balances
+### 4g. Checking balances
 
 ```bash
 atelier balance            # a bar per provider: what's left of the allowance, and when it renews
@@ -134,7 +145,7 @@ atelier balance --json     # the same, plus each provider's raw response
 
 The web app's dashboard shows the same bars. Balance checks are free at every provider.
 
-### 4g. Budgets (recommended before the first paid run)
+### 4h. Budgets (recommended before the first paid run)
 
 Budgets live in each game's `art/atelier.json` and apply per session (one MCP server process). Ask Claude to set them, e.g. "set Atelier's budget to $3 per session and 100 Ludo credits", or edit the file:
 
@@ -297,6 +308,17 @@ Both work on any character that's already normalised, and cost nothing:
 
 - `normal_map` returns the frame under three lights, and `export_asset` then adds `hero-normals.png`.
 - `export_cutout` needs rest poses (7f). It returns the parts in colours and the walk, and adds a second canvas to the preview page. Install `@basementuniverse/animation` in the game. [The guide](guide/8-skeletons.md#recipe-animate-at-runtime-with-a-cut-out) has the game code.
+
+### 7h. 3D models and any number of directions (Phase 7, fal or Ludo)
+
+Making the model is the only paid step (about $0.30 on fal). Take an asset whose `stand/s` still is drawn, e.g. a car prop, and ask:
+
+> Using Atelier: make a 3D model of `car`, fit it to the still, show me the fit, then render it in 32 directions at the game's camera and show me the frames.
+
+1. `generate_model` sends the larger original behind the still to fal's TRELLIS.2 (or Ludo with `provider: "ludo"`) and keeps the GLB in `art/assets/car/models/`. It returns the model from 8 directions.
+2. `model_fit_view` (free) finds the pitch, turn and scale the still was drawn at. The overlay shows the source in red, the render in blue and where they agree in white.
+3. `generate_rotation { method: 'model', directionPreset: 'yaw-32' }` (free) renders every direction with one scale and normalises them. Give the asset room under its pivot first: the model's ground point is the pivot, and its near side reaches below it.
+4. Open the **Model** page from the asset page to orbit the model, set its front, see every direction, nudge the fit, or build a model from boxes. [The guide](guide/11-models.md) has the rest.
 
 ## 8. Use the export in the game
 

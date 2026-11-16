@@ -32,6 +32,8 @@ export type Capability =
   | 'proxy'
   /** how far each pixel is from the camera, as a grey image, light = near (Replicate depth-anything-v2) */
   | 'depth'
+  /** an image → a 3D model, as a GLB (fal: TRELLIS.2, Hunyuan3D, SAM 3D; Ludo: prop, hero) */
+  | 'model'
   | 'balance';
 
 export type JobState = {
@@ -107,6 +109,23 @@ export type LayersRequest = {
 };
 
 export type DepthRequest = { image: Buffer };
+
+export type ModelRequest = {
+  /** the front view, background removed */
+  image: Buffer;
+  /** the same subject from behind (Ludo prop only) */
+  backImage?: Buffer;
+  /** the provider's model name (fal: trellis-2, hunyuan3d, sam3d; Ludo: prop, hero) */
+  model?: string;
+  /** white = the object, for models that segment (SAM 3D) */
+  mask?: Buffer;
+  /** what the object is, for models that segment by words */
+  prompt?: string;
+  seed?: number;
+};
+
+/** A finished model: the GLB, where it came from, and any pose the provider gave */
+export type ModelResult = { glb: Buffer; url?: string; pose?: Record<string, unknown> };
 
 export type RotateRequest = {
   image: Buffer;
@@ -194,6 +213,11 @@ export interface Provider {
   /** one result image per layer, in the model's own order, which isn't background first */
   decomposeLayers?(req: LayersRequest): Promise<Submitted>;
   estimateDepth?(req: DepthRequest): Promise<Submitted>;
+  imageTo3d?(req: ModelRequest): Promise<Submitted>;
+  /** the model in a finished job's payload (or a synchronous response) */
+  resultModel?(payload: unknown): Promise<ModelResult>;
+  /** the cost of imageTo3d before it's made, for the budget check */
+  estimateModel?(model?: string): Usage | undefined;
 }
 
 export class ProviderError extends Error {

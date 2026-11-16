@@ -36,6 +36,7 @@ export const KEYS = {
   ludo: 'LUDO_API_KEY',
   openai: 'OPENAI_API_KEY',
   replicate: 'REPLICATE_API_TOKEN',
+  fal: 'FAL_KEY',
 } as const;
 
 export type ProviderName = keyof typeof KEYS;

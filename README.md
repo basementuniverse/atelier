@@ -2,7 +2,7 @@
 
 A local MCP server for producing 2D game art with AI. It owns everything that makes the art belong to *your* game: the style guide, the asset records, frame normalisation, QA and export to the `@basementuniverse` packages. Image generation is delegated to providers: PixelLab for pixel art, Ludo for painted and pre-rendered styles, and OpenAI as a fallback. Atelier routes each call by the style guide's `render` and records every call's cost.
 
-> **Status: Phases 0–3 complete, Phase 4 built.** All four providers have run live, and exports have played in a real game. Phase 0 built PixelLab characters and animations, local import, normalisation, contact sheets, export and preview. Phase 1 added:
+> **Status: Phases 0–4 complete; Phases 5–7 built.** PixelLab, Ludo, OpenAI and Replicate have run live, and exports have played in a real game. Phase 0 built PixelLab characters and animations, local import, normalisation, contact sheets, export and preview. Phase 1 added:
 >
 > - Ludo and OpenAI adapters, and routing between providers;
 > - a SQLite job queue, budgets and a cost ledger;
@@ -20,12 +20,16 @@ A local MCP server for producing 2D game art with AI. It owns everything that ma
 >
 > Phase 3 added shared skeletons with walk, run and idle templates, `animate_from_skeleton` (PixelLab), a skeleton editor in the web app, and QA of how closely frames follow their skeleton.
 >
-> Phase 4 adds cut-out characters, moved at runtime through `@basementuniverse/animation`, normal maps, from a free bevel or measured depth, and 2D → 3D proxy rotation.
+> Phase 4 added cut-out characters, moved at runtime through `@basementuniverse/animation`, normal maps, from a free bevel or measured depth, and 2D → 3D proxy rotation.
+>
+> Phase 5 added the task queue (work written in the web app for Claude to do later, within a budget), Phase 6 visual tasks (marks, masks and paint-overs on frames, before/after review with one-click revert), and reference images (cut-outs, variations, turnarounds and poses).
+>
+> Phase 7 adds 3D models of assets: the game's camera as numbers (`style.view`), image → 3D through fal (TRELLIS.2, Hunyuan3D, SAM 3D) or Ludo, fitting a model to the view its sprite was drawn at, rendering any number of directions (16, 32) with one scale and footprint, normals from the model, and a Model page with a box editor. Renders come from one deterministic software renderer shared by the tools and the web app. fal hasn't been run live yet.
 
 **Documentation:**
 
-- **[docs/SETUP.md](docs/SETUP.md)**: step-by-step installation, API keys (PixelLab, Ludo, OpenAI, Replicate), connecting to Claude, first run.
-- **[docs/guide/](docs/guide/README.md)**: **start here to learn Atelier.** Tutorials and recipes with example prompts: art direction, characters, props and mockups, tilesets, effects, review and export, skeletons.
+- **[docs/SETUP.md](docs/SETUP.md)**: step-by-step installation, API keys (PixelLab, Ludo, OpenAI, Replicate, fal), connecting to Claude, first run.
+- **[docs/guide/](docs/guide/README.md)**: **start here to learn Atelier.** Tutorials and recipes with example prompts: art direction, characters, props and mockups, tilesets, effects, review and export, skeletons, the task queue, references and 3D models.
 - **[docs/SPEC.md](docs/SPEC.md)**: architecture, data model, provider notes, roadmap.
 
 ## Setup
@@ -154,5 +158,6 @@ Logs go to stderr only, because stdout is the MCP transport.
 - **OpenAI** (`/v1/images/generations`, `/v1/images/edits`). `gpt-image-2.5-flare` / `-sunburst` (transparent backgrounds), synchronous, costed from token usage.
 - **PixelLab tilesets:** `/create-tileset` (or `/create-tileset-sidescroller`), polled through `/background-jobs/{id}`, tiles read from `GET /tilesets/{id}`.
 - **Replicate** (`https://api.replicate.com/v1`, `Authorization: Bearer …`). Predictions for `qwen/qwen-image-layered` (layers), `bria/remove-background` (matting) and `chenxwh/depth-anything-v2` (depth for normal maps), polled through `/predictions/{id}`, costed from list prices. Models are set in `providerStyle.replicate`.
+- **fal** (`https://queue.fal.run`, `Authorization: Key …`). Image → 3D for `generate_model`: `fal-ai/trellis-2` (default), `fal-ai/hunyuan3d/v2`, `fal-ai/sam-3/3d-objects`, through fal's queue API, costed from list prices. Not yet run live.
 
 Raw requests, responses and job payloads are saved under `sources/`, so any mismatch with a live API is easy to see. SPEC.md §9 lists what still has to be confirmed live.

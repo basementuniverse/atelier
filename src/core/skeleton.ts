@@ -1,4 +1,5 @@
-import { toProviderDirection } from './directions.js';
+import { facingOfYaw, yawOf } from './directions.js';
+import { projectMove } from './view.js';
 import { Skeleton, type BoneTrack, type Easing, type RigJoint, type SkeletonAnimation } from './schema.js';
 import type { BBox } from '../image/raw.js';
 
@@ -104,21 +105,13 @@ export function poseAt(skeleton: Skeleton, motion: SkeletonAnimation, progress: 
 // Projection
 // -----------------------------------------------------------------------------
 
-/** How a character's forward axis lies on the ground: x right, y towards the camera */
-const FACING: Record<string, { x: number; y: number }> = {
-  south: { x: 0, y: 1 },
-  'south-east': { x: Math.SQRT1_2, y: Math.SQRT1_2 },
-  east: { x: 1, y: 0 },
-  'north-east': { x: Math.SQRT1_2, y: -Math.SQRT1_2 },
-  north: { x: 0, y: -1 },
-  'north-west': { x: -Math.SQRT1_2, y: -Math.SQRT1_2 },
-  west: { x: -1, y: 0 },
-  'south-west': { x: -Math.SQRT1_2, y: Math.SQRT1_2 },
-};
-
-/** Directions with no compass meaning (`default`) face the camera */
+/**
+ * How a character's forward axis lies on the ground: x right, y towards the
+ * camera, from the direction's yaw (core/view.ts). Directions with no compass
+ * meaning (`default`) face the camera.
+ */
 export function facingOf(direction: string): { x: number; y: number } {
-  return FACING[toProviderDirection(direction) ?? 'south'];
+  return facingOfYaw(yawOf(direction));
 }
 
 const radians = (deg: number) => (deg * Math.PI) / 180;
@@ -229,8 +222,6 @@ export function posedJoints(
   if (opts.groundLock && skeleton.feet.length) down += Math.min(...skeleton.feet.map(f => before[f].down - after[f].down));
 
   const face = facingOf(camera.direction);
-  const sin = Math.sin(radians(camera.pitch));
-  const cos = Math.cos(radians(camera.pitch));
   const parentOf = new Map(skeleton.bones.map(b => [b.name, b.parent]));
   const at = (ends: Record<string, SidePoint>, ref: EndRef): SidePoint => {
     const bone = ref.end === 'end' ? ref.bone : parentOf.get(ref.bone);
@@ -247,9 +238,8 @@ export function posedJoints(
     }
     const a = at(after, ref);
     const b = at(before, ref);
-    const moved = a.forward - b.forward + forward;
-    const sank = a.down - b.down + down;
-    out[label] = { ...joint, x: joint.x + moved * face.x, y: joint.y + sank * cos + moved * face.y * sin };
+    const move = projectMove(camera.pitch, face, a.forward - b.forward + forward, a.down - b.down + down);
+    out[label] = { ...joint, x: joint.x + move.x, y: joint.y + move.y };
   }
   return out;
 }

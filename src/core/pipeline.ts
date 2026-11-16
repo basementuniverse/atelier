@@ -29,6 +29,7 @@ import { importProxyStep, sha256 } from './proxy.js';
 import { readFrameRef } from './references.js';
 import { importDepth } from './normals.js';
 import { importReferenceOp } from './refsheets.js';
+import { importModel, importRedraw } from './models.js';
 
 /**
  * How provider work is tracked and how results land on disk. Every generation:
@@ -41,6 +42,11 @@ import { importReferenceOp } from './refsheets.js';
  */
 
 export const DEFAULT_STAND_ANIMATION = 'stand';
+
+/** sources/<genId>/job-<id>.json: provider job ids can hold slashes (fal's are "<owner>/<app>/requests/<id>") */
+export function jobFileName(jobId: string): string {
+  return `job-${jobId.replace(/[^\w.-]+/g, '_')}.json`;
+}
 
 export type OpResult = {
   assetId: string;
@@ -376,7 +382,7 @@ async function importOp(
       warnings.push(`Job ${job.id} failed: ${job.error ?? JSON.stringify(redactImages(job.raw)).slice(0, 400)}`);
     } else {
       ok.push(job);
-      if (!sync) saveSource(project, assetId, op.id, `job-${job.id}.json`, provider.jobPayload(job));
+      if (!sync) saveSource(project, assetId, op.id, jobFileName(job.id), provider.jobPayload(job));
     }
   }
   if (!ok.length) return warnings;
@@ -407,6 +413,12 @@ async function importOp(
   }
   if (op.kind === 'reference') {
     return [...warnings, ...(await importReferenceOp(project, provider, assetId, op, ok))];
+  }
+  if (op.kind === 'model') {
+    return [...warnings, ...(await importModel(project, provider, assetId, op, ok))];
+  }
+  if (op.kind === 'redraw') {
+    return [...warnings, ...(await importRedraw(project, provider, assetId, op, ok))];
   }
   return [...warnings, ...(await importImages(project, provider, assetId, op, ok))];
 }

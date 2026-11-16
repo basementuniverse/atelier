@@ -6,6 +6,7 @@ import { log, type ProviderName } from './env.js';
 import type { PendingOp } from './db.js';
 import { directionsToGenerate, toProviderDirection } from './directions.js';
 import { collectPending, mergeResults, runOp, type OpResult } from './pipeline.js';
+import { pitchOf } from './view.js';
 import type { Project } from './project.js';
 import type { AnimationSpec, AssetRecord, BoneTrack, Easing, RestPose, Skeleton, SkeletonAnimation } from './schema.js';
 import {
@@ -31,13 +32,9 @@ const FRAME_LIMITS = { min: 3, max: 15 };
 /** Joints are kept this many px inside a frame, so a limb at the edge still has somewhere to be drawn */
 const MARGIN = 2;
 
-const PITCH_BY_VIEW: Record<string, number> = { side: 0, 'low top-down': 30, 'high top-down': 50 };
-
-/** Degrees the game's camera looks down, from the view providers are asked to draw */
+/** Degrees the game's camera looks down (style.view.pitch, else from the projection): core/view.ts */
 export function cameraPitch(project: Project): number {
-  const style = project.styleGuide();
-  const byProjection = style.projection === 'side' ? 'side' : style.projection === 'top-down' ? 'high top-down' : 'low top-down';
-  return PITCH_BY_VIEW[style.providerStyle.pixellab.view ?? byProjection];
+  return pitchOf(project.styleGuide());
 }
 
 // -----------------------------------------------------------------------------

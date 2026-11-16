@@ -36,10 +36,11 @@ import {
   selectCandidate,
 } from '../core/generate.js';
 import { proxyPreview } from '../core/proxy.js';
+import { defaultOutput, fitModelView, generateModel, modelOf, modelSheet, renderModelImages } from '../core/models.js';
 import { budgetStatus } from '../core/costs.js';
 import { balances, formatBalances } from '../core/balance.js';
 import { formatIssues, qaReport, qaWalkCycle } from '../core/qa.js';
-import { cancelRequest, createAnnotateRequest, createLookRequest, createMaskRequest, createPickRequest, createPoseRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
+import { cancelRequest, createAnnotateRequest, createLookRequest, createMaskRequest, createModelRequest, createPickRequest, createPoseRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
 import { drawOnFrames, numbered, qaAnnotations, type AnnotationDraft } from '../core/annotate.js';
 import { decomposeLayers, extractObjects, layerSheet, listLayerSets } from '../core/layers.js';
 import { createReference, extractReference, generateReference, referenceSheet } from '../core/refsheets.js';
@@ -141,7 +142,9 @@ export const INSTRUCTIONS = `Atelier makes 2D game art for one game project: a s
 
 Reference images are assets of kind 'reference' (art direction, never exported): reference_create from images, reference_extract to cut props or a character out of a mockup (boxes, a mask, or a task's marks), reference_generate for variations, a turnaround or poses. Other assets draw from them with references: ["ref:<id>"] or ["ref:<id>/<label>"], per call or standing on the asset (asset_create / asset_update { references }).
 
-Human steps (human_pick, human_review, human_mask, human_pose, human_annotate) return a URL at once: give it to the user, open it in the browser, then job_wait. To show the user something on the frames, draw it with annotate_frames.
+3D models (Phase 7): generate_model (paid) makes a GLB of an asset from its still; model_fit_view (free) finds the view the still was drawn at; generate_rotation { method: 'model' } renders any number of directions (directionPreset compass-16 or yaw-32) at the game's camera (style.view) with one scale; human_model opens the Model page.
+
+Human steps (human_pick, human_review, human_mask, human_pose, human_annotate, human_model) return a URL at once: give it to the user, open it in the browser, then job_wait. To show the user something on the frames, draw it with annotate_frames.
 
 The task queue: the user writes tasks in the web app (Queue page) for you to do later. When asked to "complete queued tasks" (the complete-queued-tasks prompt has the full protocol): task_list (with the user's budgetUsd if they gave one), then for each ready task in order: task_claim, task_get (look at the images: they show what the user saw), do the work with the normal tools, normalise and QA, then task_complete with a summary. Policy "candidates": stop at a human_pick and complete with it. Policy "plan": spend nothing, task_update { plan }. A task's paint-over goes to edit_image { paintover } on its paintoverAt frame (its mask, if any, as mask); a brief's references and styleReferences go to generation as references and styleReferences. Need an answer? task_update { block: "<question>" } and move on: don't ask in chat mid-run. Never rewrite a task's instructions; write in its thread.`;
 
@@ -326,7 +329,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Update style guide',
       description:
-        'Deep-merge a patch into the style guide (null deletes a key; arrays are replaced). Fields: render (pixel|painted|prerendered-3d; picks the default provider), projection, promptPrefix, negative[], palette{file (one #rrggbb per line, in art/style/), enforce: off|warn|quantise}, light{direction}, resolution{workingScale,downscaleKernel}, references[] (style reference images in art/style/: sent with every new image to providers that take one: PixelLab stills and pro characters, Ludo, OpenAI), providerStyle.pixellab{outline,shading,detail,view,colorImage,forceColors,characterMode: standard|pro,imageModel: pixflux|pro,characterFill: 0.3-1,proportions: preset name or {headSize,armsLength,legsLength,shoulderWidth,hipWidth}}, providerStyle.ludo{artStyle,perspective,styleImage,animateModel,animateDuration}, providerStyle.openai{model,editModel,quality,background}, notes.',
+        'Deep-merge a patch into the style guide (null deletes a key; arrays are replaced). Fields: render (pixel|painted|prerendered-3d; picks the default provider), projection, promptPrefix, negative[], palette{file (one #rrggbb per line, in art/style/), enforce: off|warn|quantise}, light{direction}, resolution{workingScale,downscaleKernel}, references[] (style reference images in art/style/: sent with every new image to providers that take one: PixelLab stills and pro characters, Ludo, OpenAI), providerStyle.pixellab{outline,shading,detail,view,colorImage,forceColors,characterMode: standard|pro,imageModel: pixflux|pro,characterFill: 0.3-1,proportions: preset name or {headSize,armsLength,legsLength,shoulderWidth,hipWidth}}, providerStyle.ludo{artStyle,perspective,styleImage,animateModel,animateDuration}, providerStyle.openai{model,editModel,quality,background}, providerStyle.fal{model: trellis-2|hunyuan3d|sam3d, endpoints{name: endpoint id}}, view{pitch (degrees the camera looks down; default from projection: side 0, three-quarter 30, top-down 50), mode: orthographic|perspective, fov, directions (a preset for 3D work: compass-8|compass-16|yaw-32)}, notes.',
       inputSchema: { patch: z.record(z.string(), z.unknown()).describe('Partial style guide') },
     },
     ({ patch }) => run(() => [text(project.updateStyleGuide(patch))])
@@ -479,6 +482,8 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
             pending: project.pending(id).map(p => ({ id: p.id, kind: p.kind, provider: p.provider, animation: p.animation, jobs: p.jobs.length })),
             candidates: listCandidates(project, id).map(c => ({ genId: c.genId, count: c.files.length, target: c.target })),
             layers: listLayerSets(project, id).map(l => ({ genId: l.genId, count: l.layers.length, coverage: l.layers.map(x => x.coverage) })),
+            // a proxy's GLB counts as the model when there is no other
+            model: modelOf(project, project.asset(id)) ?? null,
           }),
         ];
       })
@@ -661,13 +666,22 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Generate rotations',
       description:
-        "Turn one still (raw/<animation>/<from>) into the asset's other non-mirrored directions. method 'redraw' (default): an image model draws each direction, which keeps a painted look best (PixelLab returns 8 rotations in one job; Ludo makes one camera-rotated image per direction, 0.5 credits each, from the larger original behind the still). method 'proxy' (Ludo Directional Sprites): builds a 3D model from the front view (prop 4 credits, hero 15), then renders each direction from it (0.5 credits each), so body shape, scale and details agree between directions. It reads as a 3D render, not a painting, and the back is invented unless proxy.backImage is given; try it with the user's approval when consistency matters more than brushwork. The model is kept, so later calls only pay for stills. proxy.preview shows a style for free once a model exists. Waits up to timeoutSec, then leaves jobs pending for job_wait; after that, call this again and it carries on from the last step. Returns a contact sheet.",
+        "Turn one still (raw/<animation>/<from>) into the asset's other non-mirrored directions. method 'redraw' (default): an image model draws each direction, which keeps a painted look best (PixelLab returns 8 rotations in one job; Ludo makes one camera-rotated image per direction, 0.5 credits each, from the larger original behind the still). method 'proxy' (Ludo Directional Sprites): builds a 3D model from the front view (prop 4 credits, hero 15), then renders each direction from it (0.5 credits each), so body shape, scale and details agree between directions. It reads as a 3D render, not a painting, and the back is invented unless proxy.backImage is given; try it with the user's approval when consistency matters more than brushwork. The model is kept, so later calls only pay for stills. proxy.preview shows a style for free once a model exists. Waits up to timeoutSec, then leaves jobs pending for job_wait; after that, call this again and it carries on from the last step. method 'model' (Phase 7): renders the asset's own 3D model (generate_model, or the Model page's boxes) at the game's camera (style.view) in any directions, including directionPreset compass-16 or yaw-32, with one scale for all of them and the model's ground point on the pivot, so size and footing agree exactly; run model_fit_view first so the model keeps the source's size and front. Its frames are normalised straight away. Returns a contact sheet.",
       inputSchema: {
         assetId: z.string(),
         from: z.string().optional().describe("source direction (default 's')"),
         animation: z.string().optional().describe("default 'stand'"),
         directions: z.array(z.string()).optional().describe("subset to generate. With method 'proxy', naming the source direction renders it too, replacing the still (the original stays in sources/), so every direction matches."),
-        method: z.enum(['redraw', 'proxy']).optional(),
+        method: z.enum(['redraw', 'proxy', 'model']).optional(),
+        directionPreset: z.string().optional().describe("method 'model': a preset instead of a list (compass-8, compass-16, yaw-32), which becomes the asset's directions"),
+        model: z
+          .object({
+            output: z.enum(['direct', 'pixel', 'redraw']).optional().describe("direct: the render as it is (free; right for prerendered-3d). pixel: the render, then the asset's pixelate recipe and palette (free). redraw: each render repainted in the source's style by an edit model (paid, one call a direction), laid back on the render's outline and checked against it. Default by render: pixel → pixel, painted → redraw, prerendered-3d → direct"),
+            scale: z.number().positive().optional().describe("canvas px per model unit for every direction (default: model_fit_view's, so the model keeps the source's size; else one that fits every direction)"),
+            supersample: z.number().int().min(1).max(4).optional().describe('samples per pixel along each side (default 3, or 1 for direct renders in pixel styles)'),
+            styleImage: z.string().optional().describe('redraw: the picture whose style to keep (default: the larger original behind the fitted still)'),
+          })
+          .optional(),
         proxy: z
           .object({
             model: z.enum(['prop', 'hero']).optional().describe("create3DModel generator. prop: 4 credits, brighter. hero: 15 credits, closer to the source's colours, softer on faces. Default prop."),
@@ -688,11 +702,22 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     args =>
       run(async () => {
         if (args.method === 'proxy' && args.proxy?.preview) {
-          const { method, proxy, ...shared } = args;
+          const { method, proxy, model, directionPreset, ...shared } = args;
           const p = await proxyPreview(project, providers, { ...shared, ...proxy });
           return [text([`Preview of ${args.assetId}: nothing written, nothing charged.`, ...p.warnings].join('\n')), image(p.sheet)];
         }
         const r = await generateRotation(project, providers, args);
+        if (args.method === 'model') {
+          // renders are placed already, so normalising is only scaling (and the pixelate recipe): free
+          const animation = args.animation ?? 'stand';
+          const lines = [opSummary(r)];
+          const output = args.model?.output ?? defaultOutput(project);
+          if (!r.pending.length) {
+            await normaliseAsset(project, { assetId: args.assetId, animation });
+            lines.push(`Rendered from the model (${output}) and normalised ${animation}.${output === 'redraw' ? '' : ' Free.'}`);
+          }
+          return [text(lines.join('\n')), ...(r.pending.length ? [] : await sheetFor(args.assetId, 'frames', animation))];
+        }
         return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', args.animation ?? 'stand') : [])];
       })
   );
@@ -1327,6 +1352,8 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
             const drawn = await drawOnFrames(project, req.assetId!, req.result?.stage === 'raw' ? 'raw' : 'frames', marks);
             if (marks.length) out.push(text(`Positions are in the ${req.result?.stage ?? 'frames'} frames' pixels. Numbers on the pictures match the notes.`));
             out.push(...drawn.images.map(i => image(i.png)));
+          } else if (req.status === 'done' && req.kind === 'model') {
+            if (req.result?.model) out.push(image(await modelSheet(project, req.assetId!)));
           } else if (req.status === 'done' && req.kind === 'look') {
             // nothing to draw: the user saw your marks
           } else if (req.status === 'done' && req.assetId) out.push(...(await sheetFor(req.assetId, req.kind === 'review' ? 'frames' : 'raw')));
@@ -1867,6 +1894,95 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       })
   );
 
+  // ---------------------------------------------------------------------------
+  // 3D models (Phase 7)
+  // ---------------------------------------------------------------------------
+
+  server.registerTool(
+    'generate_model',
+    {
+      title: 'Make a 3D model of an asset',
+      description:
+        "Paid. Turn an asset's still into a 3D model (GLB in assets/<id>/models/, on asset.model), as a stand-in that renders every direction with one shape and scale. Sends the larger original behind the still, with its transparency. provider fal (default when FAL_KEY is set): model trellis-2 (about $0.30, textured, the most faithful), hunyuan3d ($0.48 textured) or sam3d ($0.02, also returns the object's pose); provider ludo: prop (4 credits; takes backImage) or hero (15). The back is invented unless backImage is given (Ludo prop). Then: model_fit_view (free) to find the view the still was drawn at, so renders keep its size and front, and generate_rotation { method: 'model' } to render directions. Waits up to timeoutSec, else job_wait. Returns the model from eight directions at the game's camera.",
+      inputSchema: {
+        assetId: z.string(),
+        from: z.string().optional().describe("the direction whose raw still to model (default 's'). Generators take the image as the front"),
+        animation: z.string().optional().describe("default 'stand'"),
+        image: z.string().optional().describe('a frame reference or path to model instead (a larger or cleaner picture)'),
+        backImage: z.string().optional().describe('the same subject from behind, same scale (Ludo prop only)'),
+        provider: z.enum(['fal', 'ludo']).optional(),
+        model: z.string().optional().describe("fal: trellis-2 | hunyuan3d | sam3d | an endpoint id (default providerStyle.fal.model). ludo: prop | hero"),
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await generateModel(project, providers, args);
+        const lines = [opSummary(r)];
+        const model = project.asset(args.assetId).model;
+        if (model && r.done.length) lines.push(`Model: assets/${args.assetId}/${model.file} (${model.source}). Next: model_fit_view, then generate_rotation { method: 'model' }.`);
+        return [text(lines.join('\n')), ...(r.sheet ? [image(r.sheet)] : [])];
+      })
+  );
+
+  server.registerTool(
+    'model_fit_view',
+    {
+      title: "Fit a model to its source's view",
+      description:
+        "Free. Find the yaw, pitch, scale and offset an asset's still was drawn at, by rendering its model on a grid of views and scoring each against the still's silhouette (IoU) and colours, then refining. Writes model.fit, which sets the scale frames are rendered at (so the model keeps the source's size), and turns the model's front to face s unless it was set by hand. The pitch it finds is the game's camera as drawn: with fits on a few assets agreeing, set style.view.pitch to it (style_guide_update). Returns the model from eight directions and the fit: source, render, and the two overlaid (red: only the source, blue: only the render).",
+      inputSchema: {
+        assetId: z.string(),
+        direction: z.string().optional().describe("the still to fit to (default: the last fit's, else 's')"),
+        animation: z.string().optional().describe("default 'stand'"),
+        frame: z.number().int().positive().optional().describe('1-based, default 1'),
+        pitch: z.number().min(0).max(90).optional().describe('fix the pitch (e.g. the style guide\'s) instead of searching'),
+        keepFront: z.boolean().optional().describe("keep the model's front, searching only ±30° round it"),
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await fitModelView(project, args);
+        const f = r.fit;
+        const lines = [
+          `Fitted ${args.assetId} to raw/${f.frame}: pitch ${f.pitch}°, turned ${f.yaw}° beyond ${f.direction}, ${f.scale} canvas px per unit, offset ${f.offset.join(', ')} px, IoU ${f.iou}.`,
+          `Front: ${r.front.yaw}° (${r.front.source}).`,
+          `The game's camera: style.view.pitch is ${project.styleGuide().view.pitch ?? 'unset'} (${f.pitch}° measured here).`,
+          ...r.warnings.map(w => `Warning: ${w}`),
+        ];
+        return [text(lines.join('\n')), image(r.sheet)];
+      })
+  );
+
+  server.registerTool(
+    'render_model',
+    {
+      title: "Render an asset's model",
+      description:
+        "Free. The asset's 3D model from any view, as images: a direction (any compass name or yNNN) or a yaw, at the style guide's camera unless pitch, mode or fov say otherwise. passes: colour (unlit albedo), lit (the style guide's light), depth (light = near), normals (green up), mask, parts (a colour per mesh). Framed on the asset's canvas as frames are (pivot, baseline, the model's scale), or a square of `size` px that fits it from every side. Nothing is written: generate_rotation { method: 'model' } writes frames.",
+      inputSchema: {
+        assetId: z.string(),
+        direction: z.string().optional(),
+        yaw: z.number().optional().describe('degrees: 0 faces the camera, 90 faces screen-right'),
+        pitch: z.number().min(0).max(90).optional(),
+        mode: z.enum(['orthographic', 'perspective']).optional(),
+        fov: z.number().min(1).max(120).optional(),
+        passes: z.array(z.enum(['colour', 'lit', 'depth', 'normals', 'mask', 'parts'])).optional().describe("default ['colour']"),
+        size: z.number().int().min(16).max(2048).optional(),
+        supersample: z.number().int().min(1).max(4).optional(),
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await renderModelImages(project, args);
+        const v = r.view;
+        return [
+          text(`${args.assetId}: yaw ${v.yaw}°, pitch ${v.pitch}°, ${v.mode}${v.mode === 'perspective' ? ` (fov ${v.fov}°)` : ''}, ${Math.round(r.scale * 100) / 100} px per unit. Passes: ${r.images.map(i => i.pass).join(', ')}.`),
+          ...r.images.map(i => image(i.png)),
+        ];
+      })
+  );
+
   server.registerTool(
     'normal_map',
     {
@@ -1875,7 +1991,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         "Give an asset normal maps, so a game can light it: normals/ holds one per normalised frame, and export_asset writes <id>-normals.png in the same cells as the colour sheet, with <id>-normals-sheet and -atlas content items. method 'bevel' (default) is local and free: the height comes from a rounded bevel in from the outline plus the frame's brightness, so it suggests form rather than measuring it, and every sprite looks like one rounded pillow. method 'depth' measures the form with Replicate's depth-anything-v2 (about $0.001 a frame, one prediction per drawn frame; 10 s a frame on accounts under $5 of credit, which are rate limited), so a chest's lid and sides become separate planes and a character gets a head and arms. Depth is kept per frame: normalising stays free, flipped directions cost nothing, and calling again pays only for frames that changed. Stored on the asset and rebuilt by every normalise, so regenerating keeps it. Built from the frames before effects. Returns a sheet: the frame, its normals, and the frame under three lights. Green points up (OpenGL) unless flipY.",
       inputSchema: {
         assetId: z.string(),
-        method: z.enum(['bevel', 'depth']).optional().describe("'bevel' (free, the default) or 'depth' (paid, measures the form); stays on the asset"),
+        method: z.enum(['bevel', 'depth', 'model']).optional().describe("'bevel' (free, the default), 'depth' (paid, measures the form) or 'model' (free: the asset's 3D model's own normals, for directions rendered from it by generate_rotation { method: 'model' }; others use the bevel); stays on the asset"),
         strength: z.number().positive().optional().describe('how pronounced the slopes are (default 2)'),
         bevel: z.number().positive().optional().describe('px in from the outline the form keeps rounding (default 6; about a quarter of the sprite\'s width looks round. With depth: an eighth of the sprite\'s longer side)'),
         detail: z.number().min(0).max(1).optional().describe('how much brightness adds surface detail (default 0.5, or 0.25 with depth; lower it for strongly lit art, whose painted light would otherwise be read as shape)'),
@@ -2081,6 +2197,21 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       },
     },
     args => run(async () => humanReply(() => createAnnotateRequest(project, args), 'point at something'))
+  );
+
+  server.registerTool(
+    'human_model',
+    {
+      title: 'Open the Model page',
+      description:
+        "Ask the user to work on an asset's 3D model in the web app's Model page: orbit it, check the fit against the source (onion skin or difference), set its front, nudge the fitted view, see every direction rendered, or build a model from boxes, cylinders and spheres placed over the source (the box editor, for hard-surface props; free, textured from the source). Edits are saved as they're made. Returns straight away with the URL: show it to the user and open it in the built-in browser, then call job_wait, which returns the model as saved and a sheet of it.",
+      inputSchema: {
+        assetId: z.string(),
+        focus: z.string().optional().describe('what to look at or do, shown to the user'),
+        title: z.string().optional(),
+      },
+    },
+    args => run(async () => humanReply(() => createModelRequest(project, args), 'work on the 3D model'))
   );
 
   server.registerTool(

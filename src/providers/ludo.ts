@@ -18,6 +18,8 @@ import {
   type TransferMotionRequest,
   type Submitted,
   type Balance,
+  type ModelRequest,
+  type ModelResult,
 } from './provider.js';
 import type { Usage } from '../core/costs.js';
 
@@ -217,6 +219,7 @@ export class LudoClient implements Provider {
     'animate-image',
     'animate-keyframes', 'transfer-motion',
     'proxy',
+    'model',
     'balance',
   ];
   private readonly apiKey: string;
@@ -420,6 +423,26 @@ export class LudoClient implements Provider {
         model: req.model ?? 'prop',
       })
     );
+  }
+
+  /** The Provider surface for generate_model: create3DModel with model prop (default) or hero */
+  async imageTo3d(req: ModelRequest): Promise<Submitted> {
+    const model = req.model ?? 'prop';
+    if (model !== 'prop' && model !== 'hero') throw new Error(`Ludo's 3D models are "prop" and "hero", not "${model}"`);
+    if (model === 'hero' && req.backImage) throw new Error('The hero generator takes the front image only. Use model "prop" with a back image.');
+    return this.create3DModel({ image: req.image, backImage: req.backImage, model });
+  }
+
+  estimateModel(model?: string): Usage {
+    const credits = LUDO_MODEL_CREDITS[model === 'hero' ? 'hero' : 'prop'];
+    return { amount: credits, unit: 'credits' };
+  }
+
+  async resultModel(payload: unknown): Promise<ModelResult> {
+    const p = payload as Record<string, unknown> | undefined;
+    const url = typeof p?.model_url === 'string' ? p.model_url : undefined;
+    if (!url) throw new Error('Ludo returned no model');
+    return { glb: await this.download(url), url };
   }
 
   static stillsBody(req: LudoStillsRequest): Record<string, unknown> {

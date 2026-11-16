@@ -113,6 +113,11 @@ describe('MCP server', () => {
         'reference_extract',
         'reference_generate',
         'reference_list',
+        // Phase 7
+        'generate_model',
+        'model_fit_view',
+        'render_model',
+        'human_model',
       ].sort()
     );
   });

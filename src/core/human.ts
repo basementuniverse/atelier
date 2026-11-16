@@ -14,6 +14,7 @@ import { normaliseMask } from '../image/markup.js';
 export { normaliseMask } from '../image/markup.js';
 import { z } from 'zod';
 import { taskFromReview } from './tasks.js';
+import { modelOf } from './models.js';
 
 /**
  * Human-in-the-loop steps. A human_* tool writes a pending request and returns
@@ -335,6 +336,22 @@ export function createLookRequest(
   });
 }
 
+/**
+ * Open the Model page on an asset (human_model): check the fit, set the front,
+ * build a model from boxes. Its edits are saved as they're made; submitting
+ * says it's done, and job_wait returns the model as saved.
+ */
+export function createModelRequest(project: Project, opts: { assetId: string; focus?: string; title?: string }): HumanRequest {
+  const asset = project.asset(opts.assetId);
+  return project.db().addRequest({
+    id: newId('hum'),
+    kind: 'model',
+    assetId: asset.id,
+    title: opts.title ?? `The model of ${asset.id}`,
+    payload: { focus: opts.focus, hadModel: !!modelOf(project, asset), ...taskOf(project, asset.id) },
+  });
+}
+
 /** Apply a submitted result and close the request. Called by the web app. */
 export async function submitRequest(project: Project, id: string, input: unknown): Promise<HumanRequest> {
   const req = project.db().request(id);
@@ -379,6 +396,10 @@ export async function submitRequest(project: Project, id: string, input: unknown
     const ids = r.annotations.map(a => a.id);
     if (new Set(ids).size !== ids.length) throw new Error('Two annotations have the same number');
     result = { annotations: r.annotations, note: r.note, stage: req.payload.stage };
+  } else if (req.kind === 'model') {
+    const note = z.object({ note: z.string().optional() }).parse(input ?? {}).note;
+    const model = modelOf(project, project.asset(req.assetId!));
+    result = { note, model: model ?? null };
   } else if (req.kind === 'look') {
     result = { seen: true, note: z.object({ note: z.string().optional() }).parse(input ?? {}).note };
   } else {

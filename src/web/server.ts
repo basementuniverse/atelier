@@ -51,6 +51,12 @@ import { batchEstimate, estimateTask, formatEstimate } from '../core/estimate.js
 import type { AssetRecord, Task } from '../core/schema.js';
 import { isReferenceKind, referenceImages, resolveRef } from '../core/references.js';
 import { createReference, extractReference, slugLabel } from '../core/refsheets.js';
+import { editModel, fitModelView, modelOf, rotateFromModel } from '../core/models.js';
+import { FrameAt, ModelFit, ModelPrimitive } from '../core/schema.js';
+import { imageSize } from '../image/raw.js';
+import { viewOf } from '../core/view.js';
+import { yawOf } from '../core/directions.js';
+import { lightVector, modelPath } from '../core/render.js';
 
 /**
  * The companion web app: a small JSON API over the same Project and database
@@ -81,6 +87,7 @@ const MIME: Record<string, string> = {
   '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
   '.hex': 'text/plain; charset=utf-8',
+  '.glb': 'model/gltf-binary',
 };
 
 function vendorFile(specifier: string): string {
@@ -92,6 +99,9 @@ const VENDOR: Record<string, string> = {
   'hooks.mjs': 'preact/hooks',
   'htm.mjs': 'htm',
 };
+
+/** three.js for the Model page's orbit view: its build and addons, served from node_modules/three */
+const THREE_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.resolve('three'))));
 
 class HttpError extends Error {
   constructor(
@@ -124,6 +134,21 @@ const AssetPatch = z
     references: z.array(z.string().regex(/^ref:/, 'a ref: spec')).nullable().optional(),
     /** a reference's image labels */
     reference: z.object({ labels: z.array(z.string().min(1)) }).strict().optional(),
+  })
+  .strict();
+
+/** The Model page's edits: a front set by hand, a fit nudged by hand, shapes from the box editor */
+const ModelEditBody = z
+  .object({
+    front: z.object({ yaw: z.number() }).strict().optional(),
+    fit: ModelFit.omit({ source: true }).partial().nullable().optional(),
+    primitives: z
+      .object({
+        shapes: z.array(ModelPrimitive).min(1).max(64),
+        texture: z.object({ frame: FrameAt, pitch: z.number(), yaw: z.number(), scale: z.number().positive(), offset: z.tuple([z.number(), z.number()]) }).optional(),
+      })
+      .nullable()
+      .optional(),
   })
   .strict();
 
@@ -606,6 +631,40 @@ export async function startWebServer(
         return results.map(r => ({ animation: r.animation, direction: r.direction, frames: r.frames, mirroredFrom: r.mirroredFrom, flags: r.report?.flags }));
       }
       if (sub === 'qa' && method === 'GET') return qaReport(project, id);
+      if (sub === 'model') {
+        // the Model page (Phase 7): its edits are free and applied at once
+        try {
+          if (method === 'GET' && !parts[3]) return modelView(id);
+          if (method === 'POST' && !parts[3]) {
+            const edit = ModelEditBody.parse(body);
+            const { changed } = await editModel(project, id, edit, 'web_model');
+            return { ...(await modelView(id)), changed };
+          }
+          if (method === 'POST' && parts[3] === 'fit') {
+            const b = z.object({ direction: z.string().optional(), pitch: z.number().min(0).max(90).optional(), keepFront: z.boolean().optional() }).strict().parse(body ?? {});
+            const r = await fitModelView(project, { assetId: id, ...b });
+            return { ...(await modelView(id)), warnings: r.warnings };
+          }
+          if (method === 'POST' && parts[3] === 'render') {
+            const b = z
+              .object({
+                animation: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional(),
+                directions: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
+                output: z.enum(['direct', 'pixel']).optional(),
+              })
+              .strict()
+              .parse(body ?? {});
+            const animation = b.animation ?? 'stand';
+            // free outputs only: a redraw is paid, so the page queues it as a task instead
+            const r = await rotateFromModel(project, providers, { assetId: id, animation, directions: b.directions, output: b.output ?? (project.styleGuide().render === 'pixel' ? 'pixel' : 'direct') });
+            await normaliseAsset(project, { assetId: id, animation });
+            return { ...(await modelView(id)), animation, warnings: r.warnings };
+          }
+        } catch (e) {
+          if (e instanceof Error && !(e instanceof z.ZodError) && !(e instanceof HttpError)) throw new HttpError(400, e.message);
+          throw e;
+        }
+      }
       if (sub === 'rig') {
         // the skeleton editor opened from the Asset page: joints are applied straight away (free)
         try {
@@ -678,6 +737,41 @@ export async function startWebServer(
     send(res, 200, fs.readFileSync(file), MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream');
   }
 
+  /** Everything the Model page needs: the record, the GLB, the camera, the stills and what was rendered */
+  async function modelView(id: string) {
+    const asset = project.asset(id);
+    const model = modelOf(project, asset) ?? null;
+    const style = project.styleGuide();
+    const raw = project.framesOnDisk(id, 'raw');
+    const stills: Record<string, Record<string, { url: string; width: number; height: number }[]>> = {};
+    for (const [animation, dirs] of Object.entries(raw)) {
+      for (const [direction, files] of Object.entries(dirs)) {
+        if (asset.mirror[direction]) continue;
+        const list = [];
+        for (const f of files.slice(0, 1)) {
+          const size = await imageSize(f);
+          list.push({ url: fileUrl(f), width: size.width, height: size.height });
+        }
+        (stills[animation] ??= {})[direction] = list;
+      }
+    }
+    const glb = model ? modelPath(project, asset, model) : undefined;
+    return {
+      asset: { id, kind: asset.kind, description: asset.description, canvas: asset.canvas, pivot: asset.pivot, baselineY: asset.baselineY, directions: asset.directions, mirror: asset.mirror },
+      model,
+      glb: glb && fs.existsSync(glb) ? fileUrl(glb) : null,
+      view: viewOf(style),
+      workingScale: style.resolution.workingScale,
+      render: style.render,
+      light: lightVector(style.light.direction),
+      yaws: Object.fromEntries(asset.directions.map(d => [d, yawOf(d) ?? null])),
+      presets: Object.fromEntries(['compass-8', 'compass-16', 'yaw-32'].map(p => [p, PRESETS[p]])),
+      stills,
+      rendered: Object.fromEntries(Object.entries(asset.animations).filter(([, a]) => a.rendered).map(([name, a]) => [name, a.rendered])),
+      export: project.exportState(id),
+    };
+  }
+
   function within(base: string, rel: string): string {
     const resolved = path.resolve(base, rel);
     if (resolved !== base && !resolved.startsWith(base + path.sep)) throw new HttpError(403, 'Outside the project');
@@ -711,6 +805,11 @@ export async function startWebServer(
       if (url.pathname.startsWith('/files/')) {
         const rel = url.pathname.slice(7).split('/').map(decodeURIComponent).join(path.sep);
         return sendFile(res, within(project.art, rel));
+      }
+      if (url.pathname.startsWith('/vendor/three/')) {
+        const rel = url.pathname.slice('/vendor/three/'.length).split('/').map(decodeURIComponent).join(path.sep);
+        if (!/^(build|examples)[\\/]/.test(rel)) throw new HttpError(404, 'Not found');
+        return sendFile(res, within(THREE_DIR, rel));
       }
       if (url.pathname.startsWith('/vendor/')) {
         const spec = VENDOR[url.pathname.slice(8)];

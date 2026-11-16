@@ -1,0 +1,152 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import sharp from 'sharp';
+import type { Project } from './project.js';
+import type { AssetRecord, ModelRecord } from './schema.js';
+import { viewOf, type View } from './view.js';
+import { yawOf } from './directions.js';
+import { loadScene, type Scene } from '../../web/render/gltf.js';
+import { fitScale, viewCamera, type Camera } from '../../web/render/camera.js';
+import { frontMatrix, groundScene, render, scenePoints, type Pass, type PassImage, type RenderResult, type Texture } from '../../web/render/raster.js';
+
+/**
+ * Renders in Node (SPEC §12 Phase 7 step 3), through the same modules the web
+ * app uses (web/render/): a model is loaded once, set on the ground, its
+ * textures decoded with sharp, and kept while its file is unchanged.
+ */
+
+export type LoadedModel = {
+  file: string;
+  scene: Scene;
+  textures: (Texture | null)[];
+  /** reach from the ground point, model units */
+  radius: number;
+  /** width, height, depth of its box, model units */
+  size: number[];
+  warnings: string[];
+};
+
+const cache = new Map<string, { key: string; model: LoadedModel }>();
+const CACHE_SIZE = 6;
+
+/** A GLB, set on the ground, with its textures decoded. Cached by path, size and mtime. */
+export async function loadModel(file: string): Promise<LoadedModel> {
+  const stat = fs.statSync(file);
+  const key = `${stat.size}:${stat.mtimeMs}`;
+  const hit = cache.get(file);
+  if (hit?.key === key) {
+    cache.delete(file);
+    cache.set(file, hit);
+    return hit.model;
+  }
+  const scene = loadScene(fs.readFileSync(file));
+  if (!scene.meshes.length) throw new Error(`${path.basename(file)} has no triangle meshes to render`);
+  const { radius, size } = groundScene(scene);
+  const warnings = [...scene.warnings];
+  const textures: (Texture | null)[] = [];
+  for (const [i, img] of scene.images.entries()) {
+    if (!img) {
+      textures.push(null);
+      continue;
+    }
+    try {
+      const { data, info } = await sharp(Buffer.from(img.bytes)).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      textures.push({ width: info.width, height: info.height, data });
+    } catch (e) {
+      warnings.push(`Texture ${i} (${img.mimeType}) couldn't be decoded: ${e instanceof Error ? e.message : e}`);
+      textures.push(null);
+    }
+  }
+  const model: LoadedModel = { file, scene, textures, radius, size, warnings };
+  cache.set(file, { key, model });
+  while (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
+  return model;
+}
+
+/** The asset's model file, absolute */
+export function modelPath(project: Project, asset: Pick<AssetRecord, 'id'>, model: Pick<ModelRecord, 'file'>): string {
+  return path.resolve(project.assetDir(asset.id), model.file);
+}
+
+/** The style guide's light (a word like top-left) as a camera-space direction pointing at it */
+export function lightVector(word: string): number[] {
+  const w = word.toLowerCase();
+  const x = /left/.test(w) ? -1 : /right/.test(w) ? 1 : 0;
+  const y = /top|above|up/.test(w) ? 1 : /bottom|below/.test(w) ? -0.6 : 0.3;
+  return [x, y, 1];
+}
+
+export type Frame = {
+  /** image size, px */
+  width: number;
+  height: number;
+  /** px per model unit */
+  scale: number;
+  /** where the ground point lands, px (pixel edges are integers) */
+  origin: { x: number; y: number };
+};
+
+/**
+ * The asset's working canvas (canvas × workingScale) with the ground point on
+ * the pivot and the baseline, at a scale in canvas px per model unit.
+ */
+export function assetFrame(project: Project, asset: AssetRecord, scale: number): Frame {
+  const ws = project.styleGuide().resolution.workingScale;
+  return {
+    width: Math.round(asset.canvas.width * ws),
+    height: Math.round(asset.canvas.height * ws),
+    scale: scale * ws,
+    origin: { x: (asset.pivot.x + 0.5) * ws, y: (asset.baselineY + 1) * ws },
+  };
+}
+
+export type ModelView = Partial<View> & {
+  /** the figure's yaw on screen (the direction's), before the model's front.yaw */
+  yaw: number;
+};
+
+export function cameraFor(model: LoadedModel, view: View & { yaw: number }, frame: Frame): Camera {
+  return viewCamera({ ...view, width: frame.width, height: frame.height, scale: frame.scale, origin: frame.origin, radius: model.radius });
+}
+
+/** Render passes of a model at a view and frame. `frontYaw` turns the model to face s first. */
+export function renderView(
+  model: LoadedModel,
+  view: View & { yaw: number },
+  frame: Frame,
+  opts: { passes?: Pass[]; frontYaw?: number; supersample?: number; light?: number[]; ambient?: number } = {}
+): RenderResult {
+  return render(model.scene, cameraFor(model, view, frame), {
+    passes: opts.passes ?? ['colour'],
+    textures: model.textures,
+    model: frontMatrix(opts.frontYaw ?? 0),
+    supersample: opts.supersample,
+    light: opts.light ? { direction: opts.light, ambient: opts.ambient } : undefined,
+  });
+}
+
+/**
+ * One scale, in px per model unit, that fits the model inside a frame from
+ * every one of these views, with the ground point fixed.
+ */
+export function sharedScale(model: LoadedModel, views: { pitch: number; yaw: number }[], frame: Omit<Frame, 'scale'>, frontYaw = 0, fill = 0.9): number {
+  return fitScale(scenePoints(model.scene, frontMatrix(frontYaw)), views, { ...frame, fill });
+}
+
+export async function passPng(img: PassImage): Promise<Buffer> {
+  return sharp(Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength), { raw: { width: img.width, height: img.height, channels: 4 } })
+    .png({ compressionLevel: 9 })
+    .toBuffer();
+}
+
+/** The view to render a direction at, from the style guide, with the direction's yaw */
+export function directionView(project: Project, direction: string, override: Partial<View> = {}): View & { yaw: number } {
+  const yaw = yawOf(direction);
+  if (yaw === undefined) throw new Error(`Direction "${direction}" has no yaw: name it by the compass (s, sw, w …), as yNNN, or pass yaw.`);
+  return { ...viewOf(project.styleGuide()), ...override, yaw };
+}
+
+/** Whether supersampling suits the style: pixel art keeps hard edges */
+export function defaultSupersample(project: Project): number {
+  return project.styleGuide().render === 'pixel' ? 1 : 3;
+}

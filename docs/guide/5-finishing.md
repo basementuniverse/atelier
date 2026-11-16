@@ -101,4 +101,8 @@ For about $0.001 a frame, Replicate's depth model measures the form instead. A c
 - **A walk of 8 frames in 4 directions is 24 calls.** That's about $0.03, but an account with under $5 of credit is limited to 6 calls a minute, so it takes about 5 minutes. `animations` pays for only the ones you name.
 - **If a frame changes,** `normalise_frames` says so, and that frame uses the free bevel until you call `normal_map` again, which pays only for what changed.
 
+### Normals from a 3D model
+
+An asset rendered from its own 3D model ([page 11](11-models.md)) can take the model's surface directions instead, free and exact: `normal_map { method: 'model' }`. Directions that weren't rendered from the model use the bevel.
+
 `export_asset` then writes `<id>-normals.png`, in exactly the same cells as the colour sheet, with `<id>-normals-sheet` and `<id>-normals-atlas` content items. The game's own lighting code reads it: `@basementuniverse/sprite` doesn't use normals.

@@ -7,6 +7,7 @@ import type { ProviderName } from './env.js';
 import type { AssetRecord, NormalMapConfig } from './schema.js';
 import { DEFAULT_STAND_ANIMATION, mergeResults, resultsOf, runOp, saveSource, type OpResult } from './pipeline.js';
 import { sha256 } from './proxy.js';
+import { modelNormals, modelOf } from './models.js';
 import type { Providers } from '../providers/registry.js';
 import type { JobState, Provider } from '../providers/provider.js';
 import { ReplicateClient } from '../providers/replicate.js';
@@ -30,7 +31,7 @@ import { contactSheet, type ContactRow } from '../image/sheet.js';
 
 export type NormalMapOptions = Partial<NormalOptions> & {
   assetId: string;
-  method?: 'bevel' | 'depth';
+  method?: 'bevel' | 'depth' | 'model';
   /** depth: pay for these animations only (default: all) */
   animations?: string[];
   provider?: ProviderName;
@@ -74,6 +75,7 @@ export async function refreshNormals(project: Project, assetId: string, animatio
   const result: NormalsRefresh = { written: 0, missing: 0 };
   if (!asset.normalMap) return result;
   const useDepth = asset.normalMap.method === 'depth';
+  const useModel = asset.normalMap.method === 'model';
   for (const animation of animations) {
     if (asset.animations[animation]?.derived) continue;
     const frames = sourceFrames(project, asset, animation);
@@ -82,9 +84,12 @@ export async function refreshNormals(project: Project, assetId: string, animatio
       const out = await Promise.all(
         files.map(async (file, i) => {
           const img = await decode(file);
+          // rendered directions take the model's own normals; anything else falls back to the bevel
+          const fromModel = useModel ? await modelNormals(project, asset, animation, direction, img) : undefined;
+          if (fromModel) return encode(fromModel);
           const depth = useDepth ? await depthOf(project, asset, frames, direction, i) : undefined;
           if (useDepth && !depth) result.missing++;
-          return encode(normalMap(img, optionsOf(depth ? asset.normalMap! : { ...asset.normalMap, method: 'bevel' }, Math.max(img.width, img.height)), depth));
+          return encode(normalMap(img, optionsOf(depth ? asset.normalMap! : { ...asset.normalMap, method: 'bevel' } as NormalMapConfig, Math.max(img.width, img.height)), depth));
         })
       );
       project.writeFrames(asset.id, 'normals', animation, direction, out);
@@ -172,6 +177,11 @@ export async function setNormalMap(project: Project, opts: NormalMapOptions, pro
   const animations = Object.keys(project.framesOnDisk(assetId, 'frames'));
   if (!remove && !animations.length) throw new Error(`"${assetId}" has no normalised frames. Run normalise_frames first.`);
   if (!remove && (config.method ?? project.asset(assetId).normalMap?.method) === 'depth' && !providers) throw new Error('The depth method needs a provider');
+  if (!remove && config.method === 'model') {
+    const asset = project.asset(assetId);
+    if (!modelOf(project, asset)) throw new Error(`"${assetId}" has no 3D model. Make one with generate_model, or use the bevel or depth method.`);
+    if (!Object.values(asset.animations).some(a => a.rendered)) throw new Error(`No directions of "${assetId}" were rendered from its model, so its normals can't come from it. Run generate_rotation { method: 'model' } first.`);
+  }
   project.replaceAsset(
     assetId,
     asset => {

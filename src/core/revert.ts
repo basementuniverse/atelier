@@ -3,13 +3,15 @@ import path from 'node:path';
 import type { Project } from './project.js';
 import type { PendingOp } from './db.js';
 import type { AssetRecord } from './schema.js';
-import { DEFAULT_STAND_ANIMATION, applyMirror, ensureAnimation, placeCharacter, placeImages, placeSheet } from './pipeline.js';
+import { DEFAULT_STAND_ANIMATION, applyMirror, jobFileName, ensureAnimation, placeCharacter, placeImages, placeSheet } from './pipeline.js';
 import { fromProviderDirection } from './directions.js';
 import { listCandidates, selectCandidate } from './generate.js';
 import { normaliseAsset } from './ops.js';
 import { restoreTiles } from './tiles.js';
 import { revertReference } from './refsheets.js';
 import { sheetLayout } from '../providers/ludo.js';
+import { placeOnRender } from './models.js';
+import { decode, encode } from '../image/raw.js';
 
 /**
  * asset_revert: put an earlier generation back, for free, from what its
@@ -20,7 +22,7 @@ import { sheetLayout } from '../providers/ludo.js';
  */
 
 /** Ops that change raw/ with no generation behind them, so sources/ can't bring them back */
-const LOCAL_OPS = ['import_frames', 'clean_strays', 'animate_retime'];
+const LOCAL_OPS = ['import_frames', 'clean_strays', 'animate_retime', 'render_model'];
 
 /** What a generation can put back, and how */
 type Plan = {
@@ -111,7 +113,7 @@ function sheetsPlan(project: Project, asset: AssetRecord, op: PendingOp, files: 
   const sheets = files.map(file => ({ file, direction: stem(file).slice(0, -'-sheet'.length) }));
   const layouts = new Map<string, ReturnType<typeof sheetLayout>>();
   for (const job of op.jobs) {
-    const file = path.join(project.sourcesDir(asset.id, op.id), `job-${job.jobId}.json`);
+    const file = path.join(project.sourcesDir(asset.id, op.id), jobFileName(job.jobId));
     if (!job.direction || !fs.existsSync(file)) continue;
     const item = [JSON.parse(fs.readFileSync(file, 'utf8'))].flat().find(i => i?.spritesheet_url);
     const direction = ours(asset, job.direction);
@@ -185,6 +187,22 @@ function planFor(project: Project, asset: AssetRecord, op: PendingOp): Plan | un
         what: [frame !== undefined ? `reference image ${frame + 1}` : `${images.length} reference image(s)${op.reference?.append ? ' (added again)' : ''}`],
         animations: [],
         restore: () => revertReference(project, asset.id, op, images),
+      };
+    }
+    case 'redraw': {
+      const info = op.redraw;
+      const redraw = files.find(f => path.basename(f) === 'redraw.png');
+      const render = files.find(f => path.basename(f) === 'render.png');
+      if (!info || !redraw || !render) return undefined;
+      return {
+        what: [`${info.animation}/${info.direction}`],
+        animations: [info.animation],
+        restore: async () => {
+          const placed = await placeOnRender(fs.readFileSync(redraw), await decode(render));
+          project.writeFrames(asset.id, 'raw', info.animation, info.direction, [await encode(placed.image)]);
+          await applyMirror(project, project.asset(asset.id), 'raw', info.animation);
+          return [];
+        },
       };
     }
     default:

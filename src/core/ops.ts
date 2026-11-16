@@ -667,8 +667,9 @@ export async function normaliseAsset(
           canvas: asset.canvas,
           pivot: asset.pivot,
           baselineY: asset.baselineY,
-          // tiles are only scaled: their edges have to stay where the provider drew them
-          align: asset.kind === 'tileset' ? 'none' : opts.align ?? 'set',
+          // tiles are only scaled: their edges have to stay where the provider drew them; so are model
+          // renders, placed by the render with one scale and the model's ground point on the pivot
+          align: asset.kind === 'tileset' || asset.animations[anim]?.rendered?.directions.includes(dir) ? 'none' : opts.align ?? 'set',
           tolerance: opts.tolerance,
           contacts: asset.animations[anim]?.contacts,
           workingScale: style.resolution.workingScale,

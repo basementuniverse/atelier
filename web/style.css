@@ -225,3 +225,18 @@ ol.marks.read li { align-items: baseline; padding: 0; }
 .lib-image { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 3px; border: 2px solid transparent; background: none; }
 .lib-image img { max-width: 72px; max-height: 72px; }
 .lib-image.on { border-color: var(--accent); border-radius: var(--radius); }
+
+/* The Model page (Phase 7) */
+.model-orbit { width: 420px; height: 340px; border-radius: var(--radius); overflow: hidden; background: var(--cell); }
+.model-orbit canvas { display: block; }
+.model-ring { position: relative; }
+.model-ring .ring-shot { position: absolute; padding: 0; display: flex; flex-direction: column; align-items: center; border: 1px solid var(--line); background: var(--panel); border-radius: 6px; font-size: 11px; }
+.model-ring .ring-shot.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.model-ring .ring-shot canvas { display: block; }
+.model-ring .ring-centre { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; font-size: 12px; }
+.model-lit { width: 200px; height: 200px; cursor: crosshair; }
+.model-boxes { cursor: move; touch-action: none; }
+.model-shapes { max-height: 180px; overflow: auto; }
+.model-shapes button { text-align: left; }
+.model-shapes button.active { border-color: var(--accent); color: var(--accent); }
+.card input[type='number'] { width: 70px; }

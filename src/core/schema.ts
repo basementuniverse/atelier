@@ -223,10 +223,36 @@ export const ReplicateStyle = z.object({
   depthModel: z.string().default('chenxwh/depth-anything-v2:b239ea33cff32bb7abb5db39ffe9a09c14cbc2894331d1ef66fe096eed88ebd4'),
 });
 
+/** fal.ai (image → 3D, Phase 7): which model generate_model uses by default, and the endpoint behind each name */
+export const FalStyle = z.object({
+  /** trellis-2 (about $0.30, textured), hunyuan3d ($0.48 textured), sam3d ($0.02, vertex colours, returns its pose) */
+  model: z.string().default('trellis-2'),
+  /** name → fal endpoint id, to try other models or newer versions without a code change */
+  endpoints: z.record(z.string(), z.string()).default({}),
+});
+
+/**
+ * The game's camera as numbers (SPEC §6.8), shared by 3D renders and skeleton
+ * projection. Unset fields keep the old behaviour: the pitch comes from the
+ * projection (side 0, three-quarter 30, top-down 50).
+ */
+export const StyleView = z.object({
+  /** degrees the camera looks down from level */
+  pitch: z.number().min(0).max(90).optional(),
+  /** sprites have no perspective, so orthographic is the default */
+  mode: z.enum(['orthographic', 'perspective']).default('orthographic'),
+  /** perspective: vertical field of view in degrees */
+  fov: z.number().min(1).max(120).default(30),
+  /** the direction preset new 3D work defaults to (compass-8, compass-16, yaw-32 …) */
+  directions: z.string().optional(),
+});
+export type StyleView = z.infer<typeof StyleView>;
+
 export const StyleGuide = z.object({
   name: z.string(),
   render: RenderStyle.default('pixel'),
   projection: Projection.default('three-quarter'),
+  view: StyleView.prefault({}),
   promptPrefix: z.string().default(''),
   negative: z.array(z.string()).default([]),
   palette: z
@@ -259,6 +285,7 @@ export const StyleGuide = z.object({
       ludo: LudoStyle.prefault({}),
       openai: OpenAIStyle.prefault({}),
       replicate: ReplicateStyle.prefault({}),
+      fal: FalStyle.prefault({}),
     })
     .prefault({}),
   notes: z.string().default(''),
@@ -283,6 +310,20 @@ export const AnimationSpec = z.object({
   derived: z.object({ from: z.string(), variant: z.string() }).optional(),
   /** Drawn by animate_from_skeleton: the motion it followed, and the px of transparent margin added around raw frames for it */
   skeleton: z.object({ id: z.string(), animation: z.string(), pad: z.number().int().nonnegative().default(0) }).optional(),
+  /**
+   * Directions rendered from the asset's 3D model (generate_rotation { method: 'model' }): their raw frames
+   * are placed by the render (one scale, the model's ground point on the pivot), so normalising only scales them
+   */
+  rendered: z
+    .object({
+      directions: z.array(z.string()).default([]),
+      output: z.enum(['direct', 'pixel', 'redraw']),
+      /** canvas px per model unit */
+      scale: z.number().positive(),
+      /** the model file it came from */
+      model: z.string(),
+    })
+    .optional(),
 });
 export type AnimationSpec = z.infer<typeof AnimationSpec>;
 
@@ -494,7 +535,7 @@ export type CutoutConfig = z.infer<typeof CutoutConfig>;
 
 /** How normal_map builds this asset's normals/ (image/normals.ts has the defaults) */
 export const NormalMapConfig = z.object({
-  method: z.enum(['bevel', 'depth']).optional(),
+  method: z.enum(['bevel', 'depth', 'model']).optional(),
   strength: z.number().positive().optional(),
   bevel: z.number().positive().optional(),
   detail: z.number().min(0).max(1).optional(),
@@ -595,6 +636,69 @@ export const ProxyModel = z.object({
 });
 export type ProxyModel = z.infer<typeof ProxyModel>;
 
+/** A box, cylinder or sphere on the Model page's box editor, in model units (+Y up, front +Z, ground y = 0) */
+export const ModelPrimitive = z.object({
+  type: z.enum(['box', 'cylinder', 'sphere']),
+  /** centre */
+  position: z.tuple([z.number(), z.number(), z.number()]),
+  /** box: width, height, depth; cylinder: diameter x, height, diameter z; sphere: diameters */
+  size: z.tuple([z.number().positive(), z.number().positive(), z.number().positive()]),
+  /** degrees about x, y and z, applied in that order */
+  rotation: z.tuple([z.number(), z.number(), z.number()]).default([0, 0, 0]),
+  /** colour where the source image doesn't reach */
+  colour: Hex.optional(),
+  name: z.string().optional(),
+});
+export type ModelPrimitive = z.infer<typeof ModelPrimitive>;
+
+/** The view a model was fitted at: where the source image's camera was (model_fit_view) */
+export const ModelFit = z.object({
+  direction: z.string(),
+  pitch: z.number(),
+  /** degrees the source is turned beyond its direction's yaw (with front.yaw already applied) */
+  yaw: z.number(),
+  /** canvas px per model unit */
+  scale: z.number().positive(),
+  /** canvas px from the pivot to where the model's ground point lands in the source */
+  offset: z.tuple([z.number(), z.number()]),
+  /** silhouette overlap reached, 0–1 */
+  iou: z.number(),
+  /** the raw frame it was fitted to */
+  frame: z.string().optional(),
+  source: z.enum(['fit', 'human']).default('fit'),
+});
+export type ModelFit = z.infer<typeof ModelFit>;
+
+/**
+ * A 3D stand-in for the asset (SPEC §6.8 "Models"): a GLB in models/, +Y up,
+ * its front turned to +Z by front.yaw, set on the ground under the pivot when
+ * it is loaded (the lowest point at y = 0, the footprint centred).
+ */
+export const ModelRecord = z.object({
+  /** relative to the asset folder: models/<genId>.glb */
+  file: z.string(),
+  /** "<provider>:<model>", e.g. fal:trellis-2, ludo:prop, primitives */
+  source: z.string(),
+  /** sha256 of the image it was made from */
+  fromHash: z.string().optional(),
+  /** the generation that made it */
+  genId: z.string().optional(),
+  /** degrees the model is turned so its front faces s */
+  front: z.object({ yaw: z.number().default(0), source: z.enum(['default', 'fit', 'human']).default('default') }).prefault({}),
+  fit: ModelFit.optional(),
+  /** built from these on the Model page; the GLB is rebuilt from them */
+  primitives: z
+    .object({
+      shapes: z.array(ModelPrimitive).min(1),
+      /** the frame projected onto them as their texture, and the view it was seen at */
+      texture: z.object({ frame: z.string(), pitch: z.number(), yaw: z.number(), scale: z.number().positive(), offset: z.tuple([z.number(), z.number()]) }).optional(),
+    })
+    .optional(),
+  /** what the provider said about the object's pose (SAM 3D: rotation, translation, scale, camera pose) */
+  pose: z.record(z.string(), z.unknown()).optional(),
+});
+export type ModelRecord = z.infer<typeof ModelRecord>;
+
 export const AssetRecord = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/, 'lowercase letters, digits, - and _'),
   kind: AssetKind.default('character'),
@@ -622,6 +726,8 @@ export const AssetRecord = z.object({
   normalMap: NormalMapConfig.optional(),
   pixelate: PixelateConfig.optional(),
   proxy: ProxyModel.optional(),
+  /** a 3D model of the asset (Phase 7): generate_model, the Model page's box editor, or a proxy's GLB */
+  model: ModelRecord.optional(),
   /** kind 'tileset': its tiles' metadata */
   tileset: TilesetInfo.optional(),
   /** palette_swap copies: the asset this one's raw frames come from */

@@ -10,7 +10,7 @@ import type { ProviderName } from './env.js';
  * art/.atelier/atelier.db (gitignored). Uses node:sqlite, so no native build.
  */
 
-export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers' | 'tileset' | 'skeleton' | 'proxy' | 'depth' | 'reference';
+export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers' | 'tileset' | 'skeleton' | 'proxy' | 'depth' | 'reference' | 'model' | 'redraw';
 export type JobStatus = 'pending' | 'done' | 'failed' | 'cancelled';
 
 /** Where a job's images go when it finishes */
@@ -57,6 +57,10 @@ export type PendingOp = {
   depth?: { hash: string; width: number; height: number };
   /** the task this op was submitted for (Phase 5), so a cost recorded when it's collected is tagged too */
   task?: string;
+  /** model (Phase 7): the provider's model name, the hash of the image and the direction it was made from */
+  model3d?: { name: string; fromHash: string; direction: string };
+  /** redraw (Phase 7): a model render repainted in the asset's style, laid back on the render (sources/<id>/render.png) */
+  redraw?: { animation: string; direction: string; width: number; height: number };
   /**
    * reference: images for a reference asset, kept as drawn (trimmed, never fitted to a canvas).
    * `labels` name them in order; `frame` (0-based) replaces one image; `append` adds after the
@@ -108,7 +112,7 @@ export type LedgerEntry = {
   task?: string;
 };
 
-export type HumanKind = 'pick' | 'review' | 'mask' | 'pose' | 'annotate' | 'look';
+export type HumanKind = 'pick' | 'review' | 'mask' | 'pose' | 'annotate' | 'look' | 'model';
 export type HumanStatus = 'pending' | 'done' | 'cancelled';
 
 export type HumanRequest = {

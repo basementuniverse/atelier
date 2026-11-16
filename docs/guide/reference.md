@@ -9,8 +9,8 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `project_init` | Creates `art/` | `render`, `projection`, `mirror` |
 | `project_status` | Config, style summary, assets, pending jobs, keys, web app URL | |
 | `project_config_update` | Edits `art/atelier.json` | `patch`: `budgets`, `export`, `defaults.mirror`, `web` |
-| `style_guide_get` / `style_guide_update` | Reads / edits the style guide | `patch`: `promptPrefix`, `negative`, `palette`, `resolution`, `references`, `providerStyle` |
-| `style_guide_derive` | Measures reference images and applies the palette, references and scaling; Claude then writes the wording from the images | `files`, `maxColors`, `name`, `dryRun` |
+| `style_guide_get` / `style_guide_update` | Reads / edits the style guide | `patch`: `promptPrefix`, `negative`, `palette`, `resolution`, `references`, `providerStyle` (incl. `fal.model`), `view` (`pitch`, `mode`, `fov`, `directions`) |
+| `style_guide_derive` | Measures reference images and applies the palette, references and scaling; Claude then writes the wording from the images. Proposes `view.pitch` from fitted models | `files`, `maxColors`, `name`, `dryRun` |
 | `palette_extract` | Builds a palette from an asset or image files | `assetId` or `files`, `maxColors`, `apply` |
 | `web_app` | Starts the web app and returns its URL | |
 
@@ -33,7 +33,8 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `generate_image` | One still (prop, icon, tile, one direction) | `prompt`, `animation`, `direction`, `transparent`, `seed`, `references`, `styleReferences` |
 | `generate_variations` | 2–8 candidates for one still | `n`, `prompt`, `direction`, `references`, `styleReferences` |
 | `candidate_select` | Promotes a candidate into `raw/` | `index`, `genId` |
-| `generate_rotation` | Turns one still into the other directions. `method: 'proxy'` renders them from a 3D model (Ludo) | `from`, `animation`, `directions`, `method`, `proxy` (`model`, `style`, `styleParams`, `perspective`, `image`, `backImage`, `redraw`, `rebuild`, `preview`) |
+| `generate_rotation` | Turns one still into the other directions. `method: 'proxy'` renders them from a 3D model (Ludo). `method: 'model'` renders the asset's own model at the game's camera, in any number of directions, free unless redrawn | `from`, `animation`, `directions`, `method`, `proxy` (`model`, `style`, `styleParams`, `perspective`, `image`, `backImage`, `redraw`, `rebuild`, `preview`), `directionPreset` (`compass-16`, `yaw-32`), `model` (`output`: `direct` \| `pixel` \| `redraw`, `scale`, `supersample`, `styleImage`) |
+| `generate_model` | A 3D model (GLB) of an asset from its still: fal (TRELLIS.2, Hunyuan3D, SAM 3D) or Ludo (`prop`, `hero`) | `from`, `animation`, `image`, `backImage` (Ludo prop), `provider`, `model` |
 | `animate_from_prompt` | Animates a character or still | `animation`, `action` or `template`, `frames`, `fps`, `mode`, `directions` |
 | `animate_from_keyframes` | Interpolates between up to 3 key poses (Ludo) | `animation`, `direction`, `initial`, `middle`, `final` |
 | `animate_transfer_motion` | Puts a named motion, or a video's, on a character (Ludo) | `animation`, `preset` or `video`, `directions`, `frames`, `duration`, `fps`, `mode`, `prompt`, `model` |
@@ -105,10 +106,19 @@ Art direction for other assets, never exported. See [Reference images](10-refere
 | `hit_flash` | `<anim>-hit` variants | `colour`, `strength`, `animations` |
 | `silhouette` | `<anim>-silhouette` variants | `colour`, `opacity` |
 | `palette_swap` | A recolour (new asset, bake or variant) | `map`, `tolerance`, `hue`, `saturation`, `lightness`, `as`, `newId` |
-| `normal_map` | Normal maps for every frame, rebuilt by each normalise; `method: 'depth'` is paid, once per frame | `method`, `strength`, `bevel`, `detail`, `relief`, `flipY`, `animations`, `remove` |
+| `normal_map` | Normal maps for every frame, rebuilt by each normalise; `method: 'depth'` is paid, once per frame; `method: 'model'` takes the model's own normals for directions rendered from it | `method`, `strength`, `bevel`, `detail`, `relief`, `flipY`, `animations`, `remove` |
 | `collision_shape` | A stored collision shape | `shape` (`feet` \| `box` \| `circle` \| `polygon`), `inset`, `set` |
 
 All effect tools take `remove: true` to undo.
+
+## 3D models (free once a model exists)
+
+| Tool | Does | Key parameters |
+| --- | --- | --- |
+| `model_fit_view` | Finds the pitch, turn, scale and offset the still was drawn at, by overlap; sets the model's front unless set by hand | `direction`, `animation`, `frame`, `pitch` (fix it), `keepFront` |
+| `render_model` | The model from any view, as images, without writing frames | `direction` or `yaw`, `pitch`, `mode`, `fov`, `passes` (`colour`, `lit`, `depth`, `normals`, `mask`, `parts`), `size`, `supersample` |
+
+`generate_model` (paid) is under Generating; `generate_rotation { method: 'model' }` writes the frames.
 
 ## Human steps (web app)
 
@@ -120,6 +130,7 @@ All effect tools take `remove: true` to undo.
 | `human_pose` | The skeleton editor | Drag joints on each direction's still; try a motion on them |
 | `human_annotate` | The asset page, with Pin, Box and Arrow | Point at something Claude asked about, with notes; Claude gets the marks drawn on their frames |
 | `annotate_frames` | The asset page, with Claude's marks (free) | See numbered marks Claude drew (or `fromQa: true`: what `qa_report` found), and close it with a note |
+| `human_model` | The Model page | Orbit the model, set its front, check and nudge the fit, see every direction, render them, or build a model from boxes; then Done |
 
 ## Task queue
 
@@ -175,6 +186,11 @@ Style-guide file settings (`palette.file`, `colorImage`, `styleImage`) are relat
 | `"4"` | `s w n e` | `e` ← `w` |
 | `"side"` | `left right` | `right` ← `left` |
 | `"1"` | `default` | none |
+| `"compass-8"`, `"compass-4"` | the same as `"8"`, `"4"` | as those |
+| `"compass-16"` | `s ssw sw wsw w wnw nw nnw n nne ne ene e ese se sse` | the 7 east-facing ← their west-facing mirror images |
+| `"yaw-32"` | `y000 y011 y023 … y349` (11.25° apart, named by whole degrees) | the 15 between `y000` and `y180` ← their mirror images |
+
+A direction's **yaw** is how far it's turned from facing the camera, positive towards facing screen-right: `s` 0, `se` 45, `e` 90, `n` 180, `w` −90. The 16- and 32-direction presets are for models rendered with `generate_rotation { method: 'model' }`; providers that draw take only the 8 compass directions.
 
 ## CLI
 
@@ -205,6 +221,7 @@ art/assets/<id>/frames/<anim>/<dir>/  normalised frames
 art/assets/<id>/candidates/<genId>/   variations
 art/assets/<id>/layers/<genId>/       decompose_layers output
 art/assets/<id>/depth/                normal_map depth, kept by frame hash
+art/assets/<id>/models/               3D models: generate_model's GLBs and the box editor's
 art/assets/<id>/masks/                masks from the mask painter
 art/assets/<id>/guides/<anim>/<dir>/  skeletons drawn per frame
 art/assets/<id>/sources/<genId>/      raw provider requests and responses (gitignored)

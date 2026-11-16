@@ -1,0 +1,111 @@
+# 11. 3D models and any number of directions
+
+Drawing a sprite one direction at a time drifts: a car redrawn in 32 directions comes back in 32 slightly different sizes and shapes. A 3D model of the asset fixes that. Atelier renders the model at your game's exact camera, in as many directions as you like, with one scale and one footprint for all of them. This page covers:
+
+- the game's camera, as numbers;
+- making a model of an asset (the only paid step);
+- fitting the model to the view its sprite was drawn at;
+- rendering directions into frames: as they are, as pixel art, or redrawn in the game's style;
+- normal maps from the model;
+- the Model page, and building a model from boxes when a generated one isn't exact enough.
+
+## How models work
+
+- **The camera is part of the style guide.** `view.pitch` is how far the camera looks down: 0 is a side view, 30 the usual three-quarter view, 50 nearly overhead. Unset, it comes from `projection` (side 0, three-quarter 30, top-down 50), the same angle skeleton motions have always used. `view.mode` is `orthographic` (the default: sprites have no perspective) or `perspective`, with `fov`.
+- **A direction is a yaw.** A direction's yaw is how far it's turned from facing the camera: `s` 0, `se` 45, `e` 90, `n` 180, `w` −90. Besides the 8 compass directions there are two new presets: `compass-16` (`s ssw sw wsw w …`) and `yaw-32` (`y000 y011 y023 … y349`, 11.25° apart).
+- **A model is a GLB** in `art/assets/<id>/models/`, recorded on the asset as `model`. It's checked in like `depth/`, because it was paid for and every render depends on it. Atelier stands it on the ground with its footprint centred, and turns it by `model.front.yaw` so its front faces `s`.
+- **Renders are rebuilt, not stored.** The same model and view always give the same pixels, on any machine, so frames can be rendered again at any time for free.
+- **One renderer.** Tools and the web app's Model page draw with the same code, so what you see on the page is exactly what a tool writes.
+- **The model's ground point is the pivot.** Every direction stands on it with one scale, so a car turning on the spot doesn't wobble or change size. At a pitch, the near side of a deep object reaches below the ground point, so leave room under the pivot. Set the pivot and baseline higher than you would for a character, e.g. two-thirds of the way down a car's canvas.
+
+## Recipe: set the game's camera
+
+> Using Atelier, the game's camera looks down about **<35>**°. Set the style guide's view to that.
+
+Claude calls `style_guide_update { view: { pitch: 35 } }`. Skeleton motions follow it too, so set it before animating, or redraw afterwards.
+
+**Not sure of the angle?** Fit a model to a few of the game's sprites (below). `style_guide_derive` then proposes the pitch they agree on: the camera measured rather than guessed.
+
+## Recipe: a model of an asset
+
+> Using Atelier, make a 3D model of `**<car>**` from its front still, then fit it to the still and show me the fit.
+
+1. **`generate_model`** (paid) sends the larger original behind the `stand/s` still, background removed, to an image → 3D model:
+
+   | `provider` / `model` | Cost | Notes |
+   | --- | --- | --- |
+   | `fal` / `trellis-2` (default with `FAL_KEY`) | about $0.30 | Textured, the most faithful in testing |
+   | `fal` / `hunyuan3d` | about $0.48 | Textured Hunyuan3D v2 |
+   | `fal` / `sam3d` | about $0.02 | Cheap; also returns the object's pose |
+   | `ludo` / `prop` | 4 credits | Takes a `backImage` too, so the back isn't invented |
+   | `ludo` / `hero` | 15 credits | For characters |
+
+   It returns the model from the 8 compass directions at the game's camera. Generators take the image as the front, so start from a front view (`s`), or from a larger picture with `image`.
+2. **`model_fit_view`** (free) finds the pitch, turn and scale the still was drawn at. It renders the model at many views and scores each by how well its outline overlaps the still's, with a colour check that tells front from back. The result shows the source, the render, and the two overlaid: red where only the source is, blue where only the render is, white where they agree.
+   - The **scale** it finds is what frames are rendered at, so the model keeps the sprite's size.
+   - If the generator turned the model round (it happens), the fit turns its **front** back to face `s`, unless you've set the front yourself.
+   - **Fix the pitch** with `pitch` when you know the camera, so only the turn and scale are searched.
+
+A proxy rotation's model (Phase 4, `generate_rotation { method: 'proxy' }`) counts as the asset's model too, so there's no need to pay for another one.
+
+## Recipe: render the directions
+
+> Using Atelier, render `**<car>**` in 32 directions from its model and show me the frames.
+
+**`generate_rotation { method: 'model', directionPreset: 'yaw-32' }`** renders every direction and normalises them straight away. A preset replaces the asset's directions; east-facing ones are flipped from west-facing ones if the asset flips (they're mirror images of the model, so that's exact for symmetric objects). Give a list in `directions` instead to render only some directions.
+
+What happens to each render depends on `model.output`, whose default follows your `render`:
+
+| `output` | Default for | Cost | You get |
+| --- | --- | --- | --- |
+| `direct` | `prerendered-3d` | Free | The render as it is: smooth, lit by the model's own textures |
+| `pixel` | `pixel` | Free | The render, then the asset's `pixelate` recipe and the palette (Atelier adds a recipe if there's none) |
+| `redraw` | `painted` | One edit per direction | Each render repainted in the source's style by an edit model (OpenAI or Ludo), then laid back onto the render's outline so every direction keeps one scale |
+
+**Redraws are checked.** Each redraw's outline is compared with its render's. Below 90% overlap, the warning names the direction: redraw it again, or use `direct` for it. How well a painted look survives across 32 redraws hasn't been tested live yet, so try a few directions before paying for all of them.
+
+**Mind the canvas.** If a render reaches the canvas edge, the warning says so: raise the pivot and baseline, make the canvas bigger, or pass a smaller `model.scale`.
+
+## Recipe: normal maps from the model
+
+> Using Atelier, give `**<car>**` normal maps from its model.
+
+`normal_map { method: 'model' }` (free) uses the model's own surface directions for every direction rendered from it: exact for `direct` and `pixel` frames, and close for redrawn ones. Directions that weren't rendered (a hand-drawn still you kept) fall back to the bevel. They're rebuilt by every normalise, like any normal map.
+
+## The Model page
+
+Open it from **Model** on an asset's page, or ask Claude to open it for you (`human_model`). Everything on it is free and saved as you go.
+
+- **Orbit view:** drag to turn the model, scroll to zoom. **Game view** snaps to the game's camera at the selected direction.
+- **Front:** turn the model until the ring's `s` shows its front, then **Save front**. The ±90° and 180° buttons fix a model that came back turned.
+- **Every direction:** a ring of thumbnails, one per direction (the asset's, `compass-16` or `yaw-32`), rendered live as you turn the front. Click one to select it.
+- **Lit preview:** the selected direction under one light. Move the mouse over it to move the light.
+- **Fit:** the source with the render over it, as an onion skin or a difference. Nudge pitch, turn, scale and offset and watch the overlap change; **Save fit**, or **Fit automatically** to search again.
+- **Render directions:** render and normalise the asset's directions, or a preset, as `direct` or `pixel` frames. **Redraw…** queues a task for Claude instead, because redraws are paid.
+
+### Building a model from boxes
+
+For hard-surface props (a baler, a crate, a cabinet), simple exact geometry can beat a generated mesh. The **Box editor** tab places boxes, cylinders and spheres over the still, seen at its fitted view:
+
+1. **+ Box**, **+ Cylinder** or **+ Sphere** adds a shape standing on the ground.
+2. **Drag** to move the selected shape over the ground; **Shift-drag** to raise or lower it. Type exact positions, sizes and turns in the fields. **On the ground** and **On the one before** stand a shape on the ground or on the previous shape.
+3. **Save as the model.** The still is projected onto the shapes as their texture, so the faces it shows look like the sprite. Faces it never showed take the shape's **Unseen** colour, so a redraw knows to invent them.
+
+The saved model replaces the asset's model, with its fit set to the view you placed the shapes at.
+
+## Costs and troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| "has no 3D model yet" | Run `generate_model`, or build one from boxes on the Model page. |
+| The fit overlaps less than 80% | The still may be cropped, posed differently from the model, or drawn with perspective. Check the overlay; fix the pitch if you know it; nudge the fit on the Model page. |
+| Front and back swapped | Set the front on the Model page (+180°). The fit then keeps it. |
+| A direction is cut off | The model reaches past the canvas: raise the pivot and baseline, enlarge the canvas, or pass a smaller `model.scale`. |
+| A redraw's outline strayed | Redraw that direction again, or render it with `output: 'direct'`. |
+| "needs KHR_draco_mesh_compression" | The GLB is compressed. Re-export it uncompressed (Blender's glTF export with compression off). |
+
+Making the model is the only paid step. Fitting, rendering any number of directions, `direct` and `pixel` output, normals and the Model page are all free.
+
+## What's next
+
+3D motions from a library shared by every game (Phase 8) and animated 3D characters (Phase 9) build on these models and the camera. They aren't built yet: see [What's coming](README.md#whats-coming).

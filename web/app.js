@@ -2,6 +2,7 @@
 import { h, render } from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import htm from 'htm';
+import { ModelCard, ModelPage } from './model.js';
 
 const html = htm.bind(h);
 
@@ -100,6 +101,7 @@ function App() {
   else if (page === 'assets') body = html`<${Assets} />`;
   else if (page === 'asset') body = html`<${AssetPage} id=${route[1]} key=${location.hash} />`;
   else if (page === 'rig') body = html`<${RigPage} assetId=${route[1]} key=${route[1]} />`;
+  else if (page === 'model') body = html`<${ModelPage} assetId=${route[1]} key=${route[1]} />`;
   else if (page === 'new-asset') body = html`<${NewAsset} />`;
   else if (page === 'new-reference') body = html`<${NewReference} />`;
   else if (page === 'history') body = html`<${History} assetId=${route[1]} key=${route[1]} />`;
@@ -1509,6 +1511,8 @@ function RequestPage({ id, onDone }) {
         ? html`<${MaskPainter} req=${r} disabled=${finished} onSubmitted=${() => (req.reload(), onDone?.())} />`
         : r.kind === 'pose'
           ? html`<${PoseRequest} req=${r} disabled=${finished} onSubmitted=${() => (req.reload(), onDone?.())} />`
+          : r.kind === 'model'
+            ? html`<${ModelPage} assetId=${r.assetId} request=${r} onSubmitted=${() => (req.reload(), onDone?.())} />`
           : r.kind === 'annotate' || r.kind === 'look'
             ? html`<${AssetEditor}
                 assetId=${r.assetId}
@@ -3635,6 +3639,7 @@ function AssetEditor({ assetId, review, onReviewed, target, initial }) {
         >New task</a>
         ${asset.kind === 'reference' && html`<a class="button" title="A new asset drawn from this reference: the brief, with it picked" href=${`#/new-asset?${new URLSearchParams({ ref: `ref:${asset.id}` })}`}>New asset from this</a>`}
         ${asset.kind === 'character' && html`<a class="button" title="Drag the skeleton's joints, or edit a motion's keyframes" href=${`#/rig/${encodeURIComponent(asset.id)}`}>Edit joints</a>`}
+        ${!isRef && html`<a class="button" title="The asset's 3D model: fit, front, every direction, the box editor" href=${`#/model/${encodeURIComponent(asset.id)}`}>Model</a>`}
         <a href=${`#/history/${encodeURIComponent(asset.id)}`}>History</a>
         ${asset.kind !== 'reference' && html`<span class=${`pill ${asset.status}`}>${asset.status}</span>`}
       </div>
@@ -3644,6 +3649,7 @@ function AssetEditor({ assetId, review, onReviewed, target, initial }) {
     html`<p class="notice">Changed since it was exported on ${fmtTime(d.export.exportedAt)} (${d.export.changesSince.join('; ')}). Export it again to update the game.</p>`}
     ${asset.reviewNotes && html`<p>Last review: ${asset.reviewNotes}</p>`}
     ${!review && !target?.request && html`<${ReferencesCard} d=${d} library=${library.data} onChange=${data.reload} />`}
+    ${!review && !target?.request && !isRef && html`<${ModelCard} assetId=${asset.id} />`}
     <div class=${`editor${d.pixel ? ' crisp' : ''}`}>
       <div class="stack">
         <div class="card">

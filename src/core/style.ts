@@ -77,6 +77,10 @@ export async function deriveStyle(project: Project, opts: DeriveOptions): Promis
   if (pixelArt === undefined) notApplied.push('render: the images disagree on pixels or smooth, so it stays as it is');
   else if (change && drawn.length) notApplied.push(`${label}: the images suggest it, but ${drawn.join(', ')} already have frames at the current scale. Change it with style_guide_update if they'll be redrawn.`);
 
+  // the camera, measured: model_fit_view finds the pitch each asset was drawn at
+  const proposal = pitchProposal(project);
+  if (proposal) notApplied.push(proposal);
+
   if (opts.dryRun) return { images, pixelArt, colours: [], applied, notApplied: [...notApplied, ...(change && !drawn.length ? [`${label} (dry run)`] : [])] };
 
   const palette = await extractPaletteTo(project, { files: files.map(f => project.rel(f)), maxColors: opts.maxColors ?? DEFAULT_MAX_COLOURS, name: opts.name, apply: true });
@@ -90,4 +94,24 @@ export async function deriveStyle(project: Project, opts: DeriveOptions): Promis
   }
   project.record({ op: 'style_guide_derive', note: `${images.map(i => i.file).join(', ')}: ${applied.length} change(s)`, affectsExport: false });
   return { images, pixelArt, colours: palette.colours, applied, notApplied };
+}
+
+/**
+ * view.pitch from the fits of assets' models (Phase 7 step 5): the game's
+ * camera measured rather than described. Only proposed, since every
+ * skeleton motion and render follows it.
+ */
+export function pitchProposal(project: Project): string | undefined {
+  const fits = project
+    .listAssets()
+    .map(a => ({ id: a.id, fit: a.model?.fit }))
+    .filter((f): f is { id: string; fit: NonNullable<typeof f.fit> } => !!f.fit && f.fit.source === 'fit' && f.fit.iou >= 0.85);
+  if (!fits.length) return undefined;
+  const pitches = fits.map(f => f.fit.pitch).sort((a, b) => a - b);
+  const median = pitches[Math.floor(pitches.length / 2)];
+  const spread = pitches[pitches.length - 1] - pitches[0];
+  const current = project.styleGuide().view.pitch;
+  if (current !== undefined && Math.abs(current - median) < 1) return undefined;
+  const list = fits.map(f => `${f.id} ${f.fit.pitch}°`).join(', ');
+  return `view.pitch: models fitted to their sprites put the camera at ${median}° (${list})${fits.length > 1 && spread > 6 ? `, though they disagree by ${spread}°` : ''}. ${current === undefined ? 'It\'s unset, so the projection\'s default is used' : `It's ${current}° now`}: set it with style_guide_update { view: { pitch: ${median} } } if that's the game's camera.`;
 }
