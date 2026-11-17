@@ -14,6 +14,8 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `palette_extract` | Builds a palette from an asset or image files | `assetId` or `files`, `maxColors`, `apply` |
 | `web_app` | Starts the web app and returns its URL | |
 
+**Widgets** ([page 14](14-widgets.md)): where the client renders them (Claude Desktop's chat), `contact_sheet`, `normalise_frames`, `preview_gif`, `qa_report`, `generate_variations`, `human_pick`, `human_review`, `extract_objects { dryRun }`, `task_list`, `usage_report`, `usage_balance` and `export_asset` also show an interactive view in the conversation. The `ui_*` tools (`ui_frames`, `ui_candidates`, `ui_state`, `ui_request_submit`, `ui_tasks_select`, `ui_objects`, `ui_export_preview`) are for those views only: they're hidden from Claude.
+
 ## Assets
 
 | Tool | Does | Key parameters |
@@ -92,7 +94,7 @@ See [3D motions](12-motions.md).
 | --- | --- | --- |
 | `import_frames` | PNGs or a sliced sprite sheet into `raw/` | `animation`, `direction`, `files` or `sheet {columns, rows \| cellWidth, cellHeight}` |
 | `import_tileset` | Slices a tile sheet into a tileset | `file`, `tileSize`, `spacing`, `margin`, `names` |
-| `extract_objects` | Cuts objects out of layers into props (or `into: "references"`) | `dryRun`, `names`, `scale`, `sources`, `into`, `mergeDistance`, `minArea`, `minSolid` |
+| `extract_objects` | Cuts objects out of layers into props (or `into: "references"`) | `dryRun`, `only` (the objects to keep, by their dry-run number), `names`, `scale`, `sources`, `into`, `mergeDistance`, `minArea`, `minSolid` |
 
 ## Reference images
 
@@ -130,6 +132,7 @@ Art direction for other assets, never exported. See [Reference images](10-refere
 | `palette_swap` | A recolour (new asset, bake or variant) | `map`, `tolerance`, `hue`, `saturation`, `lightness`, `as`, `newId` |
 | `normal_map` | Normal maps for every frame, rebuilt by each normalise; `method: 'depth'` is paid, once per frame; `method: 'model'` takes the model's own normals for directions rendered from it | `method`, `strength`, `bevel`, `detail`, `relief`, `flipY`, `animations`, `remove` |
 | `collision_shape` | A stored collision shape | `shape` (`feet` \| `box` \| `circle` \| `polygon`), `inset`, `set` |
+| `attachment_keyframes` | An attachment point that moves frame by frame in one animation: by hand, or following a skeleton joint; exported as `sprite`'s `attachmentPointKeyframes` | `point`, `animation`, `directions`, `keyframes` (`frame`, `x`, `y`), `joint` (e.g. `RIGHT ARM`), `offset`, `remove` |
 
 All effect tools take `remove: true` to undo.
 
@@ -144,10 +147,12 @@ All effect tools take `remove: true` to undo.
 
 ## Human steps (web app)
 
+Where widgets render, `human_pick` and `human_review` are answered in the conversation instead, and the answer reaches Claude as a message ([page 14](14-widgets.md)).
+
 | Tool | Opens | You |
 | --- | --- | --- |
-| `human_pick` | The gallery | Choose a candidate |
-| `human_review` | The asset page | Approve, request changes or reject; adjust pivot, contacts and points |
+| `human_pick` | The gallery (or the picker widget) | Choose a candidate |
+| `human_review` | The asset page (or the review card widget) | Approve, request changes or reject; adjust pivot, contacts and points (web app only) |
 | `human_mask` | The mask painter | Paint the area an edit may change |
 | `human_pose` | The skeleton editor | Drag joints on each direction's still; try a motion on them |
 | `human_annotate` | The asset page, with Pin, Box and Arrow | Point at something Claude asked about, with notes; Claude gets the marks drawn on their frames |
@@ -182,7 +187,7 @@ Tasks are written in the web app; Claude works through them. See [The task queue
 
 | Tool | Does |
 | --- | --- |
-| `export_asset` | Sheet, content list and preview page for one asset |
+| `export_asset` | Sheet, content list and preview page for one asset. The web app's **Export preview** page (`#/export/<id>`) plays the last export through the real packages |
 | `export_cutout` | A character as parts on bones, with motions baked for `CutoutSprite` (`animations`, which can include 3D motions, `directions`, `overlap`, `samples`, `remove`); `export_asset` repeats it |
 | `export_project` | Every asset, plus a combined `exports/content.json` (`onlyApproved`) |
 
@@ -249,6 +254,6 @@ art/motions/<id>.json                 3D motions this game uses (copied from the
 art/assets/<id>/masks/                masks from the mask painter
 art/assets/<id>/guides/<anim>/<dir>/  skeletons drawn per frame
 art/assets/<id>/sources/<genId>/      raw provider requests and responses (gitignored)
-art/exports/<id>/                     sheet, content list, preview
+art/exports/<id>/                     sheet, content list, preview (and <id>-normals.png, <id>-cutout.png)
 art/.atelier/                         provenance log; database (gitignored)
 ```

@@ -2,7 +2,7 @@
 
 A local MCP server for producing 2D game art with AI. It owns everything that makes the art belong to *your* game: the style guide, the asset records, frame normalisation, QA and export to the `@basementuniverse` packages. Image generation is delegated to providers: PixelLab for pixel art, Ludo for painted and pre-rendered styles, and OpenAI as a fallback. Atelier routes each call by the style guide's `render` and records every call's cost.
 
-> **Status: Phases 0–4 complete; Phases 5–9 built.** PixelLab, Ludo, OpenAI and Replicate have run live, and exports have played in a real game. Phase 0 built PixelLab characters and animations, local import, normalisation, contact sheets, export and preview. Phase 1 added:
+> **Status: Phases 0–4 complete; Phases 5–10 built.** PixelLab, Ludo, OpenAI and Replicate have run live, and exports have played in a real game. Phase 0 built PixelLab characters and animations, local import, normalisation, contact sheets, export and preview. Phase 1 added:
 >
 > - Ludo and OpenAI adapters, and routing between providers;
 > - a SQLite job queue, budgets and a cost ledger;
@@ -29,11 +29,13 @@ A local MCP server for producing 2D game art with AI. It owns everything that ma
 > Phase 8 adds 3D motions: a motion library shared by every game, imported from BVH, FBX, GLB, VRMA, SMPL or Meshy's library and retargeted to VRM humanoid bones, then drawn on any character in any direction (PixelLab keypoints with depth order, cut-outs, or a mannequin video for Ludo), with a Motions page to preview and edit them.
 >
 > Phase 9 adds animated 3D characters: an asset's model rigged by Ludo or Meshy, playing library motions (free, retargeted in Atelier) or Ludo's preset and prompted clips (quadrupeds too), rendered per direction with per-frame normals, or handed to Ludo as a video or to PixelLab as keypoints.
+>
+> Phase 10 adds widgets (MCP Apps): in Claude Desktop's chat, frames play, variations are picked, assets reviewed, a queue run planned and an export played through the real packages, inline in the conversation with no browser. Clients without widgets get the same text and links as before. It also finished Phase 1's leftovers: an Export preview page in the web app, and attachment points that move frame by frame (following a skeleton joint, for a sword in a swinging hand).
 
 **Documentation:**
 
 - **[docs/SETUP.md](docs/SETUP.md)**: step-by-step installation, API keys (PixelLab, Ludo, OpenAI, Replicate, fal), connecting to Claude, first run.
-- **[docs/guide/](docs/guide/README.md)**: **start here to learn Atelier.** Tutorials and recipes with example prompts: art direction, characters, props and mockups, tilesets, effects, review and export, skeletons, the task queue, references, 3D models, 3D motions and animated 3D characters.
+- **[docs/guide/](docs/guide/README.md)**: **start here to learn Atelier.** Tutorials and recipes with example prompts: art direction, characters, props and mockups, tilesets, effects, review and export, skeletons, the task queue, references, 3D models, 3D motions, animated 3D characters and widgets.
 - **[docs/SPEC.md](docs/SPEC.md)**: architecture, data model, provider notes, roadmap.
 
 ## Setup
@@ -63,6 +65,8 @@ Or check a `.mcp.json` into the game repo:
 ```
 
 Without `npm link`: `"command": "node", "args": ["/home/gordon/Projects/atelier/dist/cli.js", "mcp", "--project", "/path/to/game"]`. `npx /home/gordon/Projects/atelier mcp` also works, but starts more slowly.
+
+For widgets, add that form (with `--project`) to Claude Desktop's chat, one entry per game: see [SETUP.md](docs/SETUP.md) step 6.
 
 ## How a game project is laid out
 
@@ -108,7 +112,7 @@ Long generations don't block. If a provider is still working when `timeoutSec` r
 
 ### The web app
 
-The MCP server serves a companion app on `http://127.0.0.1`, on a stable port per game (4870–4969; the page header switches between running games). It has a dashboard (spend, caps, balance bars, jobs, ledger), an inbox, a gallery for `human_pick`, an asset page for `human_review` (playback, onion skin, click to place pivot/baseline/attachment points, approve), a mask painter for `human_mask`, a style guide page (prompt, palette, references) and the history of every generation and operation. Claude opens it in the built-in browser when it needs you. `atelier web` runs it without the MCP server.
+The MCP server serves a companion app on `http://127.0.0.1`, on a stable port per game (4870–4969; the page header switches between running games). It has a dashboard (spend, caps, balance bars, jobs, ledger), an inbox, a gallery for `human_pick`, an asset page for `human_review` (playback, onion skin, click to place pivot/baseline/attachment points, approve), a mask painter for `human_mask`, a style guide page (prompt, palette, references), the history of every generation and operation, an Export preview page, and `/widgets`, which shows any of Atelier's widgets as Claude Desktop would. Claude opens it in the built-in browser when it needs you. `atelier web` runs it without the MCP server.
 
 ### Using an export in a game
 

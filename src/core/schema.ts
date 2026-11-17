@@ -329,6 +329,14 @@ export const AnimationSpec = z.object({
       clip: z.string().optional(),
     })
     .optional(),
+  /**
+   * Per-frame attachment points (attachment_keyframes): direction → point → keyframes (0-based frame,
+   * canvas px), each held until the next, exported as sprite's attachmentPointKeyframes. Flipped
+   * directions and variants use their source's.
+   */
+  attachments: z
+    .record(z.string(), z.record(z.string(), z.array(z.object({ frame: z.number().int().nonnegative(), x: z.number(), y: z.number() }))))
+    .optional(),
 });
 export type AnimationSpec = z.infer<typeof AnimationSpec>;
 

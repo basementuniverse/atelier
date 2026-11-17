@@ -55,6 +55,7 @@ import { addModelClip, animateFromModel, performanceSheet, renderRigImages, rigM
 import { MOTION_TEMPLATE_NAMES, humanoid, type MotionTemplate } from '../core/skeleton.js';
 import { collisionForExport, collisionPreview, computeCollision, paletteSwapAsset, setEffect } from '../core/effects.js';
 import { setCutout } from '../core/cutout.js';
+import { attachmentSheet, setAttachmentKeyframes } from '../core/attachments.js';
 import { setNormalMap } from '../core/normals.js';
 import { DEFAULT_MAX_COLOURS, deriveStyle } from '../core/style.js';
 import { DEFAULT_COLOURS, setPixelate } from '../core/pixelate.js';
@@ -70,6 +71,7 @@ import { startWebServer, type WebServer } from '../web/server.js';
 import { defaultPort, findServing, listInstances } from '../web/registry.js';
 import { fitWithin } from '../image/raw.js';
 import { contactSheet } from '../image/sheet.js';
+import { assetVersion, clientHasWidgets, registerApps, uiMeta } from './apps.js';
 
 const VERSION = '0.2.0';
 
@@ -83,9 +85,13 @@ function image(png: Buffer, mimeType = 'image/png'): Content {
   return { type: 'image', data: png.toString('base64'), mimeType };
 }
 
-async function run(fn: () => Promise<Content[]> | Content[]): Promise<CallToolResult> {
+/** A tool's reply: content blocks, or with structuredContent for its widget (Phase 10) */
+type Reply = Content[] | { content: Content[]; structuredContent?: Record<string, unknown> };
+
+async function run(fn: () => Promise<Reply> | Reply): Promise<CallToolResult> {
   try {
-    return { content: await fn() };
+    const r = await fn();
+    return Array.isArray(r) ? { content: r } : r;
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     return { content: [text(`Error: ${message}`)], isError: true };
@@ -228,6 +234,21 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     web?.then(w => w.close()).catch(() => {});
     project.close();
   };
+
+  registerApps(server, project);
+  /** The web app's URL for a hash route, for a widget's link; undefined when it can't start */
+  const webLink = async (route: string): Promise<string | undefined> => {
+    try {
+      return `${(await ensureWeb()).url}/#/${route}`;
+    } catch {
+      return undefined;
+    }
+  };
+  /** Content plus the frame viewer widget's data */
+  const framesView = async (content: Content[], v: { assetId: string; stage?: 'raw' | 'frames'; animation?: string; direction?: string; qa?: { status: string; issues: unknown[] } }) => ({
+    content,
+    structuredContent: { view: 'frames', ...v, version: assetVersion(project, v.assetId), pixel: project.isPixelArt(project.asset(v.assetId)), webUrl: await webLink(`asset/${v.assetId}`) },
+  });
 
   const sheetFor = async (assetId: string, stage: 'raw' | 'frames', animation?: string) => {
     try {
@@ -614,7 +635,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Generate variations',
       description:
-        'Generate n candidates (2–8) for one still into candidates/<genId>/ without touching raw/. Review the returned sheet, then promote one with candidate_select, or ask the user with human_pick.',
+        'Generate n candidates (2–8) for one still into candidates/<genId>/ without touching raw/. Review the returned sheet, then promote one with candidate_select, or ask the user with human_pick. Where widgets render, the result also shows the candidates to pick from.',
       inputSchema: {
         assetId: z.string(),
         n: z.number().int().min(2).max(8).optional().describe('default 4'),
@@ -627,6 +648,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         provider: providerArg,
         timeoutSec: timeoutArg,
       },
+      _meta: uiMeta(),
     },
     args =>
       run(async () => {
@@ -643,6 +665,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
               })
             )
           );
+          return { content: out, structuredContent: { view: 'picker', assetId: args.assetId, genId: set.genId, target: set.target, pixel: project.isPixelArt(project.asset(args.assetId)) } };
         }
         return out;
       })
@@ -824,7 +847,9 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         includeBackground: z.boolean().optional(),
         minSolid: z.number().min(0).max(1).optional().describe('objects with a smaller share of solid pixels are skipped as faint (default 0.25; 0 keeps shadows and glows)'),
         dryRun: z.boolean().optional(),
+        only: z.array(z.number().int().positive()).optional().describe('keep only these objects: 1-based, in the order a dry run lists them (names follow this order)'),
       },
+      _meta: uiMeta(),
     },
     args =>
       run(async () => {
@@ -846,7 +871,10 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
               : 'Next: asset_update each new asset\'s description, then normalise_frames and export_asset (or export_project).'
           );
         }
-        return [text(lines.join('\n')), ...(r.sheet ? [image(r.sheet)] : [])];
+        const content = [text(lines.join('\n')), ...(r.sheet ? [image(r.sheet)] : [])];
+        if (!args.dryRun || !r.objects.length) return content;
+        const { dryRun: _dry, only: _only, ...rest } = args;
+        return { content, structuredContent: { view: 'objects', assetId: args.assetId, args: rest, webUrl: await webLink(`asset/${args.assetId}`) } };
       })
   );
 
@@ -1586,13 +1614,14 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       description:
         "What's left at each configured provider (or one): remaining / total / renewal date per meter, as bars, plus the providers' raw responses. OpenAI's prepaid balance is an estimate from OPENAI_PREPAID_USD in .env.",
       inputSchema: { provider: providerArg },
+      _meta: uiMeta(),
     },
     ({ provider }) =>
       run(async () => {
         const names = provider ? [provider] : IMAGE_PROVIDERS.filter(n => providers.has(n));
-        if (!names.length) return [text('No provider keys are configured.')];
+        if (!names.length) return { content: [text('No provider keys are configured.')], structuredContent: { view: 'balance', list: [] } };
         const list = await balances(providers, names, { project: project.isInitialised() ? project : undefined });
-        return [text(formatBalances(list)), text(redactImages(list))];
+        return { content: [text(formatBalances(list)), text(redactImages(list))], structuredContent: { view: 'balance', list: redactImages(list), provider } };
       })
   );
 
@@ -1602,11 +1631,12 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       title: 'Usage report',
       description: 'Spend this session and all time (USD estimate plus raw provider units), budget caps, and the latest ledger entries.',
       inputSchema: { limit: z.number().int().positive().max(500).optional() },
+      _meta: uiMeta(),
     },
     ({ limit }) =>
-      run(() => {
+      run(async () => {
         const b = budgetStatus(project);
-        return [
+        const content = [
           text({
             session: b.session,
             today: b.today,
@@ -1618,6 +1648,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
             ledger: project.db().ledger({ limit: limit ?? 20 }),
           }),
         ];
+        return { content, structuredContent: { view: 'spend', budget: b, webUrl: await webLink('') } };
       })
   );
 
@@ -1669,6 +1700,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         align: z.enum(['set', 'frame']).optional(),
         tolerance: z.number().nonnegative().optional().describe('px of baseline drift before a frame is flagged (default 1)'),
       },
+      _meta: uiMeta(),
     },
     args =>
       run(async () => {
@@ -1686,7 +1718,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
                 ...r.report!.frames.filter(f => f.flags.length).map(f => `  frame ${f.index + 1}: ${f.flags.join('; ')}`),
               ].join('\n')) + (r.effects?.length ? '\n' + r.effects.map(e => `  ! ${e}`).join('\n') : '')
         );
-        return [text(summary.join('\n')), ...(await sheetFor(args.assetId, 'frames', args.animation))];
+        return framesView([text(summary.join('\n')), ...(await sheetFor(args.assetId, 'frames', args.animation))], { assetId: args.assetId, stage: 'frames', animation: args.animation });
       })
   );
 
@@ -1858,6 +1890,43 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   );
 
   server.registerTool(
+    'attachment_keyframes',
+    {
+      title: 'Per-frame attachment points',
+      description:
+        "Free. Move an attachment point frame by frame within one animation (a sword in a swinging hand, a muzzle that bobs): keyframes in canvas px (frames 1-based, each held until the next), or joint to follow a skeleton joint per frame in an animation drawn from a skeleton or a 3D motion (PixelLab labels: 'RIGHT ARM' is the right wrist, 'LEFT LEG' the left ankle, NOSE, NECK…), plus an offset. Flipped directions and variants use their source's, mirrored. A point the asset doesn't have yet is added at the first keyframe. Exported as sprite's attachmentPointKeyframes; the game reads sprite.getAttachmentPoint(name). Returns the frames with the point marked.",
+      inputSchema: {
+        assetId: z.string(),
+        point: z.string().describe('attachment point name, e.g. "hand-right"'),
+        animation: z.string(),
+        directions: z.array(z.string()).optional().describe('default: every drawn direction the joint covers; one direction for keyframes'),
+        keyframes: z.array(z.object({ frame: z.number().int().positive(), x: z.number(), y: z.number() })).optional().describe('canvas px, frames 1-based'),
+        joint: z.string().optional().describe('a skeleton joint to follow per frame, e.g. "RIGHT ARM"'),
+        offset: vecSchema.optional().describe('canvas px added to the joint, e.g. from the wrist to the grip'),
+        remove: z.boolean().optional(),
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await setAttachmentKeyframes(project, args);
+        const lines = Object.entries(r.keyframes)
+          .filter(([, points]) => points[args.point])
+          .map(([d, points]) => `${args.animation}/${d}: ${points[args.point].map(k => `#${k.frame + 1} (${k.x}, ${k.y})`).join(', ')}`);
+        const sheet = args.remove ? undefined : await attachmentSheet(project, args.assetId, args.animation, args.point);
+        return [
+          text(
+            [
+              args.remove ? `Removed "${args.point}" keyframes from ${args.animation}.` : `"${args.point}" in ${args.animation}:`,
+              ...lines,
+              r.changed.length ? 'Export again to give the game the new keyframes.' : 'Nothing changed.',
+            ].join('\n')
+          ),
+          ...(sheet ? [image(sheet)] : []),
+        ];
+      })
+  );
+
+  server.registerTool(
     'clean_strays',
     {
       title: 'Remove stray fragments',
@@ -1899,9 +1968,10 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         stage: z.enum(['raw', 'frames']).optional(),
         animation: z.string().optional(),
       },
+      _meta: uiMeta(),
     },
     ({ assetId, stage, animation }) =>
-      run(async () => [image(await assetContactSheet(project, { assetId, stage, animation, maxWidth: 1200 }))])
+      run(async () => framesView([image(await assetContactSheet(project, { assetId, stage, animation, maxWidth: 1200 }))], { assetId, stage, animation }))
   );
 
   server.registerTool(
@@ -2003,11 +2073,12 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         stage: z.enum(['raw', 'frames']).optional(),
         scale: z.number().int().min(1).max(16).optional(),
       },
+      _meta: uiMeta(),
     },
     args =>
       run(async () => {
         const r = await previewGif(project, args);
-        return [text(project.rel(r.file)), image(r.gif, 'image/gif')];
+        return framesView([text(project.rel(r.file)), image(r.gif, 'image/gif')], { assetId: args.assetId, stage: args.stage, animation: args.animation, direction: args.direction });
       })
   );
 
@@ -2045,11 +2116,16 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       description:
         'Every deterministic check for an asset: missing/empty/mis-sized frames, content touching the canvas edge, soft alpha in pixel art, off-palette colours, direction/frame-count mismatches, and walk-cycle QA for walk/run or animations with contacts. Status pass | warn | fail.',
       inputSchema: { assetId: z.string() },
+      _meta: uiMeta(),
     },
     ({ assetId }) =>
       run(async () => {
         const r = await qaReport(project, assetId);
-        return [text(`${assetId}: ${r.status.toUpperCase()} (${r.stage})\n${formatIssues(r.issues) || 'No issues.'}`)];
+        return framesView([text(`${assetId}: ${r.status.toUpperCase()} (${r.stage})\n${formatIssues(r.issues) || 'No issues.'}`)], {
+          assetId,
+          stage: r.stage === 'raw' ? 'raw' : 'frames',
+          qa: { status: r.status, issues: r.issues },
+        });
       })
   );
 
@@ -2064,11 +2140,12 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       description:
         'Write the game-ready sheet PNG, a content-manager content list fragment (image + texture-atlas + sprite items) and a preview page that plays every animation through the real @basementuniverse packages.',
       inputSchema: { assetId: z.string() },
+      _meta: uiMeta(),
     },
     ({ assetId }) =>
       run(async () => {
         const r = await exportAsset(project, assetId);
-        return [
+        const content = [
           text(
             [
               `Sheet: ${project.rel(r.sheet)} (${r.size.width}×${r.size.height}, ${r.size.columns}×${r.size.rows} cells)`,
@@ -2079,6 +2156,8 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
             ].join('\n')
           ),
         ];
+        if (project.asset(assetId).kind === 'tileset') return content;
+        return { content, structuredContent: { view: 'export', assetId, sheet: project.rel(r.sheet), warnings: r.warnings, webUrl: await webLink(`export/${assetId}`) } };
       })
   );
 
@@ -2369,14 +2448,28 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
    * new, so the URL has to come back first: Claude shows it and opens it in the
    * built-in browser, and only then waits with job_wait.
    */
-  const humanReply = async (create: () => { id: string } | Promise<{ id: string }>, what: string) => {
+  /**
+   * A human request's reply. Where the client renders widgets (Phase 10), the
+   * widget is the way to answer, and the answer comes back as a message; the
+   * URL still works. Elsewhere, the URL and job_wait, as before.
+   */
+  const humanReply = async (
+    create: () => { id: string } | Promise<{ id: string }>,
+    what: string,
+    view?: (req: { id: string }, url: string) => Record<string, unknown>
+  ): Promise<Reply> => {
     const web = await ensureWeb(); // before creating the request, so it's never orphaned
     const req = await create();
     const url = requestUrl(web.url, req);
     const task = (project.db().request(req.id)?.payload as { task?: string } | undefined)?.task;
-    return [
-      text(
-        [
+    const widgets = !!view && clientHasWidgets(server) && !task;
+    const lines = widgets
+      ? [
+          `Request ${req.id}: ${what} for project "${project.config().name}".`,
+          `The user can ${what} in the widget shown with this result. End your turn now and tell them to (for example "${what} above"): their answer arrives as a message, so don't call job_wait.`,
+          `If the widget doesn't show for them, give them this URL and job_wait id "${req.id}": ${url}`,
+        ]
+      : [
           `Request ${req.id}: ${what} for project "${project.config().name}".`,
           `URL: ${url}`,
           'Next: give the user this URL in your reply and open it in the built-in browser; then call job_wait with',
@@ -2384,9 +2477,9 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
           ...(task
             ? [`It's linked to task ${task}. In a queue run, don't wait for it: task_complete the task, and the user answers from the Queue page.`]
             : []),
-        ].join('\n')
-      ),
-    ];
+        ];
+    const content = [text(lines.join('\n'))];
+    return view ? { content, structuredContent: { ...view(req, url), requestId: req.id, webUrl: url } } : content;
   };
 
   server.registerTool(
@@ -2394,14 +2487,25 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Ask the user to pick',
       description:
-        "Ask the user to choose one of a generate_variations set in the web app's gallery. Returns straight away with the request's URL: show it to the user and open it in the built-in browser, then call job_wait to wait for their pick (applied to raw/ when they submit).",
+        "Ask the user to choose one of a generate_variations set in the web app's gallery. Returns straight away with the request's URL: show it to the user and open it in the built-in browser, then call job_wait to wait for their pick (applied to raw/ when they submit). Where widgets render, the result says so: the user picks in the conversation, and the pick arrives as a message instead.",
       inputSchema: {
         assetId: z.string(),
         genId: z.string().optional().describe('default: the latest candidate set'),
         title: z.string().optional(),
       },
+      _meta: uiMeta(),
     },
-    args => run(async () => humanReply(() => createPickRequest(project, args), 'pick a candidate'))
+    args =>
+      run(async () =>
+        humanReply(
+          () => createPickRequest(project, args),
+          'pick a candidate',
+          req => {
+            const p = project.db().request(req.id)!.payload as { genId: string; target: unknown };
+            return { view: 'picker', assetId: args.assetId, genId: p.genId, target: p.target, pixel: project.isPixelArt(project.asset(args.assetId)) };
+          }
+        )
+      )
   );
 
   server.registerTool(
@@ -2409,14 +2513,28 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Ask the user to review',
       description:
-        'Ask the user to review an asset in the web app: playback with onion skin, drag pivot/baseline/attachment points, then approve, request changes or reject with notes. Pivot/baseline changes re-normalise the frames. Returns straight away with the URL: show it to the user and open it in the built-in browser, then call job_wait for the decision.',
+        'Ask the user to review an asset in the web app: playback with onion skin, drag pivot/baseline/attachment points, then approve, request changes or reject with notes. Pivot/baseline changes re-normalise the frames. Returns straight away with the URL: show it to the user and open it in the built-in browser, then call job_wait for the decision. Where widgets render, the result says so: the user approves or requests changes in the conversation, and the decision arrives as a message instead.',
       inputSchema: {
         assetId: z.string(),
         title: z.string().optional(),
         focus: z.string().optional().describe('what to look at, shown to the user'),
       },
+      _meta: uiMeta(),
     },
-    args => run(async () => humanReply(() => createReviewRequest(project, args), 'review the asset'))
+    args =>
+      run(async () =>
+        humanReply(
+          () => createReviewRequest(project, args),
+          'review the asset',
+          () => ({
+            view: 'review',
+            assetId: args.assetId,
+            focus: args.focus,
+            stage: Object.keys(project.framesOnDisk(args.assetId, 'frames')).length ? 'frames' : 'raw',
+            pixel: project.isPixelArt(project.asset(args.assetId)),
+          })
+        )
+      )
   );
 
   server.registerTool(
@@ -2580,6 +2698,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         budgetUsd: z.number().positive().optional().describe("the user's budget for this run, in USD"),
         limit: z.number().int().positive().optional(),
       },
+      _meta: uiMeta(),
     },
     ({ status, assetId, budgetUsd, limit }) =>
       run(async () => {
@@ -2611,6 +2730,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
             mode: modeOf(project, t),
             maxUsd: t.policy.maxUsd,
             estimate: `${formatEstimate(e)} (${e.note})`,
+            estimateUsd: e.usd ?? null,
             dependsOn: t.dependsOn.length ? t.dependsOn.map(d => `${d}: ${hasTask(project, d) ? readTask(project, d).status : 'missing'}`) : undefined,
             ready: isReady,
             ...(fits !== undefined ? { fitsBudget: fits } : {}),
@@ -2619,16 +2739,28 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
           };
         });
         const batch = batchEstimate(tasks.filter(ready).map(t => estimateTask(project, has, t)));
-        return [
+        const queue = await queueUrl();
+        const content = [
           text({
             tasks: rows,
             batch: { ...batch, note: 'estimates, from recent spend or list prices' },
             run: b.run && { budgetUsd: b.run.budgetUsd, spent: b.run.spent.usd, startedAt: b.run.startedAt },
             caps: { perDayUsd: b.caps.perDayUsd, today: b.today.usd, exceeded: b.exceeded },
-            queue: await queueUrl(),
+            queue,
           }),
           ...(rows.length ? [] : [text('Nothing is queued. Tasks are written on the Queue page of the web app.')]),
         ];
+        // the queue plan widget: only for the plain "what's queued" list a run starts from
+        if (status || !rows.length) return content;
+        return {
+          content,
+          structuredContent: {
+            view: 'queue',
+            rows: rows.map(r => ({ id: r.id, title: r.title, kind: r.kind, assetId: r.assetId, status: r.status, mode: r.mode, ready: r.ready, usd: r.estimateUsd, estimate: r.estimate })),
+            run: b.run && { budgetUsd: b.run.budgetUsd, spent: b.run.spent.usd },
+            queueUrl: queue,
+          },
+        };
       })
   );
 

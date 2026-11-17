@@ -6,6 +6,7 @@ import { assembleGrid } from '../image/sheet.js';
 import { blank, encode } from '../image/raw.js';
 import { previewHtml, tilesetPreviewHtml } from './preview.js';
 import { autotileLookup, tileFrames, tileMapOptions, tilesetSheet } from '../core/tiles.js';
+import { exportKeyframes } from '../core/attachments.js';
 import { collisionForExport } from '../core/effects.js';
 import { buildCutout } from '../core/cutout.js';
 import { ATELIER_ROOT } from '../core/env.js';
@@ -96,11 +97,22 @@ export function buildAtlasOptions(rows: SheetRow[], columns: number) {
   return { relative: true, width: columns, height: rows.length, regions };
 }
 
-export function buildSpriteOptions(asset: AssetRecord, rows: SheetRow[]) {
+/** A frame's normal map after the normals atlas is processed: the colour frame's name in the normals atlas */
+export function normalsImageName(assetId: string, animation: string, direction: string, frame: number, frameCount: number) {
+  return frameImageName(assetId, animation, direction, frame, frameCount).replace(`${names(assetId).atlas}_`, `${names(assetId).normalsAtlas}_`);
+}
+
+/**
+ * sprite's options. With `normals`, each frame's normal map goes with it as the
+ * `normals` layer (sprite ≥ 1.5: `getImage('normals')`), so the normals atlas
+ * must come before the sprite in the content list.
+ */
+export function buildSpriteOptions(asset: AssetRecord, rows: SheetRow[], opts: { normals?: boolean } = {}) {
   const animations: Record<string, Record<string, Record<string, unknown>>> = {};
   for (const row of rows) {
     const spec = asset.animations[row.animation];
     const frameCount = row.files.length;
+    const keyframes = exportKeyframes(asset, row.animation, row.direction);
     animations[row.animation] ??= {};
     animations[row.animation][row.direction] = {
       name: row.animation,
@@ -108,6 +120,8 @@ export function buildSpriteOptions(asset: AssetRecord, rows: SheetRow[]) {
       frameRate: spec?.fps ?? 10,
       mode: spec?.mode ?? 'repeat',
       imageNames: row.files.map((_, i) => frameImageName(asset.id, row.animation, row.direction, i, frameCount)),
+      ...(opts.normals ? { layerImageNames: { normals: row.files.map((_, i) => normalsImageName(asset.id, row.animation, row.direction, i, frameCount)) } } : {}),
+      ...(keyframes ? { attachmentPointKeyframes: keyframes } : {}),
     };
   }
   const directions = asset.directions.filter(d => rows.some(r => r.direction === d));
@@ -182,21 +196,12 @@ export async function exportAsset(project: Project, assetId: string): Promise<Ex
       args: [buildAtlasOptions(rows, grid.columns)],
       processors: [{ name: p.textureAtlas, args: [n.sheet] }],
     },
-    {
-      name: n.sprite,
-      type: 'json',
-      args: [buildSpriteOptions(asset, rows)],
-      processors: [{ name: p.sprite }],
-    },
   ];
-  // plain JSON (no processor): the shape relative to the sprite's origin, for the game's own collision code
-  if (asset.collision) items.push({ name: n.collision, type: 'json', args: [collisionForExport(asset, asset.collision)] });
-
-  let cutout: ExportResult['cutout'];
   const outputs = [sheetFile];
   const normalsFile = path.join(outDir, `${asset.id}-normals.png`);
   if (asset.normalMap) {
-    // the same cells as the colour sheet, so a frame's normals are at the same place in the same atlas layout
+    // the same cells as the colour sheet, so a frame's normals are at the same place in the same atlas layout;
+    // before the sprite, whose frames name them as their `normals` layer
     const normals = await normalsGrid(project, asset, rows);
     fs.writeFileSync(normalsFile, normals);
     items.push(
@@ -207,6 +212,16 @@ export async function exportAsset(project: Project, assetId: string): Promise<Ex
   } else {
     fs.rmSync(normalsFile, { force: true });
   }
+  items.push({
+    name: n.sprite,
+    type: 'json',
+    args: [buildSpriteOptions(asset, rows, { normals: !!asset.normalMap })],
+    processors: [{ name: p.sprite }],
+  });
+  // plain JSON (no processor): the shape relative to the sprite's origin, for the game's own collision code
+  if (asset.collision) items.push({ name: n.collision, type: 'json', args: [collisionForExport(asset, asset.collision)] });
+
+  let cutout: ExportResult['cutout'];
   if (asset.cutout) {
     const build = await buildCutout(project, asset, asset.cutout);
     const cutoutFile = path.join(outDir, `${asset.id}-cutout.png`);

@@ -132,10 +132,13 @@ describe('normal_map', () => {
     await setEffect(project, { assetId: 'hero', effect: { type: 'hit_flash', colour: '#ffffff', strength: 1 }, as: 'variant' }, id => normaliseAsset(project, { assetId: id }));
     await setNormalMap(project, { assetId: 'hero' });
     const r = await exportAsset(project, 'hero');
-    expect(r.items.map(i => i.name)).toEqual(['hero-sheet', 'hero-atlas', 'hero-sprite', 'hero-normals-sheet', 'hero-normals-atlas']);
-    expect(r.items[3].args).toEqual(['./art/exports/hero/hero-normals.png']);
-    expect(r.items[4].args).toEqual(r.items[1].args);
-    expect(r.items[4].processors).toEqual([{ name: 'textureAtlas', args: ['hero-normals-sheet'] }]);
+    // the normals atlas before the sprite: each frame names its normal map as the sprite's `normals` layer
+    expect(r.items.map(i => i.name)).toEqual(['hero-sheet', 'hero-atlas', 'hero-normals-sheet', 'hero-normals-atlas', 'hero-sprite']);
+    expect(r.items[2].args).toEqual(['./art/exports/hero/hero-normals.png']);
+    expect(r.items[3].args).toEqual(r.items[1].args);
+    expect(r.items[3].processors).toEqual([{ name: 'textureAtlas', args: ['hero-normals-sheet'] }]);
+    const walkW = (r.items[4].args[0] as any).animations.walk.w;
+    expect(walkW.layerImageNames.normals).toEqual(walkW.imageNames.map((n: string) => n.replace('hero-atlas_', 'hero-normals-atlas_')));
     const sheet = await decode(path.join(project.exportDir(), 'hero', 'hero.png'));
     const normals = await decode(path.join(project.exportDir(), 'hero', 'hero-normals.png'));
     expect([normals.width, normals.height]).toEqual([sheet.width, sheet.height]);

@@ -188,6 +188,8 @@ export type ExtractOptions = FindObjectsOptions & {
   minSolid?: number;
   /** list what would be extracted, without writing anything */
   dryRun?: boolean;
+  /** keep only these objects (1-based, in the order a dry run lists them; names then go with them in this order) */
+  only?: number[];
 };
 
 export type ExtractedObject = {
@@ -206,6 +208,8 @@ export type ExtractResult = {
   /** candidate set id when into = 'candidates' */
   candidates?: string;
   sheet?: Buffer;
+  /** one PNG per object, at most 160 px (the sheet's cells), for the object picker widget */
+  thumbnails?: Buffer[];
 };
 
 function nextIds(project: Project, prefix: string, count: number, names: string[] = []): string[] {
@@ -313,6 +317,17 @@ export async function extractObjects(project: Project, opts: ExtractOptions): Pr
     }
   }
 
+  if (opts.only) {
+    const keep = new Set(opts.only);
+    const missing = opts.only.filter(n => n < 1 || n > found.length);
+    if (missing.length) throw new Error(`No object ${missing.join(', ')}: there are ${found.length} (run with dryRun to list them)`);
+    for (let i = found.length - 1; i >= 0; i--) {
+      if (keep.has(i + 1)) continue;
+      skipped.push({ label: found[i].label, reason: 'not chosen' });
+      found.splice(i, 1);
+    }
+  }
+
   const smooth = project.styleGuide().render !== 'pixel';
   const result: ExtractResult = { objects: found.map(f => f.obj), skipped };
 
@@ -372,6 +387,7 @@ export async function extractObjects(project: Project, opts: ExtractOptions): Pr
 
   if (found.length) {
     const frames = await Promise.all(found.map(async f => thumbnail(await encode(f.crop), 160, smooth)));
+    result.thumbnails = frames;
     const rows: ContactRow[] = [];
     for (let i = 0; i < frames.length; i += 8) {
       const slice = found.slice(i, i + 8);

@@ -128,6 +128,16 @@ describe('MCP server', () => {
         'rig_model',
         'model_clip',
         'animate_from_model',
+        // the Phase 1 leftover: per-frame attachment points
+        'attachment_keyframes',
+        // Phase 10: app-only, for widgets
+        'ui_candidates',
+        'ui_export_preview',
+        'ui_frames',
+        'ui_objects',
+        'ui_request_submit',
+        'ui_state',
+        'ui_tasks_select',
       ].sort()
     );
   });

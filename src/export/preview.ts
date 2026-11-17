@@ -328,3 +328,61 @@ export function tilesetPreviewHtml(project: Project, asset: AssetRecord, items: 
 </html>
 `;
 }
+
+export type PreviewBundle = {
+  assetId: string;
+  /** the UMD builds, as code (found locally) or a URL (unpkg) */
+  scripts: { name: string; code?: string; url?: string; from: string }[];
+  /** the exported content list, its images as data URLs */
+  content: ContentItem[];
+  processors: { textureAtlas: string; sprite: string };
+  canvas: { width: number; height: number };
+  pivot: { x: number; y: number };
+  baselineY: number;
+  pixel: boolean;
+  collision: boolean;
+  notes: string[];
+  exportedAt?: string;
+};
+
+/**
+ * Everything a page needs to play an exported sprite through the real packages
+ * without loading anything itself (SPEC §12, Phase 10): the MCP Apps export
+ * widget and the web app's Export page. The packages are found as the HTML
+ * preview finds them, and read rather than linked to.
+ */
+export function previewBundle(project: Project, asset: AssetRecord): PreviewBundle {
+  if (asset.kind === 'tileset') throw new Error(`"${asset.id}" is a tileset: open its HTML preview (exports/${asset.id}/${asset.id}.preview.html), which draws it with tile-map.`);
+  const outDir = path.join(project.exportDir(), asset.id);
+  const contentFile = path.join(outDir, `${asset.id}.content.json`);
+  if (!fs.existsSync(contentFile)) throw new Error(`"${asset.id}" hasn't been exported yet: run export_asset first.`);
+  const items = JSON.parse(fs.readFileSync(contentFile, 'utf8')) as ContentItem[];
+  const content = items.map(item => {
+    if (item.type !== 'image') return item;
+    const file = path.join(outDir, String(item.args[0]).split('/').pop() ?? '');
+    if (!fs.existsSync(file)) throw new Error(`The exported image ${project.rel(file)} is missing: run export_asset again.`);
+    return { ...item, args: [`data:image/png;base64,${fs.readFileSync(file).toString('base64')}`] };
+  });
+  const scripts = PACKAGES.map(pkg => {
+    const src = resolveScript(project, pkg, outDir);
+    if (/^https?:/.test(src)) return { name: pkg, url: src, from: 'unpkg' };
+    const file = path.resolve(outDir, src);
+    return { name: pkg, code: fs.readFileSync(file, 'utf8'), from: project.rel(file).startsWith('..') ? file : project.rel(file) };
+  });
+  const notes = scripts.filter(s => s.url).map(s => `${s.name} comes from unpkg (latest): install it in the game, or set ATELIER_GAME_COMPONENTS, to play exactly what the game runs.`);
+  if (items.some(i => i.name === `${asset.id}-cutout`)) notes.push(`The cut-out plays in the HTML preview (exports/${asset.id}/${asset.id}.preview.html).`);
+  const state = project.exportState(asset.id);
+  return {
+    assetId: asset.id,
+    scripts,
+    content,
+    processors: { textureAtlas: project.config().export.processors.textureAtlas, sprite: project.config().export.processors.sprite },
+    canvas: asset.canvas,
+    pivot: asset.pivot,
+    baselineY: asset.baselineY,
+    pixel: project.isPixelArt(asset),
+    collision: items.some(i => i.name === `${asset.id}-collision`),
+    notes: state.exported && state.stale ? [`Changed since this export (${state.changesSince.join('; ')}): export_asset again to see it.`, ...notes] : notes,
+    exportedAt: state.exported ? state.exportedAt : undefined,
+  };
+}

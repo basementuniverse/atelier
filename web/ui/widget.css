@@ -1,0 +1,99 @@
+/* The MCP Apps widget's own base styles: the web app's tokens, taken from the
+   host's style variables where it gives them (SPEC §12, Phase 10) */
+:root {
+  color-scheme: light dark;
+  --bg: var(--color-background-primary, #ffffff);
+  --panel: var(--color-background-primary, #ffffff);
+  --fg: var(--color-text-primary, #1d1d1b);
+  --muted: var(--color-text-secondary, #6b6b66);
+  --line: var(--color-border-primary, #e2e2dd);
+  --accent: var(--color-text-info, #3b6fd8);
+  --accent-fg: var(--color-background-primary, #ffffff);
+  --ok: var(--color-text-success, #2f8a4f);
+  --warn: var(--color-text-warning, #b7791f);
+  --bad: var(--color-text-danger, #d14343);
+  --cell: var(--color-background-secondary, #e9e9e4);
+  --cell2: var(--color-background-tertiary, #dcdcd6);
+  --radius: var(--border-radius-md, 8px);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg: var(--color-background-primary, #1f1f22);
+    --panel: var(--color-background-primary, #1f1f22);
+    --fg: var(--color-text-primary, #ececea);
+    --muted: var(--color-text-secondary, #9a9a96);
+    --line: var(--color-border-primary, #313136);
+    --accent: var(--color-text-info, #6d9bff);
+    --accent-fg: var(--color-background-primary, #0d0d0f);
+    --ok: var(--color-text-success, #57c27c);
+    --warn: var(--color-text-warning, #e0a84a);
+    --bad: var(--color-text-danger, #f07070);
+    --cell: var(--color-background-secondary, #2a2a2f);
+    --cell2: var(--color-background-tertiary, #333339);
+  }
+}
+:root[data-theme='dark'] {
+  --bg: var(--color-background-primary, #1f1f22);
+  --panel: var(--color-background-primary, #1f1f22);
+  --fg: var(--color-text-primary, #ececea);
+  --muted: var(--color-text-secondary, #9a9a96);
+  --line: var(--color-border-primary, #313136);
+  --accent: var(--color-text-info, #6d9bff);
+  --accent-fg: var(--color-background-primary, #0d0d0f);
+  --ok: var(--color-text-success, #57c27c);
+  --warn: var(--color-text-warning, #e0a84a);
+  --bad: var(--color-text-danger, #f07070);
+  --cell: var(--color-background-secondary, #2a2a2f);
+  --cell2: var(--color-background-tertiary, #333339);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: transparent; color: var(--fg); font: 14px/1.45 var(--font-sans, system-ui, -apple-system, Segoe UI, sans-serif); }
+#app { padding: 4px 2px; }
+a { color: var(--accent); text-decoration: none; }
+.muted { color: var(--muted); }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.stack { display: flex; flex-direction: column; gap: 10px; }
+button, select, input, textarea { font: inherit; color: inherit; }
+button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 11px; cursor: pointer; }
+button:hover { border-color: var(--muted); }
+button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+button.danger { color: var(--bad); }
+button.link { border: 0; background: none; color: var(--accent); padding: 0; }
+button:disabled { opacity: 0.5; cursor: default; }
+select, input[type='number'], input[type='text'], textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+textarea { width: 100%; min-height: 56px; resize: vertical; }
+label { display: grid; gap: 4px; }
+label.row { display: flex; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; }
+details summary { cursor: pointer; }
+pre { margin: 0; white-space: pre-wrap; font: 12px/1.4 var(--font-mono, ui-monospace, monospace); }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; border: 1px solid var(--line); }
+.pill.pass, .pill.done { color: var(--ok); border-color: currentColor; }
+.pill.fail, .pill.error { color: var(--bad); border-color: currentColor; }
+.pill.warn { color: var(--warn); border-color: currentColor; }
+.error-box { margin: 0; padding: 8px 10px; border-radius: 6px; color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+.warn-text { color: var(--warn); }
+.stale { margin: 0; padding: 6px 10px; border-radius: 6px; background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.focus { margin: 0; }
+.w-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.checker { background-color: var(--cell); background-image: linear-gradient(45deg, var(--cell2) 25%, transparent 25%, transparent 75%, var(--cell2) 75%), linear-gradient(45deg, var(--cell2) 25%, transparent 25%, transparent 75%, var(--cell2) 75%); background-size: 16px 16px; background-position: 0 0, 8px 8px; }
+.pix { image-rendering: pixelated; }
+.smooth .pix { image-rendering: auto; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; padding: 4px 8px; }
+.seg button.on { background: var(--accent); color: var(--accent-fg); }
+.gallery { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+.gallery .cand { border: 2px solid var(--line); border-radius: var(--radius); padding: 6px; background: var(--panel); cursor: pointer; text-align: center; }
+.gallery .cand.sel { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.gallery .cand img { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 6px; }
+.balance { display: grid; gap: 6px; padding: 8px 0; border-top: 1px solid var(--line); }
+.balance:first-of-type { border-top: 0; }
+.balance-head { display: flex; gap: 10px; align-items: baseline; }
+.meter { display: grid; gap: 3px; }
+.meter .bar { height: 10px; border-radius: 5px; background: var(--cell); overflow: hidden; }
+.meter .fill { height: 100%; background: var(--ok); border-radius: 5px; }
+.meter .fill.low { background: var(--bad); }
+.meter .fill.estimate { background: repeating-linear-gradient(45deg, var(--ok), var(--ok) 6px, color-mix(in srgb, var(--ok) 70%, transparent) 6px, color-mix(in srgb, var(--ok) 70%, transparent) 12px); }
+.run-bar { padding-top: 6px; }

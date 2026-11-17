@@ -2,7 +2,7 @@
 
 These pages teach you to use Atelier, from your first character to a finished, exported tileset. Read them in order the first time. After that, use them as recipes: each page opens with what it covers and gives prompts you can copy.
 
-> **Covers Phases 0–9 and reference images** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, cut-outs, normal maps, 3D proxy rotation, export, the task queue, drawing on frames to show Claude what you mean, references: cutting things out of mockups and drawing variations, turnarounds and poses from them, 3D models: the game's camera as numbers, models of assets rendered in any number of directions, and the Model page; 3D motions: a library of motions shared by every game, drawn on any character in any direction; and animated 3D characters: a model rigged and rendered playing those motions). PixelLab, Ludo, OpenAI and Replicate have been run live and the exports played in a real game; fal (Phase 7's 3D models, Phase 8's Meshy and SAM 3D Body) and Phase 9's rigging haven't been run live yet. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
+> **Covers Phases 0–10 and reference images** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, cut-outs, normal maps, 3D proxy rotation, export, the task queue, drawing on frames to show Claude what you mean, references: cutting things out of mockups and drawing variations, turnarounds and poses from them, 3D models: the game's camera as numbers, models of assets rendered in any number of directions, and the Model page; 3D motions: a library of motions shared by every game, drawn on any character in any direction; animated 3D characters: a model rigged and rendered playing those motions; and widgets: picking, reviewing and previewing inline in Claude Desktop's chat). PixelLab, Ludo, OpenAI and Replicate have been run live and the exports played in a real game; fal (Phase 7's 3D models, Phase 8's Meshy and SAM 3D Body) and Phase 9's rigging haven't been run live yet. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
 
 **Before you start:** install Atelier, add at least one API key and connect it to Claude, following [SETUP.md](../SETUP.md) steps 1–6.
 
@@ -21,6 +21,7 @@ These pages teach you to use Atelier, from your first character to a finished, e
 | 11 | [3D models](11-models.md) | Set the game's camera, make a 3D model of an asset, fit it to its sprite, render it in 16 or 32 directions with one scale, and build models from boxes on the Model page |
 | 12 | [3D motions](12-motions.md) | Import walks, attacks and dances from motion capture (BVH, FBX, GLB, VRMA, SMPL) or Meshy's library into a library every game shares, edit them, and draw them on characters in any direction |
 | 13 | [Animated 3D characters](13-animated-models.md) | Rig a character's model, play library motions or Ludo's clips on it (animals too), and render walks, runs and attacks in any direction with normals |
+| 14 | [Widgets in the conversation](14-widgets.md) | Pick variations, review assets, plan a queue run and play exports inline in Claude Desktop's chat, with no browser; try any widget on the web app's preview page |
 | — | [Tool reference](reference.md) | Look up every tool by task, plus frame references and the CLI |
 
 ## How Atelier works, in two minutes
@@ -54,7 +55,7 @@ Effects, mirroring and the palette are reapplied every time you normalise, so yo
 
 **Paid calls are tracked.** Every provider call is checked against your session budget, recorded in a cost ledger, and its raw request and response are saved under `art/assets/<id>/sources/`. Long jobs never block: if a provider is slow, the job waits in a database until Claude collects it.
 
-**You stay in the loop.** When a choice needs your eye (which of four designs, is this walk right, which area to repaint), Claude opens Atelier's web app in the built-in browser and waits for you.
+**You stay in the loop.** When a choice needs your eye (which of four designs, is this walk right, which area to repaint), Claude opens Atelier's web app in the built-in browser and waits for you. In Claude Desktop's chat, picks and reviews appear in the conversation instead ([page 14](14-widgets.md)).
 
 ## Words you'll see
 
@@ -84,6 +85,7 @@ Effects, mirroring and the palette are reapplied every time you normalise, so yo
 | **Rig** | A model with a skeleton and skin weights (`rig_model`), so it can play motions and clips. |
 | **Clip** | A motion made for one rig by a provider (Ludo's presets and prompted motions), kept with the model. |
 | **Model** | A 3D stand-in for an asset (a GLB in `models/`), rendered into frames at the game's camera in any number of directions. |
+| **Widget** | An interactive view of a tool's result inside the conversation (MCP Apps), where the client renders one. |
 
 ## Asking Claude well
 
@@ -98,9 +100,10 @@ The prompts in these pages use `<angle brackets>` for the parts you fill in.
 
 ## What's coming
 
-Planned and **not built yet**, so don't expect these to work:
+Every planned phase (0–10) is built. Still to come, so don't expect these to work:
 
-- **Widgets in the conversation:** pick variations, review assets and play exports inline in Claude Desktop, without switching to the browser.
-- **Smaller gaps:** an atlas preview page in the web app; chained tilesets that share a terrain.
+- **Painting and posing in the conversation:** the mask painter, skeleton editor and markup tools as side-panel widgets. For now they're in the web app.
+- **Smaller gaps:** chained tilesets that share a terrain; editing per-frame attachment points by dragging on the asset page (they're set through Claude for now); writing motions out as VRMA files; a picker for Meshy's motion catalogue.
+- **Waiting on live runs:** several provider routes are built but haven't been tried with real credit (fal's models, Meshy, SAM 3D Body, Ludo's and Meshy's rigging and clips, Ludo taking a mannequin video). [SPEC.md](../SPEC.md) §9 and §12 list them; they may need small fixes once run.
 
 [SPEC.md](../SPEC.md) §10 and §12 have the full plan.

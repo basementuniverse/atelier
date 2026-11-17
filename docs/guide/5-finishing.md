@@ -105,4 +105,4 @@ For about $0.001 a frame, Replicate's depth model measures the form instead. A c
 
 An asset rendered from its own 3D model ([page 11](11-models.md)) can take the model's surface directions instead, free and exact: `normal_map { method: 'model' }`. Directions that weren't rendered from the model use the bevel.
 
-`export_asset` then writes `<id>-normals.png`, in exactly the same cells as the colour sheet, with `<id>-normals-sheet` and `<id>-normals-atlas` content items. The game's own lighting code reads it: `@basementuniverse/sprite` doesn't use normals.
+`export_asset` then writes `<id>-normals.png`, in exactly the same cells as the colour sheet, with `<id>-normals-sheet` and `<id>-normals-atlas` content items. Each frame also names its normal map as the sprite's `normals` layer, so with `@basementuniverse/sprite` 1.5 or newer the game gets the current frame's normals with `sprite.getImage('normals')` and lights it itself (the sprite doesn't draw them).

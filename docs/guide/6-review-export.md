@@ -78,12 +78,16 @@ Each game's web app runs at a fixed local address, e.g. `http://127.0.0.1:4903`.
 | Point it out / Look | Marking what Claude asked about (`human_annotate`), or seeing Claude's marks (`annotate_frames`) |
 | Style guide | The palette and references; editing the prompt prefix, negatives and notes. Click a reference to open it full size, with the same zoom and pan as the asset viewer (Esc closes it) |
 | History | Every generation and operation, by asset or kind, with the ids `asset_revert` takes |
+| Export preview | The last export played through `content-manager`, `texture-atlas` and `sprite`, as the game will play it (**Export preview** on an exported asset's page) |
+| Widget preview | `/widgets`: any of Atelier's widgets as Claude Desktop would show it ([page 14](14-widgets.md)) |
 
 With no Claude session running, `atelier web` in the game folder serves it on its own.
 
 ## Export
 
 > Export `**<hero>**`. Then open the preview.
+
+In Claude Desktop's chat the export plays right in the conversation; elsewhere, open the HTML preview below or the web app's **Export preview** page.
 
 `export_asset` writes `art/exports/<id>/`:
 
@@ -92,7 +96,7 @@ With no Claude session running, `atelier web` in the game folder serves it on it
 | `<id>.png` | The sheet: one cell per frame, one row per animation × direction |
 | `<id>.content.json` | Content-manager items: `<id>-sheet` (image), `<id>-atlas` (texture-atlas), `<id>-sprite` (sprite), plus `<id>-collision` if it has a collision shape. Tilesets have `<id>-tilemap` and `<id>-autotile` instead of the sprite. |
 | `<id>.preview.html` | Open it from disk: every animation playing through the real `@basementuniverse` packages |
-| `<id>-normals.png` | With [`normal_map`](5-finishing.md#normal-maps): normals in the same cells as the sheet, plus `<id>-normals-sheet` and `<id>-normals-atlas` content items |
+| `<id>-normals.png` | With [`normal_map`](5-finishing.md#normal-maps): normals in the same cells as the sheet, plus `<id>-normals-sheet` and `<id>-normals-atlas` content items (before the sprite, whose frames name them as their `normals` layer) |
 | `<id>-cutout.png` | With [`export_cutout`](8-skeletons.md#recipe-animate-at-runtime-with-a-cut-out): the character's parts, plus `<id>-cutout-sheet`, `<id>-cutout-atlas` and `<id>-cutout` content items. `art/exports/cutout-runtime.js` plays them. |
 
 **`export_project`** exports every asset with normalised frames and writes `art/exports/content.json`, every item in one list. Add `onlyApproved: true` to include only approved assets.

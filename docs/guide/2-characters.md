@@ -180,6 +180,12 @@ Use `directions: "side"` (`left`, `right`, with `right` flipped by default). Eve
 
 ## Attachment points
 
-For held items, effects or hitboxes that follow the character, click to place named points (`hand-right`, `head`) on the review page, or ask "set attachment point `hand-right` on `hero` at x 44, y 40". Export converts them to offsets from the pivot. They're per asset for now; per-frame points are planned.
+For held items, effects or hitboxes that follow the character, click to place named points (`hand-right`, `head`) on the review page, or ask "set attachment point `hand-right` on `hero` at x 44, y 40". Export converts them to offsets from the pivot, and the game reads them with `sprite.getAttachmentPoint('hand-right')`.
+
+**Points that move with the animation.** A sword in a swinging hand needs its point to move frame by frame. For an animation drawn from a skeleton or a 3D motion ([page 8](8-skeletons.md), [page 12](12-motions.md)), let the point follow a joint:
+
+> Using Atelier, make `hand-right` on `**<hero>**` follow the right wrist through the `**<walk>**`.
+
+**`attachment_keyframes { joint: 'RIGHT ARM' }`** works out where the joint is on every frame of every direction, and returns the frames with the point marked. `offset` shifts it (from the wrist to the grip, say). For other animations, give the positions yourself: "in `walk` facing `w`, `hand-right` is at 40, 30 on frame 1 and 44, 28 from frame 5". Each keyframe holds until the next. Flipped directions and variants take theirs, mirrored. The asset page shows the point where it's held on the frame you're looking at, and export writes the keyframes for `sprite`, which moves the point as the animation plays.
 
 Next: [Props, items and scenes](3-props.md).

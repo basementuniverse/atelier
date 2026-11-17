@@ -63,6 +63,7 @@ import { imageSize } from '../image/raw.js';
 import { viewOf } from '../core/view.js';
 import { yawOf } from '../core/directions.js';
 import { lightVector, modelPath } from '../core/render.js';
+import { previewBundle } from '../export/preview.js';
 
 /**
  * The companion web app: a small JSON API over the same Project and database
@@ -79,6 +80,22 @@ export type WebServer = {
 };
 
 const STATIC_DIR = path.join(ATELIER_ROOT, 'web');
+
+/** Tools the widget preview may run: those with a view that cost nothing (plus the app-only ui_* tools) */
+const WIDGET_PREVIEW_TOOLS = [
+  'contact_sheet',
+  'normalise_frames',
+  'preview_gif',
+  'qa_report',
+  'human_pick',
+  'human_review',
+  'extract_objects',
+  'candidate_select',
+  'task_list',
+  'usage_report',
+  'usage_balance',
+  'export_asset',
+];
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -236,6 +253,40 @@ export async function startWebServer(
   const host = opts.host ?? '127.0.0.1';
   let selfUrl = '';
   let balanceCache: { time: number; value: unknown } | undefined;
+
+  /**
+   * The widget preview's MCP client (Phase 10): Atelier's own tools, in this
+   * process, behind a client that declares MCP Apps, so /widgets shows each
+   * widget as a host would. Started on first use; only free tools are run.
+   */
+  let widgetClient:
+    | Promise<{ callTool: (name: string, args: Record<string, unknown>) => Promise<unknown>; readWidget: () => Promise<{ uri: string; html: string }>; close: () => Promise<void> }>
+    | undefined;
+  const widgetHost = () =>
+    (widgetClient ??= (async () => {
+      const [{ createServer }, { Client }, { InMemoryTransport }, { widget }] = await Promise.all([
+        import('../mcp/server.js'),
+        import('@modelcontextprotocol/sdk/client/index.js'),
+        import('@modelcontextprotocol/sdk/inMemory.js'),
+        import('../mcp/apps.js'),
+      ]);
+      const server = createServer(project.root, { providers });
+      const client = new Client(
+        { name: 'atelier-widget-preview', version: '1' },
+        { capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } } as never }
+      );
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(a), client.connect(b)]);
+      return {
+        callTool: (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args }),
+        readWidget: async () => {
+          const { uri } = widget();
+          const r = await client.readResource({ uri });
+          return { uri, html: String((r.contents[0] as { text?: string }).text ?? '') };
+        },
+        close: () => client.close(),
+      };
+    })());
 
   /** A file under art/ as a URL, versioned by its modification time so a changed file is fetched again */
   const fileUrl = (abs: string) => {
@@ -606,6 +657,19 @@ export async function startWebServer(
       if (sub === 'cancel' && method === 'POST') return { cancelled: cancelRequest(project, id) };
     }
 
+    if (resource === 'widget') {
+      // the widget preview (/widgets): free tools only, since nothing here asks before spending
+      if (id === 'tools' && method === 'GET') return { tools: WIDGET_PREVIEW_TOOLS, uri: (await import('../mcp/apps.js')).widget().uri };
+      if (id === 'resource' && method === 'GET') return (await widgetHost()).readWidget();
+      if (id === 'call' && method === 'POST') {
+        const b = z.object({ name: z.string(), arguments: z.record(z.string(), z.unknown()).optional() }).parse(body);
+        if (!WIDGET_PREVIEW_TOOLS.includes(b.name) && !b.name.startsWith('ui_')) {
+          throw new HttpError(403, `The widget preview only runs free tools; ${b.name} isn't one of them`);
+        }
+        return (await widgetHost()).callTool(b.name, b.arguments ?? {});
+      }
+    }
+
     if (resource === 'briefs') {
       if (method === 'GET') return briefOptions();
       if (method === 'POST') {
@@ -716,6 +780,13 @@ export async function startWebServer(
         return results.map(r => ({ animation: r.animation, direction: r.direction, frames: r.frames, mirroredFrom: r.mirroredFrom, flags: r.report?.flags }));
       }
       if (sub === 'qa' && method === 'GET') return qaReport(project, id);
+      if (sub === 'export-preview' && method === 'GET') {
+        try {
+          return previewBundle(project, project.asset(id));
+        } catch (e) {
+          throw new HttpError(400, e instanceof Error ? e.message : String(e));
+        }
+      }
       if (sub === 'model') {
         // the Model page (Phase 7): its edits are free and applied at once
         try {
@@ -928,6 +999,7 @@ export async function startWebServer(
         return sendFile(res, vendorFile(spec));
       }
       if (url.pathname === '/' || url.pathname === '/index.html') return sendFile(res, path.join(STATIC_DIR, 'index.html'));
+      if (url.pathname === '/widgets') return sendFile(res, path.join(STATIC_DIR, 'widget-host.html'));
       return sendFile(res, within(STATIC_DIR, url.pathname.slice(1)));
     } catch (e) {
       const status =
@@ -975,6 +1047,7 @@ export async function startWebServer(
     port,
     close: () =>
       new Promise<void>(resolve => {
+        widgetClient?.then(c => c.close()).catch(() => {});
         unregister();
         server.closeAllConnections();
         server.close(() => resolve());

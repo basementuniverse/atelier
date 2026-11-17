@@ -4,6 +4,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import htm from 'htm';
 import { ModelCard, ModelPage } from './model.js';
 import { MotionsPage } from './motions.js';
+import { fmtAmount, fmtUsd, runPrompt, unitsText } from './ui/common.js';
+import { BalanceList } from './ui/meters.js';
+import { CandidateGrid } from './ui/gallery.js';
+import { ExportPlayer } from './ui/export-player.js';
 
 const html = htm.bind(h);
 
@@ -56,12 +60,7 @@ function hashQuery() {
   return Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] ?? ''));
 }
 
-const fmtUsd = n => `$${(n ?? 0).toFixed(2)}`;
 const fmtTime = t => (t ? new Date(t).toLocaleString() : '');
-const unitsText = units =>
-  Object.entries(units ?? {})
-    .map(([k, v]) => `${Math.round(v * 1000) / 1000} ${k}`)
-    .join(' · ') || 'nothing yet';
 
 // -----------------------------------------------------------------------------
 // Shell
@@ -111,6 +110,7 @@ function App() {
   else if (page === 'request') body = html`<${RequestPage} id=${route[1]} key=${route[1]} onDone=${status.reload} />`;
   else if (page === 'queue') body = html`<${Queue} />`;
   else if (page === 'task') body = html`<${TaskPage} id=${route[1]} key=${location.hash} onChange=${status.reload} />`;
+  else if (page === 'export') body = html`<${ExportPage} assetId=${route[1]} key=${route[1]} />`;
   else body = html`<p>Not found</p>`;
   const waiting = status.data?.tasks?.waiting ?? 0;
   const open = (status.data?.openRequests ?? 0) + waiting;
@@ -224,8 +224,6 @@ function Dashboard({ status }) {
   `;
 }
 
-const fmtAmount = (unit, n) => (unit === 'usd' ? fmtUsd(n) : `${Math.round(n * 100) / 100} ${unit}`);
-
 /** One bar per provider meter: what's left of the allowance (checking is free at every provider) */
 function Balances() {
   const [path, setPath] = useState('balance');
@@ -239,31 +237,7 @@ function Balances() {
       </div>
       ${balance.error && html`<p class="error-box">${balance.error}</p>`}
       ${!balance.data && !balance.error && html`<p class="muted">Checking…</p>`}
-      ${balance.data && !balance.data.length && html`<p class="muted">No provider keys are set.</p>`}
-      ${(balance.data ?? []).map(
-        b => html`<div class="balance">
-          <div class="balance-head">
-            <strong>${b.provider}</strong>
-            ${b.plan && html`<span class="muted">${b.plan}</span>`}
-            ${b.url && html`<a class="muted" href=${b.url} target="_blank" rel="noreferrer">account</a>`}
-          </div>
-          ${b.error && html`<p class="error-box">${b.error}</p>`}
-          ${(b.meters ?? []).map(m => {
-            const pct = m.total ? Math.max(0, Math.min(100, (m.remaining / m.total) * 100)) : undefined;
-            return html`<div class="meter">
-              <div class="bar" title=${pct != null ? `${Math.round(pct)}% left` : ''}>
-                <div class=${`fill${pct != null && pct < 15 ? ' low' : ''}${m.estimate ? ' estimate' : ''}`} style=${`width:${pct ?? 100}%`}></div>
-              </div>
-              <div class="muted">
-                ${fmtAmount(m.unit, m.remaining)} ${m.total != null ? `of ${fmtAmount(m.unit, m.total)} ` : ''}left
-                ${m.resetsAt && ` · renews ${new Date(m.resetsAt).toLocaleDateString()}`}
-                ${m.estimate && html` · <span title=${m.estimate}>estimate</span>`}
-              </div>
-            </div>`;
-          })}
-          ${b.note && html`<div class="muted" style="font-size:12px">${b.note}</div>`}
-        </div>`
-      )}
+      ${balance.data && html`<${BalanceList} list=${balance.data} />`}
     </div>
   `;
 }
@@ -621,6 +595,28 @@ function AssetPage({ id }) {
 }
 
 // -----------------------------------------------------------------------------
+// Export preview: the last export through the real packages (the Phase 1 Atlas preview)
+// -----------------------------------------------------------------------------
+
+function ExportPage({ assetId }) {
+  const bundle = useApi(`assets/${encodeURIComponent(assetId)}/export-preview`);
+  return html`
+    <div class="row" style="margin-bottom:12px">
+      <a class="back" href=${`#/asset/${encodeURIComponent(assetId)}`} title="Back to the asset" aria-label="Back to the asset">‹</a>
+      <h1 style="margin:0">${assetId}: export preview</h1>
+    </div>
+    <p class="muted" style="margin-top:0">
+      The exported content list (exports/${assetId}/${assetId}.content.json), loaded through content-manager → texture-atlas → sprite, as the game loads it.
+      ${bundle.data?.exportedAt && ` Exported ${fmtTime(bundle.data.exportedAt)}.`}
+      ${bundle.data && ` Packages: ${bundle.data.scripts.map(s => `${s.name} (${s.from})`).join(', ')}.`}
+    </p>
+    ${bundle.error && html`<p class="error-box">${bundle.error}</p>`}
+    ${!bundle.data && !bundle.error && html`<p class="muted">Loading…</p>`}
+    ${bundle.data && html`<div class="card"><${ExportPlayer} bundle=${bundle.data} /></div>`}
+  `;
+}
+
+// -----------------------------------------------------------------------------
 // History
 // -----------------------------------------------------------------------------
 
@@ -836,11 +832,6 @@ const TASK_MODES = {
 const STATUS_LABEL = { draft: 'draft', queued: 'queued', claimed: 'in progress', review: 'to review', done: 'done', blocked: 'Claude asks', cancelled: 'cancelled' };
 
 /** The words to paste into a conversation for these tasks */
-function runPrompt(ids, budget) {
-  const which = ids.length ? `the queued tasks ${ids.join(', ')}` : 'the queued tasks';
-  return `Using Atelier, complete ${which}${budget ? ` within a budget of $${budget}` : ''}.`;
-}
-
 async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
@@ -1531,14 +1522,6 @@ function Gallery({ req, disabled, onSubmitted }) {
   const [note, setNote] = useState('');
   const [error, setError] = useState();
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    const onKey = e => {
-      const n = Number(e.key);
-      if (!disabled && n >= 1 && n <= req.candidates.length && e.target.tagName !== 'TEXTAREA') setSel(n);
-    };
-    addEventListener('keydown', onKey);
-    return () => removeEventListener('keydown', onKey);
-  }, [disabled, req.candidates.length]);
   const submit = async () => {
     setBusy(true);
     setError(undefined);
@@ -1557,14 +1540,7 @@ function Gallery({ req, disabled, onSubmitted }) {
       Goes to <strong>${t.animation ?? 'stand'} / ${t.direction ?? '—'}</strong>${t.provider ? ` · from ${t.provider}` : ''}. Click a candidate (or press
       1–${req.candidates.length}).
     </p>
-    <div class="gallery">
-      ${req.candidates.map(
-        (src, i) => html`<div class=${`cand ${sel === i + 1 ? 'sel' : ''}`} onClick=${() => !disabled && setSel(i + 1)}>
-          <img class="pix checker" src=${src} alt=${`candidate ${i + 1}`} />
-          <div>${i + 1}</div>
-        </div>`
-      )}
-    </div>
+    <${CandidateGrid} images=${req.candidates} selected=${sel} onSelect=${setSel} disabled=${disabled} />
     ${!disabled &&
     html`<div class="card stack" style="margin-top:16px">
       <label>Note for Claude (optional)<textarea value=${note} onInput=${e => setNote(e.target.value)} placeholder="e.g. good silhouette, but make the shield bigger" /></label>
@@ -3127,10 +3103,22 @@ function AssetEditor({ assetId, review, onReviewed, target, initial }) {
       ctx.fillRect(px - 6, py, 13, 1.5);
       ctx.fillRect(px, py - 6, 1.5, 13);
       ctx.font = '11px system-ui';
-      for (const [name, p] of Object.entries(draft.attachmentPoints)) {
+      // per-frame attachment points (attachment_keyframes): where the point is held on this frame
+      const source = asset.animations[asset.animations[anim]?.derived?.from ?? anim];
+      const keyed = name => {
+        let list = source?.attachments?.[dir]?.[name];
+        const flip = !list && !!asset.mirror[dir];
+        if (flip) list = source?.attachments?.[asset.mirror[dir]]?.[name];
+        if (!list?.length) return undefined;
+        const kf = [...list].reverse().find(f => f.frame <= frame) ?? list[0];
+        return { x: flip ? 2 * asset.pivot.x - kf.x : kf.x, y: kf.y };
+      };
+      for (const [name, fixed] of Object.entries(draft.attachmentPoints)) {
+        const held = keyed(name);
+        const p = held ?? fixed;
         const ax = left + (p.x + 0.5) * k;
         const ay = top + (p.y + 0.5) * k;
-        ctx.fillStyle = 'rgba(47,170,90,0.95)';
+        ctx.fillStyle = held ? 'rgba(200,60,220,0.95)' : 'rgba(47,170,90,0.95)';
         ctx.beginPath();
         ctx.arc(ax, ay, 3.5, 0, Math.PI * 2);
         ctx.fill();
@@ -3642,6 +3630,7 @@ function AssetEditor({ assetId, review, onReviewed, target, initial }) {
         ${asset.kind === 'reference' && html`<a class="button" title="A new asset drawn from this reference: the brief, with it picked" href=${`#/new-asset?${new URLSearchParams({ ref: `ref:${asset.id}` })}`}>New asset from this</a>`}
         ${asset.kind === 'character' && html`<a class="button" title="Drag the skeleton's joints, or edit a motion's keyframes" href=${`#/rig/${encodeURIComponent(asset.id)}`}>Edit joints</a>`}
         ${!isRef && html`<a class="button" title="The asset's 3D model: fit, front, every direction, the box editor" href=${`#/model/${encodeURIComponent(asset.id)}`}>Model</a>`}
+        ${d.export?.exported && asset.kind !== 'tileset' && html`<a class="button" title="The last export played through content-manager, texture-atlas and sprite, as the game will" href=${`#/export/${encodeURIComponent(asset.id)}`}>Export preview</a>`}
         <a href=${`#/history/${encodeURIComponent(asset.id)}`}>History</a>
         ${asset.kind !== 'reference' && html`<span class=${`pill ${asset.status}`}>${asset.status}</span>`}
       </div>

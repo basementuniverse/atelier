@@ -219,7 +219,22 @@ Desktop apps often don't inherit your shell's PATH (common with nvm). If the ser
 }
 ```
 
-**Check it:** ask Claude to "run Atelier's project_status". It should report `initialised: true`, your keys (`pixellab: true`, …) and a `webApp` URL such as `http://127.0.0.1:4903`.
+**Claude Desktop chat, for widgets:** Atelier's widgets (picking, reviewing, the queue plan and the export preview inline in the conversation: [guide page 14](guide/14-widgets.md)) show in Claude Desktop's chat. The chat has no project folder, so add one server per game, naming the game with `--project`. Open **Settings → Developer → Edit Config** (`claude_desktop_config.json`) and add:
+
+```json
+{
+  "mcpServers": {
+    "atelier-my-game": {
+      "command": "/home/gordon/.nvm/versions/node/v22.x.x/bin/node",
+      "args": ["/home/gordon/Projects/atelier/dist/cli.js", "mcp", "--project", "/home/gordon/Projects/my-game"]
+    }
+  }
+}
+```
+
+Then quit and reopen Claude Desktop (it reads the file on start, and keeps widgets cached until it restarts). Each game's server starts that game's web app on its own port, so two games can be open side by side. Everything works in clients without widgets too: they show the text results and the web app's links.
+
+**Check it:** ask Claude to "run Atelier's project_status". It should report `initialised: true`, your keys (`pixellab: true`, …) and a `webApp` URL such as `http://127.0.0.1:4903`. In Claude Desktop's chat, "show me Atelier's usage report" should also show the spend meters as a widget.
 
 ### The companion web app
 
@@ -228,6 +243,7 @@ The MCP server also serves a small web app on `127.0.0.1`. Each game gets its ow
 - Claude gives you the link and opens it in the desktop app's built-in browser when it needs you (`human_pick`, `human_review`, `human_mask`). You can also open it yourself in any browser.
 - With several games open, the project name at the top of the page is a switcher: it lists the other running games and how many requests are waiting in each. The Inbox also says when something is waiting in another game.
 - With no MCP server running, `atelier web` (in the game folder) serves it on its own. If the game's web app is already running, `atelier web` just prints its URL.
+- **Export preview** on an exported asset's page plays the export through the real packages; `/widgets` shows any of Atelier's widgets as Claude Desktop would, for trying them without it (free tools only).
 - To pin the port or turn the web app off, set `web.port` / `web.enabled` in `art/atelier.json`. Games set up before 29 Oct 2026 have `"port": 4870` in that file; delete the line to get the per-game port.
 
 ## 7. First runs
@@ -344,6 +360,18 @@ Rigging is the paid step (1 Ludo credit, or about $0.20 for Meshy on fal); after
 3. For an animal, `rig_model { type: 'quadruped' }`, then `model_clip { preset: '<a walk from motion_presets>' }` and `animate_from_model { clip: … }`.
 4. The **Model** page's Rig card plays any motion or clip on the rig.
 
+### 7k. Widgets (Phase 10, free)
+
+In Claude Desktop's chat (step 6), ask:
+
+> Using Atelier, show me `hero`'s QA report, then let me pick from 4 variations of its still.
+
+1. `qa_report` shows the frame viewer: every animation and direction playing, with the issues listed under it; clicking one jumps to its frames.
+2. `generate_variations` (paid) shows the candidates; `human_pick` turns them into a picker. Click one and press **Use candidate**: the pick goes into `raw/`, and Claude gets "I picked candidate #n" as a message and carries on, with no `job_wait`.
+3. `human_review`, `task_list`, `usage_report`, `usage_balance`, `export_asset` and `extract_objects { dryRun: true }` have widgets too.
+
+Without Claude Desktop, open `/widgets` on the web app to see the same widgets in a browser.
+
 ## 8. Use the export in the game
 
 Merge `art/exports/hero/hero.content.json` (three items) into the game's content list, then:
@@ -408,3 +436,4 @@ Then restart the MCP server: restart Claude Code, or toggle the server in Deskto
 | "detached specks" in QA | Small loose pixels (e.g. a sliver under the feet). Ask Claude to run `clean_strays`; check nothing intended (a sparkle) went too. |
 | "changed since export" on an asset | It was edited after its last export. Export it again. |
 | Garbled MCP output | Something wrote to stdout. Atelier logs only to stderr; check any local changes. |
+| No widgets in Claude Desktop | Atelier must be in the chat's `claude_desktop_config.json` (step 6), and Desktop restarted after any change or update. The Code tab and Claude Code show text results instead; that's expected. |
