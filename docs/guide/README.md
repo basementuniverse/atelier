@@ -2,7 +2,7 @@
 
 These pages teach you to use Atelier, from your first character to a finished, exported tileset. Read them in order the first time. After that, use them as recipes: each page opens with what it covers and gives prompts you can copy.
 
-> **Covers Phases 0–7 and reference images** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, cut-outs, normal maps, 3D proxy rotation, export, the task queue, drawing on frames to show Claude what you mean, references: cutting things out of mockups and drawing variations, turnarounds and poses from them, and 3D models: the game's camera as numbers, models of assets rendered in any number of directions, and the Model page). PixelLab, Ludo, OpenAI and Replicate have been run live and the exports played in a real game; fal (Phase 7's 3D models) hasn't been run live yet. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
+> **Covers Phases 0–8 and reference images** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, cut-outs, normal maps, 3D proxy rotation, export, the task queue, drawing on frames to show Claude what you mean, references: cutting things out of mockups and drawing variations, turnarounds and poses from them, 3D models: the game's camera as numbers, models of assets rendered in any number of directions, and the Model page; and 3D motions: a library of motions shared by every game, drawn on any character in any direction). PixelLab, Ludo, OpenAI and Replicate have been run live and the exports played in a real game; fal (Phase 7's 3D models, Phase 8's Meshy and SAM 3D Body) hasn't been run live yet. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
 
 **Before you start:** install Atelier, add at least one API key and connect it to Claude, following [SETUP.md](../SETUP.md) steps 1–6.
 
@@ -19,6 +19,7 @@ These pages teach you to use Atelier, from your first character to a finished, e
 | 9 | [The task queue](9-tasks.md) | Write tasks in the web app while no conversation is running, mark up frames, paint over them, change joints and motions, brief new assets, then have Claude do them all with one prompt and a budget |
 | 10 | [Reference images](10-references.md) | Cut props or a character out of a mockup by pointing at them, draw variations, a turnaround or poses from it, and draw sprites from those |
 | 11 | [3D models](11-models.md) | Set the game's camera, make a 3D model of an asset, fit it to its sprite, render it in 16 or 32 directions with one scale, and build models from boxes on the Model page |
+| 12 | [3D motions](12-motions.md) | Import walks, attacks and dances from motion capture (BVH, FBX, GLB, VRMA, SMPL) or Meshy's library into a library every game shares, edit them, and draw them on characters in any direction |
 | — | [Tool reference](reference.md) | Look up every tool by task, plus frame references and the CLI |
 
 ## How Atelier works, in two minutes
@@ -78,6 +79,7 @@ Effects, mirroring and the palette are reapplied every time you normalise, so yo
 | **Reference** | An asset of kind `reference`: images to work from (a cut-out, variations, a turnaround), never exported. Tools point at it as `ref:<id>` or `ref:<id>/<label>`. |
 | **View** | The game's camera as numbers, in the style guide: `view.pitch` (how far it looks down), orthographic or perspective. |
 | **Yaw** | How far a direction is turned from facing the camera: `s` 0, `e` 90, `n` 180, `w` −90. |
+| **3D motion** | Bone rotations over time for any humanoid (`art/motions/<id>.json`, or the library every game shares), drawn on a character in any direction. |
 | **Model** | A 3D stand-in for an asset (a GLB in `models/`), rendered into frames at the game's camera in any number of directions. |
 
 ## Asking Claude well
@@ -95,7 +97,6 @@ The prompts in these pages use `<angle brackets>` for the parts you fill in.
 
 Planned and **not built yet**, so don't expect these to work:
 
-- **3D motions (Phase 8):** walks, runs and attacks from a library shared by every game, imported from motion-capture files, projected into any direction for PixelLab to draw, or played on a mannequin for Ludo.
 - **Animated 3D characters (Phase 9):** a character's own model, auto-rigged, playing library motions, rendered per direction with normals.
 - **Widgets in the conversation:** pick variations, review assets and play exports inline in Claude Desktop, without switching to the browser.
 - **Smaller gaps:** an atlas preview page in the web app; chained tilesets that share a terrain.

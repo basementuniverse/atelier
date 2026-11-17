@@ -310,6 +310,8 @@ export const AnimationSpec = z.object({
   derived: z.object({ from: z.string(), variant: z.string() }).optional(),
   /** Drawn by animate_from_skeleton: the motion it followed, and the px of transparent margin added around raw frames for it */
   skeleton: z.object({ id: z.string(), animation: z.string(), pad: z.number().int().nonnegative().default(0) }).optional(),
+  /** Drawn by animate_from_skeleton from a 3D motion (Phase 8): its id in art/motions/, and the margin, as for skeleton */
+  motion: z.object({ id: z.string(), pad: z.number().int().nonnegative().default(0) }).optional(),
   /**
    * Directions rendered from the asset's 3D model (generate_rotation { method: 'model' }): their raw frames
    * are placed by the render (one scale, the model's ground point on the pivot), so normalising only scales them
@@ -512,11 +514,32 @@ export const RestPose = z.object({
 });
 export type RestPose = z.infer<typeof RestPose>;
 
+const V3 = z.tuple([z.number(), z.number(), z.number()]);
+
+/**
+ * A character's body in 3D (Phase 8, SPEC §6.8): where each VRM humanoid bone
+ * starts relative to its parent in a T-pose facing +Z, in the pixels of its
+ * rest stills, so 3D motions move this body and not a template's.
+ */
+export const Body = z.object({
+  source: z.enum(['rest', 'sam3d', 'model', 'default']),
+  /** the hips' height above the ground, px */
+  hipHeight: z.number().positive(),
+  offsets: z.record(z.string(), V3),
+  /** where end bones (head, hands, toes) end */
+  tips: z.record(z.string(), V3).default({}),
+  /** what it was measured from */
+  from: z.array(z.string()).default([]),
+});
+export type Body = z.infer<typeof Body>;
+
 export const Rig = z.object({
   /** the skeleton in art/skeletons/ this character uses */
   skeleton: z.string().optional(),
   /** direction → rest pose (mirrored directions have none: they are flips) */
   rest: z.record(z.string(), RestPose).default({}),
+  /** its body in 3D, for 3D motions (body_estimate; measured from the rest poses when unset) */
+  body: Body.optional(),
 });
 export type Rig = z.infer<typeof Rig>;
 
@@ -756,6 +779,65 @@ export const AssetRecord = z.object({
   history: z.array(z.string()).default([]),
 });
 export type AssetRecord = z.infer<typeof AssetRecord>;
+
+// -----------------------------------------------------------------------------
+// motions/<id>.json — 3D motions (Phase 8), in a game and in the shared library
+// -----------------------------------------------------------------------------
+
+const Quat = z.tuple([z.number(), z.number(), z.number(), z.number()]);
+/** [first, last] frames, inclusive */
+const FrameRange = z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]);
+
+export const MotionSourceKind = z.enum(['bvh', 'fbx', 'gltf', 'vrma', 'smpl', 'meshy', 'skeleton', 'other']);
+
+/**
+ * Bone rotations over time for any humanoid (SPEC §6.8): local quaternions per
+ * VRM humanoid bone in normalised space, sampled at fps, and the hips' path in
+ * hip heights.
+ */
+export const Motion = z
+  .object({
+    version: z.literal(1).default(1),
+    id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/, 'lowercase letters, digits, - and _'),
+    name: z.string().default(''),
+    bones: z.literal('vrm-humanoid').default('vrm-humanoid'),
+    fps: z.number().positive(),
+    frames: z.number().int().min(1),
+    /** the last frame runs into the first */
+    loop: z.boolean().default(false),
+    /** frame ranges with each foot planted */
+    contacts: z.object({ leftFoot: z.array(FrameRange).default([]), rightFoot: z.array(FrameRange).default([]) }).prefault({}),
+    root: z.object({
+      /** forward travel taken out (kept in travel for root motion) */
+      inPlace: z.boolean().default(true),
+      /** the hips per frame, in hip heights: y is their height (about 1 standing), x and z what's left of travel */
+      translation: z.array(V3),
+      /** the travel taken out over the whole clip, hip heights */
+      travel: V3.optional(),
+    }),
+    /** bone → one local rotation [x, y, z, w] per frame; bones left out are identity */
+    rotations: z.record(z.string(), z.array(Quat)),
+    source: z
+      .object({
+        kind: MotionSourceKind,
+        file: z.string().optional(),
+        license: z.string().optional(),
+        /** false: the file mustn't be published (Mixamo) */
+        redistributable: z.boolean().default(true),
+        /** Meshy's animation library id */
+        actionId: z.number().int().optional(),
+        note: z.string().optional(),
+      })
+      .prefault({ kind: 'other' }),
+    tags: z.array(z.string()).default([]),
+  })
+  .superRefine((m, ctx) => {
+    if (m.root.translation.length !== m.frames) ctx.addIssue({ code: 'custom', message: `root.translation has ${m.root.translation.length} frames, not ${m.frames}` });
+    for (const [bone, list] of Object.entries(m.rotations)) {
+      if (list.length !== m.frames) ctx.addIssue({ code: 'custom', message: `rotations.${bone} has ${list.length} frames, not ${m.frames}` });
+    }
+  });
+export type Motion = z.infer<typeof Motion>;
 
 // -----------------------------------------------------------------------------
 // tasks/<id>/task.json — work you ask Claude for (the reverse of a human request)

@@ -240,3 +240,8 @@ ol.marks.read li { align-items: baseline; padding: 0; }
 .model-shapes button { text-align: left; }
 .model-shapes button.active { border-color: var(--accent); color: var(--accent); }
 .card input[type='number'] { width: 70px; }
+
+/* The Motions page (Phase 8) */
+.motion-list { max-height: 360px; overflow: auto; }
+.motion-list button { text-align: left; }
+.motion-drop.over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); }

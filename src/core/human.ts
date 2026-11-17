@@ -6,7 +6,8 @@ import type { HumanRequest } from './db.js';
 import { listCandidates, primaryDirection, selectCandidate } from './generate.js';
 import { DEFAULT_STAND_ANIMATION, normaliseAsset } from './ops.js';
 import { directionsToGenerate } from './directions.js';
-import { cameraPitch, resolveSkeleton, stillOf } from './rig.js';
+import { cameraPitch, resolveMotion, resolveSkeleton, stillOf } from './rig.js';
+import { hasMotion } from './motions.js';
 import { JOINTS, fitRest, motionJoints, type Joints } from './skeleton.js';
 import { Annotation, SkeletonAnimation, Vec2, type RestPose } from './schema.js';
 import { alphaBBox, decode, imageSize } from '../image/raw.js';
@@ -211,8 +212,16 @@ export function previewPose(project: Project, skeletonId: string, input: unknown
   const { direction, joints, motion: name, draft } = PosePreview.parse(input);
   const skeleton = project.skeleton(skeletonId);
   const motion = draft ?? skeleton.animations[name];
-  if (!motion) throw new Error(`Skeleton "${skeleton.id}" has no animation "${name}"`);
-  return { frames: motionJoints(skeleton, motion, joints, { pitch: cameraPitch(project), direction }), fps: motion.frames / motion.duration };
+  const camera = { pitch: cameraPitch(project), direction };
+  if (!motion) {
+    // a 3D motion (Phase 8), moved on a body fitted to these joints
+    if (hasMotion(project, name)) {
+      const m = resolveMotion(project, undefined, { motion: name });
+      return { frames: m.joints(joints, camera, m.frames), fps: m.frames / m.duration };
+    }
+    throw new Error(`Skeleton "${skeleton.id}" has no animation "${name}", and there's no 3D motion of that name`);
+  }
+  return { frames: motionJoints(skeleton, motion, joints, camera), fps: motion.frames / motion.duration };
 }
 
 export function posePreview(project: Project, req: HumanRequest, input: unknown): { frames: Joints[]; fps: number } {

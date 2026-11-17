@@ -8,8 +8,8 @@ import { MIRROR_MISMATCH_WARN, mirrorChecks } from './mirror.js';
 import { tileSeams } from './tiles.js';
 import { visibleStrays } from '../image/strays.js';
 import { DEFAULT_STAND_ANIMATION } from './pipeline.js';
-import { cameraPitch } from './rig.js';
-import { motionJoints, swayOf, type Joints } from './skeleton.js';
+import { cameraPitch, drawnFrom } from './rig.js';
+import { swayOf, type Joints } from './skeleton.js';
 
 /**
  * Deterministic checks on normalised frames. Nothing here calls a provider:
@@ -51,11 +51,9 @@ function frameDiff(a: Rgba, b: Rgba): number {
 function requestedSway(project: Project, asset: AssetRecord, animation: string, direction: string): number {
   const spec = asset.animations[animation];
   const rest = asset.rig?.rest[direction];
-  if (!spec?.skeleton || !rest || !project.hasSkeleton(spec.skeleton.id)) return 0;
-  const skeleton = project.skeleton(spec.skeleton.id);
-  const motion = skeleton.animations[spec.skeleton.animation];
-  if (!motion) return 0;
-  return swayOf(motionJoints(skeleton, motion, rest.joints, { pitch: cameraPitch(project), direction }, spec.frames));
+  const motion = drawnFrom(project, asset, animation);
+  if (!spec || !rest || !motion) return 0;
+  return swayOf(motion.joints(rest.joints, { pitch: cameraPitch(project), direction }, spec.frames));
 }
 
 /**
@@ -296,17 +294,15 @@ export type SkeletonFollowReport = {
 /** Whether frames drawn from a skeleton follow it: raw frames, because that's where the joints are */
 export async function qaSkeletonFollow(project: Project, asset: AssetRecord, animation: string): Promise<SkeletonFollowReport[]> {
   const spec = asset.animations[animation];
-  if (!spec?.skeleton || !project.hasSkeleton(spec.skeleton.id)) return [];
-  const skeleton = project.skeleton(spec.skeleton.id);
-  const motion = skeleton.animations[spec.skeleton.animation];
-  if (!motion) return [];
+  const motion = drawnFrom(project, asset, animation);
+  if (!spec || !motion) return [];
   const reports: SkeletonFollowReport[] = [];
   for (const [direction, rest] of Object.entries(asset.rig?.rest ?? {})) {
     const files = project.listFrameFiles(asset.id, 'raw', animation, direction);
     if (!files.length || files.length !== spec.frames) continue;
-    const poses = motionJoints(skeleton, motion, rest.joints, { pitch: cameraPitch(project), direction }, spec.frames);
+    const poses = motion.joints(rest.joints, { pitch: cameraPitch(project), direction }, spec.frames);
     const coverage: number[] = [];
-    for (const [i, file] of files.entries()) coverage.push(round(limbCoverage(await decode(file), poses[i], spec.skeleton.pad)));
+    for (const [i, file] of files.entries()) coverage.push(round(limbCoverage(await decode(file), poses[i], motion.pad)));
     const off = coverage.flatMap((c, i) => (c < FOLLOW_WARN ? [i] : []));
     const issues: QaIssue[] = off.length
       ? [{ level: 'warn', where: `${animation}/${direction}`, message: `frame(s) ${off.join(', ')} left their pose: only ${Math.round(Math.min(...coverage) * 100)}% of the requested limbs are on the sprite (skeleton_render_guides over: raw shows it; redraw with a new seed)` }]

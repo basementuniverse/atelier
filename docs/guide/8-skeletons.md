@@ -134,5 +134,6 @@ Claude uses `skeleton_animate` with key poses, and shows them with `skeleton_ren
 
 - **PixelLab only, 3 to 15 frames, images up to 256×256.** Longer clips are cheap: 15 frames cost 4 generations, against 3 for 8 frames.
 - **Humanoids.** For animals, pass `templateId` (`dog`, `horse`, `cat`, `bear`, `lion`) so depth comes from the right body, but the motion templates are still two-legged.
+- **Side-view motions.** A skeleton's motions move limbs forwards and back only. For a slash across the body, a turn or anything from motion capture, use a 3D motion: [3D motions](12-motions.md).
 - **Mirrored directions** follow their source: `e` is a flip of `w`.
 - **The frame can grow.** If a limb would leave the image, Atelier adds a transparent margin before sending it. `normalise_frames` removes it, and the asset's canvas doesn't change.

@@ -219,6 +219,11 @@ export class FalClient implements Provider {
     return { glb: await download(glb.url, this.fetchImpl, this.retryDelays), url: glb.url, pose: meta && typeof meta === 'object' ? meta : undefined };
   }
 
+  /** A file from an output (fal's CDN needs no key) */
+  download(url: string): Promise<Buffer> {
+    return download(url, this.fetchImpl, this.retryDelays);
+  }
+
   /** fal has no balance endpoint for keys */
   async balance(): Promise<Balance> {
     return {

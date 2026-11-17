@@ -12,6 +12,8 @@ import { KEYS } from '../src/core/env.js';
 process.env.ATELIER_ENV_FILE = path.join(import.meta.dirname, '__no_such_dir__', '.env');
 // the web app registry: a private temp dir, never the developer's ~/.local/state
 process.env.ATELIER_STATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-state-'));
+// the shared motion library (Phase 8): a private temp dir, never the developer's ~/.local/share
+process.env.ATELIER_LIBRARY_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-library-'));
 for (const name of Object.values(KEYS)) delete process.env[name];
 
 /** Belt and braces: any un-faked request to a non-local host fails loudly. */

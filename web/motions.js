@@ -1,0 +1,352 @@
+// The Motions page (SPEC §11, Phase 8): the game's and the library's 3D
+// motions, a mannequin playing one (drawn by the same renderer the tools use),
+// the motion on a character's projected skeleton in each direction, edits,
+// and imports by dropping files.
+import { h } from 'preact';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import htm from 'htm';
+import { viewCamera } from '/render/camera.js';
+import { render } from '/render/raster.js';
+import { defaultBody, fk, mannequinMeshes, STAND } from '/render/humanoid.js';
+import { slerp } from '/render/quat.js';
+
+const html = htm.bind(h);
+
+async function api(path, opts = {}) {
+  const res = await fetch(`/api/${path}`, {
+    method: opts.method ?? 'GET',
+    headers: opts.body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
+  return data;
+}
+
+const DIRECTIONS = ['s', 'sw', 'w', 'nw', 'n', 'ne', 'e', 'se'];
+const YAW = { s: 0, sw: -45, w: -90, nw: -135, n: 180, ne: 135, e: 90, se: 45 };
+
+/** The pose at a fractional frame, as core/motions.ts samples it */
+function poseAt(m, frame) {
+  const n = m.frames;
+  const f = m.loop ? ((frame % n) + n) % n : Math.max(0, Math.min(n - 1, frame));
+  const a = Math.floor(f);
+  const b = m.loop ? (a + 1) % n : Math.min(n - 1, a + 1);
+  const t = f - a;
+  const rotations = {};
+  for (const [bone, list] of Object.entries(m.rotations)) rotations[bone] = t ? slerp(list[a], list[b], t) : list[a];
+  const ta = m.root.translation[a];
+  const tb = m.root.translation[b];
+  return { rotations, translation: ta.map((v, i) => v + (tb[i] - v) * t) };
+}
+
+const planted = (m, frame) => ['leftFoot', 'rightFoot'].filter(foot => m.contacts[foot].some(([a, b]) => Math.round(frame) % m.frames >= a && Math.round(frame) % m.frames <= b));
+
+/** The mannequin at a frame, feet on the ground, as an RGBA image */
+function mannequinAt(m, frame, { yaw, pitch, size }) {
+  const body = defaultBody(1);
+  const stand = fk(body, STAND);
+  const pose = poseAt(m, frame);
+  const t = pose.translation;
+  let at = fk(body, pose.rotations, t);
+  const feet = planted(m, frame);
+  const ground = Math.min(...(feet.length ? feet : ['leftFoot', 'rightFoot']).map(f => at.pos[f][1] - stand.pos[f][1]));
+  at = fk(body, pose.rotations, [t[0], t[1] - ground, t[2]]);
+  const camera = viewCamera({ pitch, yaw, width: size, height: size, scale: (size * 0.78) / 1.9, origin: { x: size / 2, y: size * 0.88 }, radius: 3 });
+  return render({ meshes: mannequinMeshes(body, at).map(x => ({ ...x, node: 0 })) }, camera, { passes: ['lit'], supersample: 2, light: { direction: [-0.4, 0.7, 0.6] } }).lit;
+}
+
+function paint(canvas, img) {
+  if (!canvas || !img) return;
+  canvas.width = img.width;
+  canvas.height = img.height;
+  canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
+}
+
+function Mannequin({ motion, pitch }) {
+  const canvas = useRef();
+  const [dir, setDir] = useState('se');
+  const [playing, setPlaying] = useState(true);
+  const [frame, setFrame] = useState(0);
+  useEffect(() => {
+    setFrame(0);
+  }, [motion.id]);
+  useEffect(() => {
+    if (!playing) return;
+    let raf;
+    let last = performance.now();
+    const tick = now => {
+      setFrame(f => {
+        const next = f + ((now - last) / 1000) * motion.fps;
+        return motion.loop ? next % motion.frames : next >= motion.frames - 1 ? 0 : next;
+      });
+      last = now;
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing, motion]);
+  useEffect(() => {
+    paint(canvas.current, mannequinAt(motion, frame, { yaw: YAW[dir], pitch, size: 240 }));
+  }, [motion, frame, dir, pitch]);
+  return html`<div class="stack">
+    <canvas class="checker" ref=${canvas} width="240" height="240"></canvas>
+    <div class="row">
+      <button onClick=${() => setPlaying(!playing)}>${playing ? 'Pause' : 'Play'}</button>
+      <input type="range" min="0" max=${motion.frames - 1} step="1" value=${Math.floor(frame)} onInput=${e => (setPlaying(false), setFrame(Number(e.target.value)))} />
+      <span class="muted mono">${Math.floor(frame)}/${motion.frames - 1}</span>
+    </div>
+    <div class="seg">${DIRECTIONS.map(d => html`<button class=${d === dir ? 'on' : ''} onClick=${() => setDir(d)}>${d}</button>`)}</div>
+  </div>`;
+}
+
+const SEGMENTS = [
+  ['NECK', 'NOSE'],
+  ['LEFT SHOULDER', 'RIGHT SHOULDER'],
+  ['LEFT SHOULDER', 'LEFT ELBOW'], ['LEFT ELBOW', 'LEFT ARM'],
+  ['RIGHT SHOULDER', 'RIGHT ELBOW'], ['RIGHT ELBOW', 'RIGHT ARM'],
+  ['LEFT HIP', 'RIGHT HIP'],
+  ['LEFT HIP', 'LEFT KNEE'], ['LEFT KNEE', 'LEFT LEG'],
+  ['RIGHT HIP', 'RIGHT KNEE'], ['RIGHT KNEE', 'RIGHT LEG'],
+  ['NECK', 'LEFT SHOULDER'], ['NECK', 'RIGHT SHOULDER'],
+];
+const sideColour = (a, b) => (a.startsWith('LEFT') || b.startsWith('LEFT') ? '#2f8fff' : a.startsWith('RIGHT') || b.startsWith('RIGHT') ? '#ff7a2f' : '#2fbf71');
+
+/** The motion on a character's projected skeleton, one panel per direction it has a rest pose in */
+function OnCharacter({ motionId, character }) {
+  const [shots, setShots] = useState({});
+  const [error, setError] = useState();
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setShots({});
+    setError(undefined);
+    (async () => {
+      for (const direction of character.directions) {
+        try {
+          const r = await api(`motions/${encodeURIComponent(motionId)}/preview`, { method: 'POST', body: { assetId: character.id, direction } });
+          const img = new Image();
+          img.src = r.still;
+          await img.decode().catch(() => {});
+          if (live) setShots(s => ({ ...s, [direction]: { ...r, img } }));
+        } catch (e) {
+          if (live) setError(e.message);
+        }
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [motionId, character.id]);
+  useEffect(() => {
+    const t = setInterval(() => setTick(x => x + 1), 100);
+    return () => clearInterval(t);
+  }, []);
+  return html`<div class="stack">
+    ${error && html`<p class="error-box">${error}</p>`}
+    <div class="row" style="flex-wrap:wrap;gap:12px">
+      ${character.directions.map(d => {
+        const s = shots[d];
+        return html`<div class="stack" style="align-items:center">
+          <canvas
+            class="checker"
+            width=${(s?.size.width ?? 64) * 3}
+            height=${(s?.size.height ?? 64) * 3}
+            ref=${c => {
+              if (!c || !s) return;
+              const k = 3;
+              const ctx = c.getContext('2d');
+              ctx.imageSmoothingEnabled = false;
+              ctx.clearRect(0, 0, c.width, c.height);
+              ctx.globalAlpha = 0.35;
+              ctx.drawImage(s.img, 0, 0, c.width, c.height);
+              ctx.globalAlpha = 1;
+              const joints = s.frames[Math.floor((tick * s.fps) / 10) % s.frames.length];
+              // far bones first, so a near limb is drawn over a far one
+              const order = [...SEGMENTS].sort(([a1, b1], [a2, b2]) => ((joints[a1]?.z ?? 0) + (joints[b1]?.z ?? 0)) - ((joints[a2]?.z ?? 0) + (joints[b2]?.z ?? 0)));
+              ctx.lineWidth = 3;
+              for (const [a, b] of order) {
+                if (!joints[a] || !joints[b]) continue;
+                ctx.strokeStyle = sideColour(a, b);
+                ctx.beginPath();
+                ctx.moveTo((joints[a].x + 0.5) * k, (joints[a].y + 0.5) * k);
+                ctx.lineTo((joints[b].x + 0.5) * k, (joints[b].y + 0.5) * k);
+                ctx.stroke();
+              }
+            }}
+          ></canvas>
+          <span class="muted">${d}</span>
+        </div>`;
+      })}
+    </div>
+    <span class="muted">Moved on ${character.id}'s ${character.body ? 'measured body' : 'body from its rest poses'}, through the game's camera: what animate_from_skeleton { motion } sends PixelLab.</span>
+  </div>`;
+}
+
+function Editor({ m, where, onSaved, setError }) {
+  const [trim, setTrim] = useState([0, m.frames - 1]);
+  const [blend, setBlend] = useState(Math.min(6, Math.floor(m.frames / 4)));
+  const [speed, setSpeed] = useState(1);
+  const [tags, setTags] = useState(m.tags.join(' '));
+  const [saveAs, setSaveAs] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    setTrim([0, m.frames - 1]);
+    setTags(m.tags.join(' '));
+  }, [m.id, m.frames]);
+  const edit = async (body, what) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const r = await api(`motions/${encodeURIComponent(m.id)}/edit`, { method: 'POST', body: { where, ...body, ...(saveAs ? { saveAs } : {}) } });
+      onSaved(r, `${what}: ${r.notes.join('; ') || 'saved'}.`);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const num = (v, set, i) => html`<input type="number" style="width:70px" value=${v[i]} onInput=${e => set(v.map((x, j) => (j === i ? Number(e.target.value) : x)))} />`;
+  return html`<div class="stack">
+    <div class="row">Trim frames ${num(trim, setTrim, 0)} to ${num(trim, setTrim, 1)} <button disabled=${busy} onClick=${() => edit({ trim }, 'Trimmed')}>Trim</button></div>
+    <div class="row">
+      Loop, cross-fading <input type="number" style="width:60px" min="0" value=${blend} onInput=${e => setBlend(Number(e.target.value))} /> frames
+      <button disabled=${busy} onClick=${() => edit({ loop: blend }, 'Looped')}>Loop</button>
+    </div>
+    <div class="row">
+      Speed <input type="number" style="width:70px" step="0.1" min="0.1" value=${speed} onInput=${e => setSpeed(Number(e.target.value))} />×
+      <button disabled=${busy || speed === 1} onClick=${() => edit({ speed }, 'Speed')}>Apply</button>
+    </div>
+    <div class="row">
+      <button disabled=${busy} onClick=${() => edit({ mirror: true }, 'Mirrored')} title="Swap left and right">Mirror</button>
+      <button disabled=${busy} onClick=${() => edit({ turn: 'front' }, 'Turned')} title="Face +Z (the camera, for s) on its first frame">Face front</button>
+      <button disabled=${busy} onClick=${() => edit({ inPlace: !m.root.inPlace }, m.root.inPlace ? 'Travel put back' : 'In place')}>${m.root.inPlace ? 'Put travel back' : 'In place'}</button>
+    </div>
+    <div class="row">Tags <input value=${tags} onInput=${e => setTags(e.target.value)} placeholder="walk loop" /> <button disabled=${busy} onClick=${() => edit({ tags: tags.split(/\s+/).filter(Boolean) }, 'Tagged')}>Save tags</button></div>
+    <label class="row">Save edits as <input value=${saveAs} onInput=${e => setSaveAs(e.target.value)} placeholder="(this motion)" /></label>
+  </div>`;
+}
+
+function Importer({ onImported, setError }) {
+  const [into, setInto] = useState('library');
+  const [busy, setBusy] = useState(false);
+  const [over, setOver] = useState(false);
+  const take = async files => {
+    setBusy(true);
+    setError(undefined);
+    const done = [];
+    for (const file of files) {
+      try {
+        const data = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(r.result);
+          r.onerror = () => reject(r.error);
+          r.readAsDataURL(file);
+        });
+        const r = await api('motions/import', { method: 'POST', body: { name: file.name, data, into } });
+        done.push(`${r.motion.id} (${r.rig})${r.notes.length ? `: ${r.notes.join(' ')}` : ''}`);
+      } catch (e) {
+        setError(`${file.name}: ${e.message}`);
+      }
+    }
+    setBusy(false);
+    if (done.length) onImported(`Imported ${done.join('; ')}.`);
+  };
+  return html`<div
+    class=${`card stack motion-drop ${over ? 'over' : ''}`}
+    onDragOver=${e => (e.preventDefault(), setOver(true))}
+    onDragLeave=${() => setOver(false)}
+    onDrop=${e => (e.preventDefault(), setOver(false), take([...e.dataTransfer.files]))}
+  >
+    <strong>Import</strong>
+    <span class="muted">Drop BVH, FBX, GLB, VRMA or SMPL (.npz) files here, or</span>
+    <input type="file" multiple accept=".bvh,.fbx,.glb,.gltf,.vrma,.npz" disabled=${busy} onChange=${e => take([...e.target.files])} />
+    <label class="row">Into
+      <select value=${into} onChange=${e => setInto(e.target.value)}>
+        <option value="library">the library (every game)</option>
+        <option value="project">this game</option>
+      </select>
+    </label>
+    ${busy && html`<span class="muted">Importing…</span>`}
+  </div>`;
+}
+
+export function MotionsPage() {
+  const [list, setList] = useState();
+  const [sel, setSel] = useState();
+  const [detail, setDetail] = useState();
+  const [search, setSearch] = useState('');
+  const [character, setCharacter] = useState('');
+  const [error, setError] = useState();
+  const [message, setMessage] = useState();
+  const [pitch, setPitch] = useState(30);
+  const load = async () => {
+    try {
+      const r = await api('motions');
+      setList(r);
+      if (!sel && r.motions[0]) setSel(r.motions[0].id);
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+  useEffect(() => {
+    load();
+    api('status').then(() => {}, () => {});
+  }, []);
+  useEffect(() => {
+    if (!sel) return;
+    api(`motions/${encodeURIComponent(sel)}`).then(setDetail, e => setError(e.message));
+  }, [sel]);
+  const shown = useMemo(() => (list?.motions ?? []).filter(m => `${m.id} ${m.name} ${m.tags.join(' ')}`.toLowerCase().includes(search.toLowerCase())), [list, search]);
+  if (!list) return html`<p class="muted">Loading…</p>`;
+  const m = detail?.motion;
+  const chars = list.characters;
+  const char = chars.find(c => c.id === character);
+  return html`
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <h1 style="margin:0">Motions</h1>
+      <span class="muted mono" title="Shared by every game on this machine">${list.library}</span>
+    </div>
+    <p class="muted" style="margin-top:0">3D motions any character can play: this game's own, and the library shared by every game (copied into the game when one is used). Everything here is free.</p>
+    ${message && html`<div class="notice">${message}</div>`}
+    ${error && html`<p class="error-box">${error}</p>`}
+    <div class="row" style="align-items:flex-start;gap:16px;flex-wrap:wrap">
+      <div class="card stack" style="min-width:260px;max-width:320px">
+        <input placeholder="Search" value=${search} onInput=${e => setSearch(e.target.value)} />
+        <div class="stack motion-list">
+          ${shown.map(x => html`<button class=${x.id === sel ? 'on' : ''} onClick=${() => setSel(x.id)} title=${x.source.license ?? ''}>
+            <strong>${x.id}</strong> <span class="muted">${x.seconds} s${x.loop ? ' · loop' : ''} · ${x.where}</span>
+            ${!x.source.redistributable && html`<span class="warn-text"> · not redistributable</span>`}
+          </button>`)}
+          ${!shown.length && html`<span class="muted">No motions yet: import some below, or ask Claude (motion_import).</span>`}
+        </div>
+        <${Importer} setError=${setError} onImported=${msg => (setMessage(msg), load())} />
+      </div>
+      ${m &&
+      html`<div class="card stack">
+        <div class="row" style="justify-content:space-between">
+          <strong>${m.name || m.id}</strong>
+          <span class="muted">${m.frames} frames at ${m.fps} fps${m.loop ? `, loops (seam ${detail.seam}°)` : ''} · ${detail.where}</span>
+        </div>
+        <span class="muted">From ${m.source.kind}${m.source.file ? ` ${m.source.file}` : ''}${m.source.license ? `: ${m.source.license}` : ''}</span>
+        <div class="row" style="align-items:flex-start;gap:16px;flex-wrap:wrap">
+          <${Mannequin} motion=${m} pitch=${pitch} />
+          <div class="stack" style="min-width:300px">
+            <label class="row">Camera pitch <input type="range" min="0" max="80" value=${pitch} onInput=${e => setPitch(Number(e.target.value))} /> ${pitch}°</label>
+            <span class="muted">Contacts: left ${JSON.stringify(m.contacts.leftFoot)}, right ${JSON.stringify(m.contacts.rightFoot)}</span>
+            <${Editor} m=${m} where=${detail.where === 'both' ? 'project' : detail.where} setError=${setError} onSaved=${(r, msg) => (setMessage(msg), setSel(r.motion.id), setDetail({ ...detail, motion: r.motion }), load())} />
+          </div>
+        </div>
+        <div class="row">
+          <label class="row">On a character
+            <select value=${character} onChange=${e => setCharacter(e.target.value)}>
+              <option value="">(choose one with rest poses)</option>
+              ${chars.map(c => html`<option value=${c.id}>${c.id}</option>`)}
+            </select>
+          </label>
+        </div>
+        ${char && html`<${OnCharacter} motionId=${m.id} character=${char} key=${`${m.id}/${char.id}`} />`}
+      </div>`}
+    </div>
+  `;
+}

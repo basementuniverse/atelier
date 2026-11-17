@@ -41,7 +41,7 @@ Check that `.env` is **not** in the commit (`git ls-files | grep env` should lis
 cd ~/Projects/atelier
 npm install      # installs dependencies and builds dist/ (the "prepare" script)
 npm run prepare  # only if ignore-scripts=true or for some other reason the "prepare" script wasn't run automatically
-npm test         # 427 tests, no network needed
+npm test         # 453 tests, no network needed
 npm link         # puts the `atelier` command on your PATH
 atelier          # prints help
 ```
@@ -134,6 +134,8 @@ fal has no balance endpoint for keys, so `atelier balance` shows a note instead 
 
 ### 4f. Optional settings
 
+- `ATELIER_LIBRARY_DIR=/path/to/library`: where the motion library shared by every game lives (Phase 8). Default `~/.local/share/atelier/library` (or `$XDG_DATA_HOME/atelier/library`). Motions are in its `motions/` folder, one JSON file each; back it up, or keep it in a private repo, since it's yours across games.
+- `ffmpeg` on the PATH (or `ATELIER_FFMPEG=/path/to/ffmpeg`): optional. With it, the mannequin videos `animate_transfer_motion { motion }` sends Ludo are MP4; without it they're animated GIFs. `sudo apt install ffmpeg` on Ubuntu.
 - `ATELIER_GAME_COMPONENTS=/home/gordon/Projects/game-components`: preview pages fall back to these `build/` files when a game has no `node_modules` copy of the packages.
 
 ### 4g. Checking balances
@@ -319,6 +321,17 @@ Making the model is the only paid step (about $0.30 on fal). Take an asset whose
 2. `model_fit_view` (free) finds the pitch, turn and scale the still was drawn at. The overlay shows the source in red, the render in blue and where they agree in white.
 3. `generate_rotation { method: 'model', directionPreset: 'yaw-32' }` (free) renders every direction with one scale and normalises them. Give the asset room under its pivot first: the model's ground point is the pivot, and its near side reaches below it.
 4. Open the **Model** page from the asset page to orbit the model, set its front, see every direction, nudge the fit, or build a model from boxes. [The guide](guide/11-models.md) has the rest.
+
+### 7i. 3D motions (Phase 8)
+
+Importing and editing motions is free. Download a motion file (a BVH from the CMU mocap library, an FBX from Mixamo exported "without skin", a GLB or a VRMA) and ask:
+
+> Using Atelier: import `~/Downloads/Sword And Shield Slash.fbx` into the motion library as `slash`, show it to me, then draw it on `hero` in all directions with animate_from_skeleton.
+
+1. `motion_import` recognises the rig (Mixamo here), turns it to VRM's humanoid bones, finds its foot contacts and returns a sheet of a mannequin playing it. Mixamo files are marked not redistributable.
+2. `skeleton_render_guides { motion: 'slash' }` (free) shows it on `hero`'s own rest poses first.
+3. `animate_from_skeleton { motion: 'slash' }` draws it with PixelLab, as for a skeleton motion. The motion is copied into the game's `art/motions/`.
+4. The **Motions** page in the web app lists the library, plays a motion on a mannequin and on any posed character, edits it, and takes dropped files.
 
 ## 8. Use the export in the game
 

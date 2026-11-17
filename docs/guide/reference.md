@@ -37,9 +37,9 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `generate_model` | A 3D model (GLB) of an asset from its still: fal (TRELLIS.2, Hunyuan3D, SAM 3D) or Ludo (`prop`, `hero`) | `from`, `animation`, `image`, `backImage` (Ludo prop), `provider`, `model` |
 | `animate_from_prompt` | Animates a character or still | `animation`, `action` or `template`, `frames`, `fps`, `mode`, `directions` |
 | `animate_from_keyframes` | Interpolates between up to 3 key poses (Ludo) | `animation`, `direction`, `initial`, `middle`, `final` |
-| `animate_transfer_motion` | Puts a named motion, or a video's, on a character (Ludo) | `animation`, `preset` or `video`, `directions`, `frames`, `duration`, `fps`, `mode`, `prompt`, `model` |
+| `animate_transfer_motion` | Puts a named motion, a video's, or a 3D motion played by a mannequin on a character (Ludo) | `animation`, `preset`, `video` or `motion`, `videoFormat`, `directions`, `frames`, `duration`, `fps`, `mode`, `prompt`, `model` |
 | `motion_presets` | Lists Ludo's named motions, free | `search`, `limit` |
-| `animate_from_skeleton` | Draws a skeleton's motion on a character (PixelLab) | `animation`, `as`, `skeletonId`, `directions`, `frames`, `fps`, `mode`, `templateId` |
+| `animate_from_skeleton` | Draws a skeleton's motion, or a 3D motion, on a character (PixelLab) | `animation` or `motion`, `as`, `skeletonId`, `directions`, `frames`, `fps`, `mode`, `templateId` |
 | `skeleton_estimate` | Finds a character's joints (0.1 generations a direction with `method: pixellab`; `method: fit` is free) | `skeletonId`, `animation`, `directions`, `method` |
 | `edit_image` | Edits one frame from an instruction. With `paintover`, redraws rough paint laid over the frame cleanly in its style | `animation`, `direction`, `frame`, `prompt`, `mask`, `paintover`, `grow`, `reference`, `n` |
 | `remove_background` | Makes backgrounds transparent | `animation`, `direction` |
@@ -60,9 +60,21 @@ Every paid tool takes `provider` (to override routing) and `timeoutSec`.
 | --- | --- | --- |
 | `skeleton_create` | Makes a skeleton with motion templates, or adds templates to one | `id`, `templates`: `walk-8`, `run-6`, `idle` |
 | `skeleton_animate` | Adds or changes a motion | `animation`, `template`, `keys`, `tracks`, `poses`, `easing`, `frames`, `duration`, `mode`, `contacts`, `groundLock` |
-| `skeleton_render_guides` | Draws a motion frame by frame, or lays it on the frames that came back | `animation`, `assetId`, `directions`, `frames`, `over`: `rest`, `raw`, `none` |
+| `skeleton_render_guides` | Draws a motion frame by frame, or lays it on the frames that came back | `animation` or `motion`, `assetId`, `directions`, `frames`, `over`: `rest`, `raw`, `none` |
 
 See [Skeletons](8-skeletons.md). `skeleton_estimate` and `animate_from_skeleton` are under Generating.
+
+## 3D motions
+
+| Tool | Does | Key parameters |
+| --- | --- | --- |
+| `motion_list` | The game's and the library's motions, with length, tags, source and licence (free) | `where`, `tag`, `search` |
+| `motion_get` | One motion's details and a mannequin playing it from four directions (free) | `id`, `assetId` (that character's body), `directions`, `frames` |
+| `motion_import` | A file (free: BVH, FBX, GLB, VRMA, SMPL), Meshy's library (paid, through fal) or a skeleton's motion, as a 3D motion | `file`, `meshy`, `fromSkeleton`, `id`, `into` (`library` \| `project`), `clip`, `boneMap`, `inPlace`, `tags`, `license`, `redistributable`, `up` |
+| `motion_edit` | Trims, loops, mirrors, turns, speeds up or resamples a motion (free) | `id`, `trim`, `loop`, `mirror`, `turn`, `speed`, `fps`, `inPlace`, `newId`, `saveAs`, `tags` |
+| `body_estimate` | A character's 3D body, which 3D motions move: from its rest poses (free) or SAM 3D Body (paid) | `assetId`, `method` |
+
+See [3D motions](12-motions.md). `animate_from_skeleton`, `skeleton_render_guides`, `animate_transfer_motion` and `export_cutout` take 3D motions too.
 
 ## Importing and cutting out (free)
 
@@ -161,7 +173,7 @@ Tasks are written in the web app; Claude works through them. See [The task queue
 | Tool | Does |
 | --- | --- |
 | `export_asset` | Sheet, content list and preview page for one asset |
-| `export_cutout` | A character as parts on bones, with motions baked for `CutoutSprite` (`animations`, `directions`, `overlap`, `samples`, `remove`); `export_asset` repeats it |
+| `export_cutout` | A character as parts on bones, with motions baked for `CutoutSprite` (`animations`, which can include 3D motions, `directions`, `overlap`, `samples`, `remove`); `export_asset` repeats it |
 | `export_project` | Every asset, plus a combined `exports/content.json` (`onlyApproved`) |
 
 ## Frame references
@@ -222,6 +234,8 @@ art/assets/<id>/candidates/<genId>/   variations
 art/assets/<id>/layers/<genId>/       decompose_layers output
 art/assets/<id>/depth/                normal_map depth, kept by frame hash
 art/assets/<id>/models/               3D models: generate_model's GLBs and the box editor's
+art/motions/<id>.json                 3D motions this game uses (copied from the library when first used)
+~/.local/share/atelier/library/motions/  the motion library shared by every game ($ATELIER_LIBRARY_DIR)
 art/assets/<id>/masks/                masks from the mask painter
 art/assets/<id>/guides/<anim>/<dir>/  skeletons drawn per frame
 art/assets/<id>/sources/<genId>/      raw provider requests and responses (gitignored)

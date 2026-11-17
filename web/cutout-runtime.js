@@ -103,7 +103,12 @@ export class CutoutSprite {
     context.scale(flipped ? -scale : scale, scale);
     // a flip turns about the middle of the origin's pixel column, as Atelier's mirrored frames do
     if (flipped) context.translate(-1, 0);
-    for (const part of this.rig.directions[this.source].parts) {
+    // a 3D motion carries each part's depth: draw the furthest first (a stable sort keeps the cut order for ties)
+    let parts = this.rig.directions[this.source].parts;
+    if (values && parts.some(p => values[`${p.bone}.depth`] !== undefined)) {
+      parts = [...parts].sort((a, b) => (values[`${a.bone}.depth`] ?? 0) - (values[`${b.bone}.depth`] ?? 0));
+    }
+    for (const part of parts) {
       const at = this.bone(part, values);
       context.save();
       context.translate(at.x, at.y);

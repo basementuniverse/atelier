@@ -46,8 +46,12 @@ import { decomposeLayers, extractObjects, layerSheet, listLayerSets } from '../c
 import { createReference, extractReference, generateReference, referenceSheet } from '../core/refsheets.js';
 import { isReferenceKind, referenceImages, resolveRef } from '../core/references.js';
 import { generateTileset, importTileSheet } from '../core/tiles.js';
-import { animateFromSkeleton, createSkeleton, estimateRest, renderGuides, restSheet, setMotion } from '../core/rig.js';
-import { MOTION_TEMPLATE_NAMES, type MotionTemplate } from '../core/skeleton.js';
+import { animateFromSkeleton, cameraPitch, createSkeleton, estimateRest, renderGuides, resolveSkeleton, restSheet, setMotion } from '../core/rig.js';
+import { editStoredMotion, getMotion, hasMotion, libraryDir, listMotions, motionFrom2D, saveMotion, seamError, summarise, type MotionSummary } from '../core/motions.js';
+import { estimateBodyFromRest, estimateBodySam3d, importMeshy, importMotionFile } from '../core/motionImport.js';
+import { bodyOf } from '../core/motion3d.js';
+import { motionSheet } from '../core/mannequin.js';
+import { MOTION_TEMPLATE_NAMES, humanoid, type MotionTemplate } from '../core/skeleton.js';
 import { collisionForExport, collisionPreview, computeCollision, paletteSwapAsset, setEffect } from '../core/effects.js';
 import { setCutout } from '../core/cutout.js';
 import { setNormalMap } from '../core/normals.js';
@@ -144,6 +148,8 @@ Reference images are assets of kind 'reference' (art direction, never exported):
 
 3D models (Phase 7): generate_model (paid) makes a GLB of an asset from its still; model_fit_view (free) finds the view the still was drawn at; generate_rotation { method: 'model' } renders any number of directions (directionPreset compass-16 or yaw-32) at the game's camera (style.view) with one scale; human_model opens the Model page.
 
+3D motions (Phase 8): motion_list shows the game's and the shared library's (walks, attacks…); motion_import brings files (BVH, FBX, GLB, VRMA, SMPL) or Meshy's library in; animate_from_skeleton { motion }, skeleton_render_guides { motion }, export_cutout and animate_transfer_motion { motion } use them in any direction.
+
 Human steps (human_pick, human_review, human_mask, human_pose, human_annotate, human_model) return a URL at once: give it to the user, open it in the browser, then job_wait. To show the user something on the frames, draw it with annotate_frames.
 
 The task queue: the user writes tasks in the web app (Queue page) for you to do later. When asked to "complete queued tasks" (the complete-queued-tasks prompt has the full protocol): task_list (with the user's budgetUsd if they gave one), then for each ready task in order: task_claim, task_get (look at the images: they show what the user saw), do the work with the normal tools, normalise and QA, then task_complete with a summary. Policy "candidates": stop at a human_pick and complete with it. Policy "plan": spend nothing, task_update { plan }. A task's paint-over goes to edit_image { paintover } on its paintoverAt frame (its mask, if any, as mask); a brief's references and styleReferences go to generation as references and styleReferences. Need an answer? task_update { block: "<question>" } and move on: don't ask in chat mid-run. Never rewrite a task's instructions; write in its thread.`;
@@ -164,7 +170,7 @@ function queuePrompt(args: { budgetUsd?: string; assetId?: string; limit?: strin
    - task_claim, then task_get. Look at every image: the annotations are numbered to match their notes, the mask shows what may change, the paint-over shows what the user wants.
    - Do the work with the normal tools, then normalise_frames and qa_report for what changed. Finish with task_complete and a short summary of what you did and anything the user should check.
    - Masks and paint-overs are on raw frames (maskAt, paintoverAt). A paint-over: edit_image { paintover, mask if there is one } on that frame, with the instructions as the prompt; other frames in the scope get the same change by edit_image with the paint-over's result as reference, or by regenerating them. Annotations are on the scope's stage; their numbers match their notes.
-   - A brief: the asset exists already. Draw it (generate_character, or generate_image for a prop) with the task's references as references and styleReferences as styleReferences (an asset with its own references, ref: ids picked in the brief, uses them when a call passes none: pass both when the task has references too), then each animation in brief.animations (animate_from_skeleton for one with a motion, else animate_from_prompt with its frames and beats), at its fps.
+   - A brief: the asset exists already. Draw it (generate_character, or generate_image for a prop) with the task's references as references and styleReferences as styleReferences (an asset with its own references, ref: ids picked in the brief, uses them when a call passes none: pass both when the task has references too), then each animation in brief.animations (animate_from_skeleton for one with a motion: { animation } for a skeleton motion, { motion } for a 3D one from motion_list; else animate_from_prompt with its frames and beats), at its fps.
    - A reference task: it's on a reference or a scene (mockup). Cut out what its boxes or mask show with reference_extract { taskId } into a new reference with a clear description (cleanup "redraw" when the cut is cluttered or partly hidden), then reference_generate what the instructions ask for (variations, a turnaround, poses). Name new references after what they show. Note their ref: ids in the summary.
    - A pose task: the joints were changed in the web app. Redraw the animations in scope with animate_from_skeleton, then skeleton QA.
    - Policy "candidates": generate variations, create a human_pick for them, and task_complete without waiting for the pick.
@@ -1058,12 +1064,14 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Animate from a motion preset (Ludo)',
       description:
-        "Put a named motion (motion_presets), or the motion of a video, on a character, from each direction's still: the same motion for every painted character, which is the painted route for what animate_from_skeleton does for PixelLab. One job per direction that isn't flipped, about 2 credits a second with the forge model, so 5 credits for a 2.5 s walk. Ludo chooses the frame count and length, often shorter than asked; keep the count, and fps is set from the length that comes back unless you give one. Look at the sheet: it warns about a loop Ludo flags and about a black silhouette, which a poor still can cause. Frames are fitted as one set to the size of the still, so the bob stays and normalise_frames lines them up. Writes raw/<animation>/; then normalise_frames and qa_walk_cycle.",
+        "Put a named motion (motion_presets), the motion of a video, or a 3D motion (motion_list, played by a mannequin) on a character, from each direction's still: the same motion for every painted character, which is the painted route for what animate_from_skeleton does for PixelLab. One job per direction that isn't flipped, about 2 credits a second with the forge model, so 5 credits for a 2.5 s walk. Ludo chooses the frame count and length, often shorter than asked; keep the count, and fps is set from the length that comes back unless you give one. Look at the sheet: it warns about a loop Ludo flags and about a black silhouette, which a poor still can cause. Frames are fitted as one set to the size of the still, so the bob stays and normalise_frames lines them up. Writes raw/<animation>/; then normalise_frames and qa_walk_cycle.",
       inputSchema: {
         assetId: z.string(),
         animation: z.string().describe('Our name for it, e.g. "walk"'),
         preset: z.string().optional().describe('an id from motion_presets, e.g. "walk_forward"'),
         video: z.string().optional().describe("the URL of a clip of up to about 4 s, instead of a preset: e.g. the video_url of another animation's response, which is how one character's motion goes on to another"),
+        motion: z.string().optional().describe('a 3D motion (motion_list) instead: a mannequin with the character\'s body plays it at each direction\'s view, and that video guides the direction (sent as a data URL; untested live)'),
+        videoFormat: z.enum(['mp4', 'gif']).optional().describe('the mannequin video: mp4 (needs ffmpeg; the default when it\'s installed) or gif'),
         directions: z.array(z.string()).optional().describe("Subset of the asset's directions"),
         frames: z.number().int().optional().describe('most frames wanted (default 16; about 16 a second is the most the model manages)'),
         duration: z.number().positive().optional().describe("seconds; default the preset's own length"),
@@ -1230,11 +1238,12 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Draw a skeleton motion',
       description:
-        "Draw a motion frame by frame, as a free check before animate_from_skeleton. Left limbs are blue, right orange. With an assetId it uses the character's rest poses and saves the skeletons under guides/<animation>/<direction>/, one transparent PNG per frame, for use as references. Without one it shows a stand-in figure. over: rest (default) draws on the still, none on nothing, and raw lays the requested skeletons on the frames that came back, to check the provider followed them.",
+        "Draw a motion (a skeleton animation, or a 3D motion projected through the game's camera) frame by frame, as a free check before animate_from_skeleton. Left limbs are blue, right orange. With an assetId it uses the character's rest poses and saves the skeletons under guides/<animation>/<direction>/, one transparent PNG per frame, for use as references. Without one it shows a stand-in figure. over: rest (default) draws on the still, none on nothing, and raw lays the requested skeletons on the frames that came back, to check the provider followed them.",
       inputSchema: {
         assetId: z.string().optional(),
         skeletonId: z.string().optional(),
-        animation: z.string(),
+        animation: z.string().describe("the skeleton's animation; with motion, the name the guides are saved under (default the motion's id); with over: 'raw', the asset's animation"),
+        motion: z.string().optional().describe('a 3D motion (motion_list) instead of a skeleton animation'),
         directions: z.array(z.string()).optional(),
         frames: z.number().int().min(2).optional(),
         over: z.enum(['rest', 'raw', 'none']).optional(),
@@ -1253,14 +1262,15 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Animate from a skeleton (PixelLab)',
       description:
-        "Draw a skeleton's motion on a character, so that it follows those exact poses. Several characters can share one motion. Needs a rest pose in each direction (skeleton_estimate). Check the motion first with skeleton_render_guides: this costs generations per direction (3 frames 2, 8 frames 3, 15 frames 4). PixelLab takes about 2 to 5 minutes a direction, and a free-tier account runs one at a time, so allow up to timeoutSec 900 and expect to continue with job_wait. Directions not sent by the timeout are listed to re-run. Output is in raw/, ready for normalise_frames; contacts come from the motion.",
+        "Draw a skeleton's motion, or a 3D motion, on a character, so that it follows those exact poses. Several characters can share one motion. Needs a rest pose in each direction (skeleton_estimate). Check the motion first with skeleton_render_guides: this costs generations per direction (3 frames 2, 8 frames 3, 15 frames 4). PixelLab takes about 2 to 5 minutes a direction, and a free-tier account runs one at a time, so allow up to timeoutSec 900 and expect to continue with job_wait. Directions not sent by the timeout are listed to re-run. Output is in raw/, ready for normalise_frames; contacts come from the motion.",
       inputSchema: {
         assetId: z.string(),
-        animation: z.string().describe("the skeleton's animation"),
-        as: z.string().optional().describe('the name on the asset (default: the same)'),
+        animation: z.string().optional().describe("the skeleton's animation"),
+        motion: z.string().optional().describe("a 3D motion (motion_list: the game's own or the library's, which is copied into art/motions/) instead of a skeleton animation. Moves the character's body (body_estimate, else measured from its rest poses) through the game's camera at each direction's yaw; arms can cross the body and depth order changes mid-swing. 16 or 32 directions send PixelLab the nearest of its 8"),
+        as: z.string().optional().describe("the name on the asset (default: the animation's or the motion's)"),
         skeletonId: skeletonIdArg,
         directions: z.array(z.string()).optional().describe('default: every non-mirrored direction'),
-        frames: z.number().int().min(3).max(15).optional().describe("default: the motion's"),
+        frames: z.number().int().min(3).max(15).optional().describe("default: the skeleton motion's, or a 3D motion's length at 10 fps"),
         fps: z.number().positive().optional(),
         mode: SpriteMode.optional(),
         action: z.string().optional().describe("the motion's short label for the model, e.g. walk"),
@@ -1272,9 +1282,184 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     },
     args =>
       run(async () => {
-        const name = args.as ?? args.animation;
+        const name = args.as ?? args.motion ?? args.animation!;
         const r = await animateFromSkeleton(project, providers, args);
         return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', name) : [])];
+      })
+  );
+
+  // ---------------------------------------------------------------------------
+  // 3D motions (Phase 8)
+  // ---------------------------------------------------------------------------
+
+  const motionText = (m: MotionSummary) =>
+    `${m.id}${m.name && m.name !== m.id ? ` (${m.name})` : ''}: ${m.seconds} s, ${m.frames} frames at ${m.fps} fps${m.loop ? ', loops' : ''}${m.tags.length ? `, tags ${m.tags.join(' ')}` : ''}, ${m.where}; from ${m.source.kind}${m.source.file ? ` ${m.source.file}` : ''}${m.source.license ? ` (${m.source.license})` : ''}${m.source.redistributable ? '' : ', NOT redistributable'}`;
+
+  server.registerTool(
+    'motion_list',
+    {
+      title: 'List 3D motions',
+      description:
+        "Free. The 3D motions this game can use: its own (art/motions/) and the library shared by every game on this machine. Each with its length, whether it loops, tags, where it came from and its licence (Mixamo's mustn't be redistributed). Use one by id as motion on animate_from_skeleton, skeleton_render_guides, export_cutout or animate_transfer_motion.",
+      inputSchema: {
+        where: z.enum(['project', 'library']).optional(),
+        tag: z.string().optional(),
+        search: z.string().optional(),
+      },
+    },
+    args =>
+      run(() => {
+        const list = listMotions(project.isInitialised() ? project : undefined, args);
+        return [text(list.length ? list.map(motionText).join('\n') : `No motions${args.tag || args.search ? ' match' : ' yet'}. Import some with motion_import (BVH, FBX, GLB, VRMA or SMPL files, Meshy's library, or a skeleton's own motions). Library: ${libraryDir()}`)];
+      })
+  );
+
+  server.registerTool(
+    'motion_get',
+    {
+      title: 'Look at a 3D motion',
+      description: "Free. A motion's details (contacts, loop seam, travel) and a sheet of a mannequin playing it from four directions at the game's camera; with assetId, the mannequin has that character's body.",
+      inputSchema: {
+        id: z.string(),
+        assetId: z.string().optional(),
+        directions: z.array(z.string()).optional().describe("default s, w, n, e"),
+        frames: z.number().int().min(2).max(24).optional().describe('frames shown across the clip (default 8)'),
+      },
+    },
+    args =>
+      run(async () => {
+        const { motion, where } = getMotion(project.isInitialised() ? project : undefined, args.id);
+        const body = args.assetId ? bodyOf(project, project.asset(args.assetId), cameraPitch(project)) : undefined;
+        const sheet = await motionSheet(motion, { body, pitch: project.isInitialised() ? cameraPitch(project) : 30, directions: args.directions, count: args.frames });
+        const lines = [
+          motionText(summarise(motion, where)),
+          `Contacts: left foot ${JSON.stringify(motion.contacts.leftFoot)}, right foot ${JSON.stringify(motion.contacts.rightFoot)}`,
+          motion.loop ? `Loop seam: ${seamError(motion)}° (the largest bone turn from the last frame to the first)` : 'Not a loop (motion_edit { loop } cross-fades one)',
+          motion.root.travel ? `Travel taken out: ${motion.root.travel.map(v => Math.round(v * 100) / 100).join(', ')} hip heights` : 'Not in place',
+          `Bones: ${Object.keys(motion.rotations).join(', ')}`,
+        ];
+        return [text(lines.join('\n')), image(sheet)];
+      })
+  );
+
+  server.registerTool(
+    'motion_import',
+    {
+      title: 'Import 3D motions',
+      description:
+        "Bring a motion in as VRM humanoid rotations, into the library (shared by every game; default) or this game's art/motions/. Free from a file: BVH (any channel order; CMU, Rokoko…), FBX (Mixamo, Unity…), GLB/glTF, VRMA, or SMPL/SMPL-H parameters (.npz like AMASS's, or HY-Motion's). Rigs are recognised by their bone names (Mixamo, CMU, Unreal, SMPL, Unity/VRM), else by keywords; pass boneMap for others. On the way in it's turned to face +Z, its travel is taken out (inPlace) and its foot contacts are found. Mixamo files are marked not redistributable. Or meshy: up to 10 of Meshy's library ids (0–696), paid through fal ($0.20 to rig the stock mannequin plus $0.12 a clip), each saved as meshy-<id>. Or fromSkeleton: a skeleton's side-view motion made 3D (free), so it joins the library. Returns the motion and its sheet.",
+      inputSchema: {
+        file: z.string().optional().describe('relative to the project root, or absolute'),
+        meshy: z.array(z.number().int().min(0).max(696)).max(10).optional(),
+        fromSkeleton: z.object({ animation: z.string(), skeletonId: z.string().optional() }).optional(),
+        id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional().describe("default: from the clip's or the file's name"),
+        name: z.string().optional(),
+        into: z.enum(['library', 'project']).optional(),
+        clip: z.union([z.string(), z.number().int().nonnegative()]).optional().describe('which animation of a file with several'),
+        fps: z.number().positive().optional().describe('samples a second for FBX and glTF (default 30)'),
+        boneMap: z.record(z.string(), z.string()).optional().describe('their bone name → VRM bone (hips, spine, chest, upperChest, neck, head, leftShoulder, leftUpperArm, leftLowerArm, leftHand, leftUpperLeg, leftLowerLeg, leftFoot, leftToes, and right…)'),
+        inPlace: z.boolean().optional(),
+        face: z.boolean().optional().describe('turn it to face +Z (default true)'),
+        tags: z.array(z.string()).optional(),
+        license: z.string().optional(),
+        redistributable: z.boolean().optional(),
+        up: z.enum(['auto', 'y', 'z']).optional().describe('SMPL: which way is up in the capture'),
+        overwrite: z.boolean().optional(),
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const target = args.into === 'project' ? project : project.isInitialised() ? project : undefined;
+        if ([args.file, args.meshy, args.fromSkeleton].filter(Boolean).length !== 1) throw new Error('Give one of file, meshy or fromSkeleton.');
+        if (args.meshy) {
+          const r = await importMeshy(project, providers, { actionIds: args.meshy, into: args.into, timeoutSec: args.timeoutSec });
+          return [text(opSummary(r))];
+        }
+        let summary: MotionSummary;
+        const notes: string[] = [];
+        if (args.fromSkeleton) {
+          const skeleton = resolveSkeleton(project, undefined, args.fromSkeleton.skeletonId);
+          const animation = skeleton.animations[args.fromSkeleton.animation];
+          if (!animation) throw new Error(`Skeleton "${skeleton.id}" has no animation "${args.fromSkeleton.animation}"`);
+          const motion = motionFrom2D(skeleton, args.id ?? args.fromSkeleton.animation, animation);
+          const into = args.into ?? 'library';
+          if (!args.overwrite && hasMotion(into === 'project' ? project : undefined, motion.id) === into) throw new Error(`A motion "${motion.id}" is already in the ${into}. Pass another id, or overwrite: true.`);
+          saveMotion(target, { ...motion, ...(args.name ? { name: args.name } : {}), tags: [...motion.tags, ...(args.tags ?? [])] }, into);
+          summary = summarise(motion, into);
+        } else {
+          const r = await importMotionFile(target, { ...args, file: args.file });
+          summary = r.motion;
+          notes.push(`Rig: ${r.rig}.`, ...r.notes);
+        }
+        const { motion } = getMotion(target, summary.id);
+        const sheet = await motionSheet(motion, { pitch: project.isInitialised() ? cameraPitch(project) : 30 });
+        return [text([`Imported ${motionText(summary)}`, ...notes].join('\n')), image(sheet)];
+      })
+  );
+
+  server.registerTool(
+    'motion_edit',
+    {
+      title: 'Edit a 3D motion',
+      description:
+        "Free. Change a motion where it is (the game's copy if it has one, else the library's): trim to frames, loop (cross-fade that many frames of the end into the start; the result reports the seam before and after), mirror (left ↔ right), turn (degrees, or 'front' to face +Z), speed (play faster or slower), fps (resample, keeping the length), inPlace, rename (newId), name and tags. saveAs writes the result as a new motion instead. Contacts are found again after anything that moves frames. Returns its sheet.",
+      inputSchema: {
+        id: z.string(),
+        where: z.enum(['project', 'library']).optional(),
+        trim: z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]).optional().describe('[first, last] frames, 0-based, inclusive'),
+        loop: z.union([z.number().int().nonnegative(), z.boolean()]).optional(),
+        mirror: z.boolean().optional(),
+        turn: z.union([z.number(), z.literal('front')]).optional(),
+        speed: z.number().positive().optional(),
+        fps: z.number().positive().optional(),
+        inPlace: z.boolean().optional(),
+        newId: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional(),
+        saveAs: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional(),
+        name: z.string().optional(),
+        tags: z.array(z.string()).optional(),
+        addTags: z.array(z.string()).optional(),
+        removeTags: z.array(z.string()).optional(),
+      },
+    },
+    args =>
+      run(async () => {
+        const r = editStoredMotion(project.isInitialised() ? project : undefined, args);
+        const sheet = await motionSheet(r.motion, { pitch: project.isInitialised() ? cameraPitch(project) : 30 });
+        return [text([`${r.motion.id} (${r.where}): ${r.notes.join('; ') || 'nothing changed'}.`].join('\n')), image(sheet)];
+      })
+  );
+
+  server.registerTool(
+    'body_estimate',
+    {
+      title: "Measure a character's 3D body",
+      description:
+        "A character's body in 3D (asset.rig.body), which 3D motions move: limb lengths and shoulder and hip widths in the pixels of its stills. method 'rest' (default, free) measures it from its rest poses (skeleton_estimate or human_pose), undoing the camera's pitch; 3D motions do this anyway when there's no body. method 'sam3d' (about $0.02 on fal) measures its proportions with SAM 3D Body from one still, scaled to the rest poses' size. Returns the body and a mannequin with it.",
+      inputSchema: {
+        assetId: z.string(),
+        method: z.enum(['rest', 'sam3d']).optional(),
+        direction: z.string().optional().describe("sam3d: the still to measure (default 's')"),
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const lines: string[] = [];
+        if (args.method === 'sam3d') {
+          const r = await estimateBodySam3d(project, providers, args);
+          lines.push(opSummary(r));
+          if (r.pending.length) return [text(lines.join('\n'))];
+        } else estimateBodyFromRest(project, args.assetId);
+        const body = project.asset(args.assetId).rig?.body;
+        if (!body) return [text(lines.join('\n') || 'No body was measured.')];
+        const len = (b: string) => Math.round(Math.hypot(...body.offsets[b]) * 10) / 10;
+        lines.push(
+          `Body (${body.source}, from ${body.from.join(', ')}): hips ${body.hipHeight} px up; thigh ${len('leftLowerLeg')}, shin ${len('leftFoot')}, upper arm ${len('leftLowerArm')}, forearm ${len('leftHand')}; shoulders ${Math.round((body.offsets.leftUpperArm[0] + body.offsets.leftShoulder[0]) * 20) / 10} wide, hips ${Math.round(body.offsets.leftUpperLeg[0] * 20) / 10}.`
+        );
+        const stand = motionFrom2D(humanoid('humanoid'), 'stand', { duration: 0.2, frames: 2, mode: 'repeat', groundLock: true, tracks: {} });
+        const sheet = await motionSheet(stand, { body, pitch: cameraPitch(project), count: 1, directions: ['s', 'w', 'se'], title: `${args.assetId}: body` });
+        return [text(lines.join('\n')), image(sheet)];
       })
   );
 
@@ -2022,7 +2207,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         "Cut a character's still into parts on its bones and bake the skeleton's motions for every direction, so the game moves the parts at runtime instead of playing frames: smaller, smooth at any speed, and a motion can be changed without redrawing. Needs rest poses (skeleton_estimate or human_pose) and normalised stills. Writes <id>-cutout.png, adds <id>-cutout-sheet, -atlas and <id>-cutout to the asset's content list, copies exports/cutout-runtime.js (CutoutSprite plays it with MultiAnimation from @basementuniverse/animation), and shows the result in the preview page. Stored on the asset, so export_asset repeats it. Returns a sheet: the parts in colours, the rest pose, and the first motion. Works best on larger sprites and painted styles: rotating 1 px outlines breaks them up at small pixel-art sizes.",
       inputSchema: {
         assetId: z.string(),
-        animations: z.array(z.string()).optional().describe("the skeleton's animations to bake (default: all of them)"),
+        animations: z.array(z.string()).optional().describe("the skeleton's animations to bake (default: all of them); 3D motion ids too, whose parts then carry a depth track so near and far limbs swap as they swing"),
         directions: z.array(z.string()).optional().describe('default: all of the asset\'s; flipped ones reuse their source'),
         overlap: z.number().int().nonnegative().optional().describe('px each part keeps around its joints, so bent limbs leave no gap (default canvas height / 32)'),
         samples: z.number().int().min(1).max(8).optional().describe('stops per frame of a motion (default 2)'),

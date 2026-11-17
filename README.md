@@ -2,7 +2,7 @@
 
 A local MCP server for producing 2D game art with AI. It owns everything that makes the art belong to *your* game: the style guide, the asset records, frame normalisation, QA and export to the `@basementuniverse` packages. Image generation is delegated to providers: PixelLab for pixel art, Ludo for painted and pre-rendered styles, and OpenAI as a fallback. Atelier routes each call by the style guide's `render` and records every call's cost.
 
-> **Status: Phases 0–4 complete; Phases 5–7 built.** PixelLab, Ludo, OpenAI and Replicate have run live, and exports have played in a real game. Phase 0 built PixelLab characters and animations, local import, normalisation, contact sheets, export and preview. Phase 1 added:
+> **Status: Phases 0–4 complete; Phases 5–8 built.** PixelLab, Ludo, OpenAI and Replicate have run live, and exports have played in a real game. Phase 0 built PixelLab characters and animations, local import, normalisation, contact sheets, export and preview. Phase 1 added:
 >
 > - Ludo and OpenAI adapters, and routing between providers;
 > - a SQLite job queue, budgets and a cost ledger;
@@ -25,11 +25,13 @@ A local MCP server for producing 2D game art with AI. It owns everything that ma
 > Phase 5 added the task queue (work written in the web app for Claude to do later, within a budget), Phase 6 visual tasks (marks, masks and paint-overs on frames, before/after review with one-click revert), and reference images (cut-outs, variations, turnarounds and poses).
 >
 > Phase 7 adds 3D models of assets: the game's camera as numbers (`style.view`), image → 3D through fal (TRELLIS.2, Hunyuan3D, SAM 3D) or Ludo, fitting a model to the view its sprite was drawn at, rendering any number of directions (16, 32) with one scale and footprint, normals from the model, and a Model page with a box editor. Renders come from one deterministic software renderer shared by the tools and the web app. fal hasn't been run live yet.
+>
+> Phase 8 adds 3D motions: a motion library shared by every game, imported from BVH, FBX, GLB, VRMA, SMPL or Meshy's library and retargeted to VRM humanoid bones, then drawn on any character in any direction (PixelLab keypoints with depth order, cut-outs, or a mannequin video for Ludo), with a Motions page to preview and edit them.
 
 **Documentation:**
 
 - **[docs/SETUP.md](docs/SETUP.md)**: step-by-step installation, API keys (PixelLab, Ludo, OpenAI, Replicate, fal), connecting to Claude, first run.
-- **[docs/guide/](docs/guide/README.md)**: **start here to learn Atelier.** Tutorials and recipes with example prompts: art direction, characters, props and mockups, tilesets, effects, review and export, skeletons, the task queue, references and 3D models.
+- **[docs/guide/](docs/guide/README.md)**: **start here to learn Atelier.** Tutorials and recipes with example prompts: art direction, characters, props and mockups, tilesets, effects, review and export, skeletons, the task queue, references, 3D models and 3D motions.
 - **[docs/SPEC.md](docs/SPEC.md)**: architecture, data model, provider notes, roadmap.
 
 ## Setup

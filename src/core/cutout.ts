@@ -2,7 +2,8 @@ import type { Project } from './project.js';
 import type { AssetRecord, RestPose, Skeleton, SkeletonAnimation } from './schema.js';
 import { directionsToGenerate } from './directions.js';
 import { convexHull } from './effects.js';
-import { cameraPitch, resolveSkeleton, stillOf } from './rig.js';
+import { cameraPitch, resolveMotion, resolveSkeleton, stillOf, type ResolvedMotion } from './rig.js';
+import { hasMotion } from './motions.js';
 import { boneEnds, facingOf, poseAt, posedJoints, type BoneEnds, type Camera, type Joints, type Point } from './skeleton.js';
 import { alphaBBox, blank, decode, encode, type Rgba } from '../image/raw.js';
 import { contactSheet, type ContactRow } from '../image/sheet.js';
@@ -422,12 +423,19 @@ function track(samples: { progress: number; value: number }[], tolerance: number
 const REPEAT: Record<SkeletonAnimation['mode'], string> = { repeat: 'loop', 'play-once-and-stop': 'once', 'play-once-and-reset': 'once' };
 
 /** A motion in one direction, as options for `new MultiAnimation(...)`: x, y, rotation and scale per bone */
-export function bakeMotion(skeleton: Skeleton, motion: SkeletonAnimation, rest: Joints, camera: Camera, parts: Layout[], origin: Point, samples: number) {
+export function bakeMotion(skeleton: Skeleton, motion: SkeletonAnimation | ResolvedMotion, rest: Joints, camera: Camera, parts: Layout[], origin: Point, samples: number) {
+  const resolved = 'at' in motion ? motion : undefined;
   const count = Math.max(2, motion.frames * samples);
   const frames = Array.from({ length: count + 1 }, (_, i) => {
     const progress = i / count;
-    return { progress, ends: boneEnds(skeleton, posedJoints(skeleton, rest, camera, poseAt(skeleton, motion, progress), { groundLock: motion.groundLock })) };
+    const joints = resolved ? resolved.at(rest, camera, progress) : posedJoints(skeleton, rest, camera, poseAt(skeleton, motion as SkeletonAnimation, progress), { groundLock: (motion as SkeletonAnimation).groundLock });
+    return { progress, joints, ends: boneEnds(skeleton, joints) };
   });
+  // a 3D motion swings limbs in front of the body and behind it: each part's depth, so the runtime can draw them in order
+  const depthOf = (joints: Joints, bone: string) => {
+    const labels = Object.entries(skeleton.keypointMap.pixellab ?? {}).filter(([, ref]) => ref.split('@')[0] === bone).map(([label]) => joints[label]?.z).filter((z): z is number => z !== undefined);
+    return labels.length ? labels.reduce((a, b) => a + b, 0) / labels.length : undefined;
+  };
   const options: Record<string, unknown> = {
     _default: { mode: 'auto', repeat: REPEAT[motion.mode], repeats: 0, duration: motion.duration, interpolationFunction: 'linear' },
   };
@@ -448,6 +456,10 @@ export function bakeMotion(skeleton: Skeleton, motion: SkeletonAnimation, rest: 
     options[`${part.bone}.y`] = track(series(m => m.y), 0.02);
     options[`${part.bone}.rotation`] = track(series(m => m.rotation), 0.002);
     options[`${part.bone}.scale`] = track(series(m => m.scale), 0.003);
+    if (resolved?.kind === '3d') {
+      const depths = frames.map(f => depthOf(f.joints, part.bone));
+      if (depths.every(d => d !== undefined)) options[`${part.bone}.depth`] = track(frames.map((f, i) => ({ progress: round(f.progress), value: round(depths[i]!) })), 0.05);
+    }
   }
   return options;
 }
@@ -581,9 +593,13 @@ function canvasStill(project: Project, asset: AssetRecord, animation: string, di
 export async function buildCutout(project: Project, asset: AssetRecord, opts: Omit<CutoutOptions, 'assetId'>): Promise<CutoutBuild> {
   const skeleton = resolveSkeleton(project, asset);
   const names = opts.animations ?? Object.keys(skeleton.animations);
-  const missing = names.filter(n => !skeleton.animations[n]);
-  if (missing.length) throw new Error(`Skeleton "${skeleton.id}" has no animation ${missing.join(', ')}.`);
+  // a name that isn't the skeleton's is a 3D motion (Phase 8)
+  const missing = names.filter(n => !skeleton.animations[n] && !hasMotion(project, n));
+  if (missing.length) throw new Error(`Skeleton "${skeleton.id}" has no animation ${missing.join(', ')}, and there's no 3D motion of that name.`);
   if (!names.length) throw new Error(`Skeleton "${skeleton.id}" has no animations. Add one with skeleton_animate.`);
+  const resolved = Object.fromEntries(
+    names.map(n => [n, skeleton.animations[n] ? resolveMotion(project, asset, { skeletonId: skeleton.id, animation: n }) : resolveMotion(project, asset, { motion: n })])
+  );
   const pitch = cameraPitch(project);
   const samples = opts.samples ?? 2;
   const overlap = opts.overlap ?? Math.max(1, Math.round(asset.canvas.height / 32));
@@ -596,8 +612,8 @@ export async function buildCutout(project: Project, asset: AssetRecord, opts: Om
   const directions: CutoutRig['directions'] = {};
   const animations: CutoutRig['animations'] = Object.fromEntries(
     names.map(name => {
-      const { duration, mode, contacts, frames } = skeleton.animations[name];
-      return [name, { duration, mode, contacts, frames, directions: {} }];
+      const m = resolved[name];
+      return [name, { duration: m.duration, mode: m.mode, contacts: m.contactsFor(m.frames), frames: m.frames, directions: {} }];
     })
   );
   const packed: { name: string; image: Rgba }[] = [];
@@ -640,12 +656,12 @@ export async function buildCutout(project: Project, asset: AssetRecord, opts: Om
       }),
     };
     const camera = { pitch, direction };
-    for (const name of names) animations[name].directions[direction] = bakeMotion(skeleton, skeleton.animations[name], joints, camera, parts, origin, samples);
+    for (const name of names) animations[name].directions[direction] = bakeMotion(skeleton, resolved[name], joints, camera, parts, origin, samples);
 
-    const first = skeleton.animations[names[0]];
+    const first = resolved[names[0]];
     const shown = Array.from({ length: first.frames }, (_, i) => {
       const progress = first.mode === 'repeat' ? i / first.frames : i / Math.max(1, first.frames - 1);
-      const ends = boneEnds(skeleton, posedJoints(skeleton, joints, camera, poseAt(skeleton, first, progress), { groundLock: first.groundLock }));
+      const ends = boneEnds(skeleton, first.at(joints, camera, progress));
       return compose(parts, asset.canvas, part => ({ ...ends[part.bone].start, rotation: angleOf(ends[part.bone].start, ends[part.bone].end), scale: length(ends[part.bone].start, ends[part.bone].end) / length(part.ends.start, part.ends.end) }));
     });
     rows.push({

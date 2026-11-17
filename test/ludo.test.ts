@@ -263,7 +263,7 @@ describe('animate_transfer_motion (mocked Ludo)', () => {
   it('refuses before paying: a bad preset, both sources, no still', async () => {
     const { project, providers, calls } = await character();
     await expect(animateTransferMotion(project, providers, { assetId: 'knight', animation: 'walk', preset: 'walk_nope' })).rejects.toThrow(/No preset "walk_nope"\. Close: walk_forward, walk_heavy/);
-    await expect(animateTransferMotion(project, providers, { assetId: 'knight', animation: 'walk', preset: 'walk_forward', video: 'https://x' })).rejects.toThrow(/not both/);
+    await expect(animateTransferMotion(project, providers, { assetId: 'knight', animation: 'walk', preset: 'walk_forward', video: 'https://x' })).rejects.toThrow(/Give one of/);
     await expect(animateTransferMotion(project, providers, { assetId: 'knight', animation: 'walk' })).rejects.toThrow(/preset/);
     await expect(animateTransferMotion(project, providers, { assetId: 'knight', animation: 'walk', preset: 'walk_forward', fromAnimation: 'sit' })).rejects.toThrow(/No raw\/sit\/s/);
     expect(transfers(calls)).toHaveLength(0);

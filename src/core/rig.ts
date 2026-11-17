@@ -4,9 +4,12 @@ import type { Providers } from '../providers/registry.js';
 import { isBusy, skeletonGenerations, whileBusy, type PixelLabClient, type SkeletonKeypoint } from '../providers/pixellab.js';
 import { log, type ProviderName } from './env.js';
 import type { PendingOp } from './db.js';
-import { directionsToGenerate, toProviderDirection } from './directions.js';
+import { directionsToGenerate, nearestCompass, toProviderDirection } from './directions.js';
 import { collectPending, mergeResults, runOp, type OpResult } from './pipeline.js';
 import { pitchOf } from './view.js';
+import { getMotion, spriteContacts, spriteFrames, useMotion } from './motions.js';
+import { bodyFromRest, jointsAtFrame, motionJoints3d } from './motion3d.js';
+import type { Body, Motion } from './schema.js';
 import type { Project } from './project.js';
 import type { AnimationSpec, AssetRecord, BoneTrack, Easing, RestPose, Skeleton, SkeletonAnimation } from './schema.js';
 import {
@@ -17,6 +20,8 @@ import {
   fitRest,
   humanoid,
   motionJoints,
+  poseAt,
+  posedJoints,
   templateAnimation,
   type Joints,
   type MotionTemplate,
@@ -63,6 +68,108 @@ export function resolveSkeleton(project: Project, asset?: AssetRecord, id?: stri
   const all = project.listSkeletons();
   if (all.length > 1) throw new Error(`Several skeletons exist (${all.join(', ')}): name one with skeletonId.`);
   return all.length ? project.skeleton(all[0]) : createSkeleton(project).skeleton;
+}
+
+// -----------------------------------------------------------------------------
+// Motions: a skeleton's side-view animation, or a 3D motion (Phase 8)
+// -----------------------------------------------------------------------------
+
+/** What to animate from: a skeleton animation (by name) or a 3D motion (by id) */
+export type MotionRef = { skeletonId?: string; animation?: string; motion?: string };
+
+export type ResolvedMotion = {
+  kind: '2d' | '3d';
+  /** the skeleton animation's name, or the motion's id */
+  id: string;
+  /** what's recorded as the animation's action */
+  label: string;
+  /** the skeleton whose keypoint map turns joints into bones (3D motions use the asset's, else the humanoid template) */
+  skeleton: Skeleton;
+  /** its natural sprite frame count, length and mode */
+  frames: number;
+  duration: number;
+  mode: SkeletonAnimation['mode'];
+  /** planted frames for a sprite of this many frames */
+  contactsFor(frames: number): number[] | undefined;
+  /** one set of joints per sprite frame */
+  joints(rest: Joints, camera: { pitch: number; direction: string }, frames: number): Joints[];
+  /** joints at a progress, 0 to 1 (as poseAt takes it) */
+  at(rest: Joints, camera: { pitch: number; direction: string }, progress: number): Joints;
+  /** the 3D motion, for 3D */
+  motion?: Motion;
+};
+
+/**
+ * A skeleton animation or a 3D motion, as one thing to draw from. A 3D
+ * motion moves the asset's body (asset.rig.body, else measured from its rest
+ * poses now), or, with no asset, a typical body fitted to the rest given.
+ */
+export function resolveMotion(project: Project, asset: AssetRecord | undefined, ref: MotionRef): ResolvedMotion {
+  if (ref.motion) {
+    // using a library motion copies it into the game, so the repo can reproduce what was drawn
+    const motion = asset ? useMotion(project, ref.motion) : getMotion(project, ref.motion).motion;
+    const pitch = cameraPitch(project);
+    let skeleton: Skeleton;
+    try {
+      skeleton = resolveSkeleton(project, asset, ref.skeletonId);
+    } catch {
+      skeleton = humanoid('humanoid');
+    }
+    let cached: Body | undefined;
+    const bodyFor = (rest: Joints) => {
+      if (asset?.rig?.body) return asset.rig.body;
+      if (asset?.rig && Object.keys(asset.rig.rest).length) return (cached ??= bodyFromRest(asset.rig.rest, pitch));
+      return bodyFromRest({ here: { animation: 'stand', size: { width: 1, height: 1 }, joints: rest, source: 'fit' } }, pitch);
+    };
+    const span = motion.loop ? motion.frames : Math.max(1, motion.frames - 1);
+    return {
+      kind: '3d',
+      id: motion.id,
+      label: `motion:${motion.id}`,
+      skeleton,
+      frames: spriteFrames(motion),
+      duration: span / motion.fps,
+      mode: motion.loop ? 'repeat' : 'play-once-and-stop',
+      contactsFor: frames => {
+        const c = spriteContacts(motion, frames);
+        return c.length ? c : undefined;
+      },
+      joints: (rest, camera, frames) => motionJoints3d(bodyFor(rest), motion, rest, camera, frames),
+      at: (rest, camera, progress) => jointsAtFrame(bodyFor(rest), motion, rest, camera, progress * span),
+      motion,
+    };
+  }
+  if (!ref.animation) throw new Error('Name a skeleton animation (animation) or a 3D motion (motion).');
+  const skeleton = resolveSkeleton(project, asset, ref.skeletonId);
+  const animation = motionOf(skeleton, ref.animation);
+  return {
+    kind: '2d',
+    id: ref.animation,
+    label: `skeleton:${skeleton.id}/${ref.animation}`,
+    skeleton,
+    frames: animation.frames,
+    duration: animation.duration,
+    mode: animation.mode,
+    contactsFor: frames => animation.contacts?.map(c => Math.round((c * frames) / animation.frames) % frames),
+    joints: (rest, camera, frames) => motionJoints(skeleton, animation, rest, camera, frames),
+    at: (rest, camera, progress) => posedJoints(skeleton, rest, camera, poseAt(skeleton, animation, progress), { groundLock: animation.groundLock }),
+  };
+}
+
+/** The motion an asset's animation was drawn from by animate_from_skeleton, if it was */
+export function drawnFrom(project: Project, asset: AssetRecord, animation: string): (ResolvedMotion & { pad: number }) | undefined {
+  const spec = asset.animations[animation];
+  try {
+    if (spec?.motion) return { ...resolveMotion(project, asset, { motion: spec.motion.id }), pad: spec.motion.pad };
+    if (spec?.skeleton && project.hasSkeleton(spec.skeleton.id)) {
+      const skeleton = project.skeleton(spec.skeleton.id);
+      if (!skeleton.animations[spec.skeleton.animation]) return undefined;
+      return { ...resolveMotion(project, asset, { skeletonId: spec.skeleton.id, animation: spec.skeleton.animation }), pad: spec.skeleton.pad };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 function motionOf(skeleton: Skeleton, name: string): SkeletonAnimation {
@@ -284,7 +391,10 @@ export type GuideOptions = {
   /** without one, the motion is shown on a stand-in figure */
   assetId?: string;
   skeletonId?: string;
+  /** the skeleton's animation, or (with an asset and over: 'raw') the asset's animation */
   animation: string;
+  /** a 3D motion instead of a skeleton animation (Phase 8) */
+  motion?: string;
   directions?: string[];
   frames?: number;
   /** draw over the rest still (default), the raw frames drawn from this motion, or nothing */
@@ -305,12 +415,16 @@ export async function renderGuides(project: Project, opts: GuideOptions): Promis
   const spec: AnimationSpec | undefined = asset?.animations[opts.animation];
   const over = opts.over ?? 'rest';
   if (over === 'raw' && !asset) throw new Error('over: "raw" needs an assetId.');
-  if (over === 'raw' && !spec?.skeleton) throw new Error(`"${opts.animation}" wasn't drawn from a skeleton, so there's nothing to compare it with.`);
-  const skeleton = resolveSkeleton(project, asset, opts.skeletonId ?? spec?.skeleton?.id);
-  const motion = motionOf(skeleton, spec?.skeleton?.animation ?? opts.animation);
+  if (over === 'raw' && !spec?.skeleton && !spec?.motion) throw new Error(`"${opts.animation}" wasn't drawn from a skeleton or a motion, so there's nothing to compare it with.`);
+  const motion = resolveMotion(project, asset, {
+    skeletonId: opts.skeletonId ?? spec?.skeleton?.id,
+    motion: opts.motion ?? spec?.motion?.id,
+    animation: spec?.skeleton?.animation ?? opts.animation,
+  });
   const pitch = cameraPitch(project);
   const frames = over === 'raw' ? spec!.frames : opts.frames ?? motion.frames;
-  const pad = over === 'raw' ? spec!.skeleton!.pad : 0;
+  const pad = over === 'raw' ? (spec!.skeleton?.pad ?? spec!.motion?.pad ?? 0) : 0;
+  const name = opts.motion && !asset?.animations[opts.animation] ? opts.motion : opts.animation;
   const smooth = project.styleGuide().render !== 'pixel';
   const directions = asset ? directionsToGenerate(asset, opts.directions) : opts.directions ?? (pitch === 0 ? ['right'] : ['s', 'w', 'n']);
 
@@ -322,7 +436,7 @@ export async function renderGuides(project: Project, opts: GuideOptions): Promis
     if (asset && !rest) warnings.push(`${direction}: no rest pose yet; drawn on a typical body. Run skeleton_estimate.`);
     const size = rest?.size ?? { width: STAND_IN.width, height: STAND_IN.height };
     const joints = rest?.joints ?? fitRest(STAND_IN.box, direction, pitch);
-    const poses = motionJoints(skeleton, motion, joints, { pitch, direction }, frames);
+    const poses = motion.joints(joints, { pitch, direction }, frames);
     const scale = guideScale(size.height);
     // room for limbs that leave the frame, as animate_from_skeleton gives them
     const margin = over === 'raw' ? pad : overflow(poses, size);
@@ -343,10 +457,10 @@ export async function renderGuides(project: Project, opts: GuideOptions): Promis
     rows.push({ label: direction, note: over === 'raw' ? 'requested skeleton on the frames' : `${frames} frames`, frames: drawn });
     if (asset && over !== 'raw') {
       const plain = await Promise.all(poses.map(pose => drawSkeleton(pose, framed, { scale, offset: margin })));
-      written.push(...project.writeFrames(asset.id, 'guides', opts.animation, direction, plain));
+      written.push(...project.writeFrames(asset.id, 'guides', name, direction, plain));
     }
   }
-  const sheet = await contactSheet(rows, { title: `${asset?.id ?? skeleton.id}: ${opts.animation}`, smooth });
+  const sheet = await contactSheet(rows, { title: `${asset?.id ?? motion.skeleton.id}: ${name}`, smooth });
   return { sheet, written: written.map(f => project.rel(f)), warnings };
 }
 
@@ -357,7 +471,9 @@ export async function renderGuides(project: Project, opts: GuideOptions): Promis
 export type SkeletonAnimateOptions = {
   assetId: string;
   /** the skeleton's animation */
-  animation: string;
+  animation?: string;
+  /** a 3D motion (art/motions/ or the library) instead of a skeleton animation (Phase 8) */
+  motion?: string;
   /** the name to give it on the asset (default: the same) */
   as?: string;
   skeletonId?: string;
@@ -411,15 +527,16 @@ async function padded(file: string, pad: number): Promise<Buffer> {
  */
 export async function animateFromSkeleton(project: Project, providers: Providers, opts: SkeletonAnimateOptions): Promise<OpResult> {
   const asset = project.asset(opts.assetId);
-  const skeleton = resolveSkeleton(project, asset, opts.skeletonId);
-  const motion = motionOf(skeleton, opts.animation);
+  if (!opts.animation === !opts.motion) throw new Error('Give a skeleton animation (animation) or a 3D motion (motion), not both.');
+  const motion = resolveMotion(project, asset, { skeletonId: opts.skeletonId, animation: opts.animation, motion: opts.motion });
+  const skeleton = motion.skeleton;
   const provider = providers.choose(project, 'skeleton', opts.provider ?? 'pixellab');
   const client = provider as PixelLabClient;
 
-  const name = opts.as ?? opts.animation;
-  const frames = opts.frames ?? motion.frames;
+  const name = opts.as ?? motion.id;
+  const frames = Math.min(FRAME_LIMITS.max, opts.frames ?? motion.frames);
   if (frames < FRAME_LIMITS.min || frames > FRAME_LIMITS.max) {
-    throw new Error(`Skeleton animation takes ${FRAME_LIMITS.min} to ${FRAME_LIMITS.max} frames; "${opts.animation}" would be ${frames}.`);
+    throw new Error(`Skeleton animation takes ${FRAME_LIMITS.min} to ${FRAME_LIMITS.max} frames; "${motion.id}" would be ${frames}.`);
   }
   const directions = directionsToGenerate(asset, opts.directions);
   if (!directions.length) throw new Error(`None of those directions belong to "${asset.id}" (${asset.directions.join(', ')}).`);
@@ -429,38 +546,45 @@ export async function animateFromSkeleton(project: Project, providers: Providers
   const pitch = cameraPitch(project);
   const plans = await Promise.all(
     directions.map(async direction => {
-      const providerDir = toProviderDirection(direction);
-      if (!providerDir) throw new Error(`Direction "${direction}" has no PixelLab equivalent; use compass names (s, sw, w …) or left/right/up/down.`);
+      // PixelLab takes 8 directions: 16 or 32 send the nearest, and the keypoints carry the true angle
+      const providerDir = toProviderDirection(direction) ?? nearestCompass(direction);
+      if (!providerDir) throw new Error(`Direction "${direction}" has no PixelLab equivalent; use compass names (s, sw, w …), yNNN or left/right/up/down.`);
       const rest = asset.rig!.rest[direction];
       const incomplete = JOINTS.filter(j => !rest.joints[j]);
       if (incomplete.length) throw new Error(`The ${direction} rest pose has no ${incomplete.join(', ')}. Run skeleton_estimate again.`);
       const file = stillOf(project, asset, rest.animation, direction);
       await assertSize(file, project);
-      return { direction, providerDir, rest, file, poses: motionJoints(skeleton, motion, rest.joints, { pitch, direction }, frames) };
+      return { direction, providerDir, rest, file, poses: motion.joints(rest.joints, { pitch, direction }, frames) };
     })
   );
 
   const warnings: string[] = [];
   // the same margin in every direction, so frames stay comparable; redrawing some
   // directions keeps the margin of the ones already drawn, which `pad` also describes
-  const earlier = asset.animations[name]?.skeleton;
-  const kept = earlier?.id === skeleton.id && earlier.animation === opts.animation ? earlier.pad : 0;
+  const earlier = asset.animations[name];
+  const kept =
+    motion.kind === '3d'
+      ? earlier?.motion?.id === motion.id ? earlier.motion.pad : 0
+      : earlier?.skeleton?.id === skeleton.id && earlier.skeleton.animation === motion.id ? earlier.skeleton.pad : 0;
   const needed = Math.max(kept, ...plans.map(p => overflow(p.poses, p.rest.size)));
   const room = Math.floor((MAX_IMAGE - Math.max(...plans.map(p => Math.max(p.rest.size.width, p.rest.size.height)))) / 2);
   const pad = Math.min(needed, room);
   if (needed > pad) warnings.push(`The motion reaches ${needed - pad}px past the ${MAX_IMAGE}px limit; those joints were held at the edge.`);
 
-  const scaled = (c: number) => Math.round((c * frames) / motion.frames) % frames;
+  const contacts = motion.contactsFor(frames);
+  const spec = asset.animations[name];
   project.updateAsset(asset.id, {
     animations: {
       [name]: {
         frames,
-        fps: opts.fps ?? asset.animations[name]?.fps ?? Math.round((motion.frames / motion.duration) * 10) / 10,
+        fps: opts.fps ?? spec?.fps ?? Math.round((frames / motion.duration) * 10) / 10,
         mode: opts.mode ?? motion.mode,
         // null clears contacts left by an earlier motion (and only an existing key may be null)
-        ...(motion.contacts ? { contacts: motion.contacts.map(scaled) } : asset.animations[name]?.contacts ? { contacts: null } : {}),
-        action: `skeleton:${skeleton.id}/${opts.animation}`,
-        skeleton: { id: skeleton.id, animation: opts.animation, pad },
+        ...(contacts ? { contacts } : spec?.contacts ? { contacts: null } : {}),
+        action: motion.label,
+        ...(motion.kind === '3d'
+          ? { motion: { id: motion.id, pad }, ...(spec?.skeleton ? { skeleton: null } : {}) }
+          : { skeleton: { id: skeleton.id, animation: motion.id, pad }, ...(spec?.motion ? { motion: null } : {}) }),
       },
     },
   });
@@ -481,7 +605,7 @@ export async function animateFromSkeleton(project: Project, providers: Providers
       client.animateWithSkeleton({
         // the frame and the skeletons carry the style and the pose: this is what it looks like
         description: asset.description,
-        action: opts.action ?? opts.animation,
+        action: opts.action ?? motion.motion?.name ?? motion.id,
         direction: plan.providerDir,
         firstFrame: first,
         firstFrameKeypoints: toKeypoints(plan.rest.joints, plan.rest.size, pad),
@@ -499,7 +623,7 @@ export async function animateFromSkeleton(project: Project, providers: Providers
           kind: 'animation',
           timeoutSec: 0,
           estimate: { amount: skeletonGenerations(frames), unit: 'generations' },
-          note: `${name} (${plan.direction}): ${skeleton.id}/${opts.animation}`,
+          note: `${name} (${plan.direction}): ${motion.label}`,
           extra: { animation: name, frameCount: frames },
           submit: async () => {
             const sub = await whileBusy(send, { deadline, interval: client.pollInterval, label: plan.direction, onBusy: () => collect(0) });

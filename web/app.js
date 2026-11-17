@@ -3,6 +3,7 @@ import { h, render } from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import htm from 'htm';
 import { ModelCard, ModelPage } from './model.js';
+import { MotionsPage } from './motions.js';
 
 const html = htm.bind(h);
 
@@ -102,6 +103,7 @@ function App() {
   else if (page === 'asset') body = html`<${AssetPage} id=${route[1]} key=${location.hash} />`;
   else if (page === 'rig') body = html`<${RigPage} assetId=${route[1]} key=${route[1]} />`;
   else if (page === 'model') body = html`<${ModelPage} assetId=${route[1]} key=${route[1]} />`;
+  else if (page === 'motions') body = html`<${MotionsPage} />`;
   else if (page === 'new-asset') body = html`<${NewAsset} />`;
   else if (page === 'new-reference') body = html`<${NewReference} />`;
   else if (page === 'history') body = html`<${History} assetId=${route[1]} key=${route[1]} />`;
@@ -122,7 +124,7 @@ function App() {
       <nav>
         ${nav('#/', 'Dashboard')} ${nav('#/inbox', 'Inbox', open ? html`<span class="badge">${open}</span>` : null)}
         ${nav('#/queue', 'Queue', queued ? html`<span class="badge quiet" title="Queued for Claude">${queued}</span>` : null)}
-        ${nav('#/assets', 'Assets')} ${nav('#/style', 'Style guide')} ${nav('#/history', 'History')}
+        ${nav('#/assets', 'Assets')} ${nav('#/motions', 'Motions')} ${nav('#/style', 'Style guide')} ${nav('#/history', 'History')}
       </nav>
       ${status.error && html`<span class="error-box">${status.error}</span>`}
     </header>
@@ -982,7 +984,7 @@ function BriefAnimations({ value, onChange, motions = [] }) {
         <label class="row" style="gap:3px">fps <input type="number" min="1" max="60" style="width:56px" value=${a.fps ?? ''} onInput=${e => set(i, 'fps', e.target.value ? Number(e.target.value) : undefined)} /></label>
         <select value=${a.motion ?? ''} aria-label="Skeleton motion" onChange=${e => set(i, 'motion', e.target.value || undefined)}>
           <option value="">described in words</option>
-          ${[...new Set(motions.map(m => m.motion))].map(m => html`<option value=${m}>skeleton motion: ${m}</option>`)}
+          ${[...new Map(motions.map(m => [m.motion, m])).values()].map(m => html`<option value=${m.motion}>${m.kind === '3d' ? '3D motion' : 'skeleton motion'}: ${m.motion}</option>`)}
         </select>
         <input type="text" style="flex:1;min-width:160px" value=${a.beats ?? ''} placeholder="beats: contact on 1 and 5, arms swing opposite" aria-label="Beats" onInput=${e => set(i, 'beats', e.target.value || undefined)} />
         <button class="icon" title="Remove" aria-label="Remove animation" onClick=${() => onChange(value.filter((_, j) => j !== i))}>×</button>

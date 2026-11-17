@@ -30,6 +30,7 @@ import { readFrameRef } from './references.js';
 import { importDepth } from './normals.js';
 import { importReferenceOp } from './refsheets.js';
 import { importModel, importRedraw } from './models.js';
+import { importBodyOp, importMeshyOp } from './motionImport.js';
 
 /**
  * How provider work is tracked and how results land on disk. Every generation:
@@ -419,6 +420,12 @@ async function importOp(
   }
   if (op.kind === 'redraw') {
     return [...warnings, ...(await importRedraw(project, provider, assetId, op, ok))];
+  }
+  if (op.kind === 'motion') {
+    return [...warnings, ...(await importMeshyOp(project, provider, assetId, op, ok))];
+  }
+  if (op.kind === 'body') {
+    return [...warnings, ...(await importBodyOp(project, provider, assetId, op, ok))];
   }
   return [...warnings, ...(await importImages(project, provider, assetId, op, ok))];
 }

@@ -52,6 +52,11 @@ import type { AssetRecord, Task } from '../core/schema.js';
 import { isReferenceKind, referenceImages, resolveRef } from '../core/references.js';
 import { createReference, extractReference, slugLabel } from '../core/refsheets.js';
 import { editModel, fitModelView, modelOf, rotateFromModel } from '../core/models.js';
+import { editStoredMotion, getMotion, libraryDir, listMotions, seamError } from '../core/motions.js';
+import { importMotionFile } from '../core/motionImport.js';
+import { bodyOf, motionJoints3d } from '../core/motion3d.js';
+import { cameraPitch, resolveMotion, stillOf } from '../core/rig.js';
+import type { Joints } from '../core/skeleton.js';
 import { FrameAt, ModelFit, ModelPrimitive } from '../core/schema.js';
 import { imageSize } from '../image/raw.js';
 import { viewOf } from '../core/view.js';
@@ -134,6 +139,33 @@ const AssetPatch = z
     references: z.array(z.string().regex(/^ref:/, 'a ref: spec')).nullable().optional(),
     /** a reference's image labels */
     reference: z.object({ labels: z.array(z.string().min(1)) }).strict().optional(),
+  })
+  .strict();
+
+const MotionUpload = z.object({
+  name: z.string().min(1),
+  data: z.string().regex(/^data:[^,]*;base64,/, 'a base64 data URL'),
+  id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional(),
+  into: z.enum(['project', 'library']).optional(),
+  clip: z.union([z.string(), z.number().int().nonnegative()]).optional(),
+  inPlace: z.boolean().optional(),
+  overwrite: z.boolean().optional(),
+  tags: z.array(z.string()).optional(),
+});
+const MotionEditBody = z
+  .object({
+    where: z.enum(['project', 'library']).optional(),
+    trim: z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]).optional(),
+    loop: z.union([z.number().int().nonnegative(), z.boolean()]).optional(),
+    mirror: z.boolean().optional(),
+    turn: z.union([z.number(), z.literal('front')]).optional(),
+    speed: z.number().positive().optional(),
+    fps: z.number().positive().optional(),
+    inPlace: z.boolean().optional(),
+    newId: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional(),
+    saveAs: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional(),
+    name: z.string().optional(),
+    tags: z.array(z.string()).optional(),
   })
   .strict();
 
@@ -352,7 +384,10 @@ export async function startWebServer(
       canvases,
       directions: PRESETS,
       mirror: project.config().defaults.mirror,
-      motions: project.listSkeletons().flatMap(sk => Object.keys(project.skeleton(sk).animations).map(m => ({ skeleton: sk, motion: m }))),
+      motions: [
+        ...project.listSkeletons().flatMap(sk => Object.keys(project.skeleton(sk).animations).map(m => ({ skeleton: sk, motion: m }))),
+        ...listMotions(project).map(m => ({ motion: m.id, kind: '3d' })),
+      ],
       render: project.styleGuide().render,
       ids: assets.map(a => a.id),
       /** reference assets and mockups to draw a new asset from, with their images */
@@ -463,6 +498,55 @@ export async function startWebServer(
       };
     }
 
+    if (resource === 'motions') {
+      // the Motions page (Phase 8): the game's and the library's 3D motions; edits and imports are free
+      try {
+        if (method === 'GET' && !id) {
+          return {
+            motions: listMotions(project),
+            library: libraryDir(),
+            characters: project
+              .listAssets()
+              .filter(a => a.rig && Object.keys(a.rig.rest).length)
+              .map(a => ({ id: a.id, directions: Object.keys(a.rig!.rest), body: !!a.rig!.body })),
+          };
+        }
+        if (method === 'POST' && id === 'import') {
+          const b = MotionUpload.parse(body);
+          const data = Buffer.from(b.data.slice(b.data.indexOf(',') + 1), 'base64');
+          const r = await importMotionFile(project, { data, filename: b.name, id: b.id, into: b.into, clip: b.clip, inPlace: b.inPlace, overwrite: b.overwrite, tags: b.tags });
+          return { ...r, file: undefined };
+        }
+        if (method === 'GET' && id && !sub) {
+          const { motion, where } = getMotion(project, id);
+          return { motion, where, seam: motion.loop ? seamError(motion) : null };
+        }
+        if (method === 'POST' && id && sub === 'edit') {
+          const r = editStoredMotion(project, { ...MotionEditBody.parse(body), id });
+          return { motion: r.motion, where: r.where, notes: r.notes };
+        }
+        if (method === 'POST' && id && sub === 'preview') {
+          // the motion on a character's projected skeleton, as animate_from_skeleton would send it
+          const b = z.object({ assetId: z.string(), direction: z.string(), frames: z.number().int().min(2).max(64).optional() }).strict().parse(body);
+          const asset = project.asset(b.assetId);
+          const rest = asset.rig?.rest[b.direction];
+          if (!rest) throw new HttpError(400, `"${asset.id}" has no rest pose facing ${b.direction}`);
+          const motion = resolveMotion(project, undefined, { motion: id });
+          const withBody = { ...motion, joints: resolveMotionFor(asset, id).joints };
+          const frames = b.frames ?? motion.frames;
+          return {
+            frames: withBody.joints(rest.joints, { pitch: cameraPitch(project), direction: b.direction }, frames),
+            fps: frames / motion.duration,
+            still: fileUrl(stillOf(project, asset, rest.animation, b.direction)),
+            size: rest.size,
+          };
+        }
+      } catch (e) {
+        if (e instanceof Error && !(e instanceof z.ZodError) && !(e instanceof HttpError)) throw new HttpError(400, e.message);
+        throw e;
+      }
+    }
+
     if (resource === 'tasks') {
       try {
         return await tasksApi(method, id, sub, query, body);
@@ -512,7 +596,7 @@ export async function startWebServer(
         const mask = req.kind === 'mask' && typeof req.result?.mask === 'string' ? fileUrl(path.join(project.root, req.result.mask)) : undefined;
         if (req.kind === 'pose') {
           const stills = Object.fromEntries(Object.entries(req.payload.poses as Record<string, PoseStart>).map(([d, p]) => [d, fileUrl(path.join(project.root, p.image))]));
-          return { ...req, stills, motions: Object.keys(project.skeleton(String(req.payload.skeleton)).animations) };
+          return { ...req, stills, motions: withMotions3d(Object.keys(project.skeleton(String(req.payload.skeleton)).animations)) };
         }
         return { ...req, candidates, image, mask };
       }
@@ -674,7 +758,7 @@ export async function startWebServer(
             return {
               ...starts,
               stills: Object.fromEntries(Object.entries(starts.poses).map(([d, p]) => [d, fileUrl(path.join(project.root, p.image))])),
-              motions: Object.keys(skeleton.animations),
+              motions: withMotions3d(Object.keys(skeleton.animations)),
               skeletonData: skeleton,
               drawnFrom: drawnFrom(id),
             };
@@ -735,6 +819,18 @@ export async function startWebServer(
   function sendFile(res: http.ServerResponse, file: string) {
     if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return send(res, 404, 'Not found', 'text/plain');
     send(res, 200, fs.readFileSync(file), MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream');
+  }
+
+  /** A 3D motion on a character's own body, without copying it into the game (the page only looks) */
+  function resolveMotionFor(asset: AssetRecord, id: string) {
+    const { motion } = getMotion(project, id);
+    const body = bodyOf(project, asset, cameraPitch(project));
+    return { joints: (rest: Joints, camera: { pitch: number; direction: string }, frames: number) => motionJoints3d(body, motion, rest, camera, frames) };
+  }
+
+  /** A skeleton's animations, then the 3D motions (Phase 8) that don't share a name with one */
+  function withMotions3d(names: string[]): string[] {
+    return [...names, ...listMotions(project).map(m => m.id).filter(id => !names.includes(id))];
   }
 
   /** Everything the Model page needs: the record, the GLB, the camera, the stills and what was rendered */

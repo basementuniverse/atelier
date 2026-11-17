@@ -118,6 +118,12 @@ describe('MCP server', () => {
         'model_fit_view',
         'render_model',
         'human_model',
+        // Phase 8
+        'motion_list',
+        'motion_get',
+        'motion_import',
+        'motion_edit',
+        'body_estimate',
       ].sort()
     );
   });
