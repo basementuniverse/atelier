@@ -702,6 +702,7 @@ export function ModelPage({ assetId, request, onSubmitted }) {
         <${DirectionRing} model=${model} d=${dyn} frontYaw=${front} directions=${ringDirections} selected=${selected} onSelect=${setSelected} />
       </div>
       <div class="card"><${LitPreview} model=${model} d=${dyn} frontYaw=${front} direction=${selected} /></div>
+      ${rec.rig && html`<${RigCard} d=${d} key=${rec.rig.file} />`}
     </div>`}
     <div class="seg" style="margin:16px 0 8px">
       ${rec && html`<button class=${tab === 'fit' ? 'on' : ''} onClick=${() => setTab('fit')}>Fit</button>`}
@@ -761,6 +762,67 @@ export function ModelPage({ assetId, request, onSubmitted }) {
       <div class="row"><button class="primary" disabled=${busy || request.status !== 'pending'} onClick=${submit}>Done</button><span class="muted">Your edits are already saved; Done tells Claude.</span></div>
     </div>`}
   `;
+}
+
+/** The rigged model (Phase 9): its rig, and any library motion or clip playing on it */
+function RigCard({ d }) {
+  const rig = d.model.rig;
+  const [motions, setMotions] = useState([]);
+  const [what, setWhat] = useState(rig.clips[0] ? `clip:${rig.clips[0].name}` : '');
+  const [dir, setDir] = useState('se');
+  const [shots, setShots] = useState();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState();
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!rig.humanoid) return;
+    api('motions').then(r => {
+      setMotions(r.motions);
+      if (!what && r.motions[0]) setWhat(`motion:${r.motions[0].id}`);
+    }, () => {});
+  }, []);
+  useEffect(() => {
+    if (!what) return;
+    let live = true;
+    setBusy(true);
+    setError(undefined);
+    const [kind, name] = [what.slice(0, what.indexOf(':')), what.slice(what.indexOf(':') + 1)];
+    api(`assets/${encodeURIComponent(d.asset.id)}/model/pose`, { method: 'POST', body: { [kind]: name, direction: dir, count: 12 } })
+      .then(async r => {
+        const imgs = await Promise.all(r.frames.map(src => new Promise(res => { const i = new Image(); i.onload = () => res(i); i.src = src; })));
+        if (live) setShots({ imgs, fps: r.fps });
+      }, e => live && setError(e.message))
+      .finally(() => live && setBusy(false));
+    return () => {
+      live = false;
+    };
+  }, [what, dir]);
+  useEffect(() => {
+    if (!shots) return;
+    const t = setInterval(() => setTick(x => x + 1), 1000 / Math.min(24, shots.fps || 10));
+    return () => clearInterval(t);
+  }, [shots]);
+  return html`<div class="card stack">
+    <strong>Rig</strong>
+    <span class="muted">${rig.source}, ${rig.joints} joints, ${rig.type}${rig.humanoid ? ': library motions play on it' : ': play its clips'}</span>
+    <div class="row">
+      <select value=${what} onChange=${e => setWhat(e.target.value)}>
+        ${rig.clips.length > 0 && html`<optgroup label="Its clips">${rig.clips.map(c => html`<option value=${`clip:${c.name}`}>${c.name}</option>`)}</optgroup>`}
+        ${motions.length > 0 && html`<optgroup label="Library motions">${motions.map(m => html`<option value=${`motion:${m.id}`}>${m.id}</option>`)}</optgroup>`}
+      </select>
+      <select value=${dir} onChange=${e => setDir(e.target.value)}>${Object.keys(COMPASS).map(x => html`<option value=${x}>${x}</option>`)}</select>
+    </div>
+    <canvas class="checker" width="200" height="200" ref=${c => {
+      if (!c || !shots?.imgs.length) return;
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, 200, 200);
+      ctx.drawImage(shots.imgs[tick % shots.imgs.length], 0, 0);
+    }}></canvas>
+    ${busy && html`<span class="muted">Rendering…</span>`}
+    ${error && html`<span class="error-box">${error}</span>`}
+    ${!rig.clips.length && !rig.humanoid && html`<span class="muted">No clips yet: ask Claude for some (model_clip, Ludo's presets or a prompt).</span>`}
+    <span class="muted">animate_from_model renders these into frames (free), or hands them to Ludo or PixelLab.</span>
+  </div>`;
 }
 
 /** A preset name's yaw, the way the server names them */

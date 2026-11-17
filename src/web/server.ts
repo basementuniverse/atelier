@@ -54,6 +54,7 @@ import { createReference, extractReference, slugLabel } from '../core/refsheets.
 import { editModel, fitModelView, modelOf, rotateFromModel } from '../core/models.js';
 import { editStoredMotion, getMotion, libraryDir, listMotions, seamError } from '../core/motions.js';
 import { importMotionFile } from '../core/motionImport.js';
+import { renderRigImages } from '../core/rigmodel.js';
 import { bodyOf, motionJoints3d } from '../core/motion3d.js';
 import { cameraPitch, resolveMotion, stillOf } from '../core/rig.js';
 import type { Joints } from '../core/skeleton.js';
@@ -728,6 +729,20 @@ export async function startWebServer(
             const b = z.object({ direction: z.string().optional(), pitch: z.number().min(0).max(90).optional(), keepFront: z.boolean().optional() }).strict().parse(body ?? {});
             const r = await fitModelView(project, { assetId: id, ...b });
             return { ...(await modelView(id)), warnings: r.warnings };
+          }
+          if (method === 'POST' && parts[3] === 'pose') {
+            // the rigged model playing a motion or a clip (Phase 9), as frames for the page to play
+            const b = z.object({ motion: z.string().optional(), clip: z.string().optional(), direction: z.string(), count: z.number().int().min(1).max(48).optional(), size: z.number().int().min(32).max(512).optional() }).strict().parse(body);
+            const count = b.count ?? 12;
+            const frames: string[] = [];
+            for (let i = 0; i < count; i++) {
+              const [img] = await renderRigImages(project, { assetId: id, motion: b.motion, clip: b.clip, at: count > 1 ? i / count : 0, direction: b.direction, passes: ['lit'], size: b.size ?? 200, supersample: 2 });
+              frames.push(`data:image/png;base64,${img.png.toString('base64')}`);
+            }
+            const asset = project.asset(id);
+            const clip = b.clip ? asset.model?.rig?.clips.find(c => c.name === b.clip) : undefined;
+            const seconds = b.motion ? (() => { const m = getMotion(project, b.motion!).motion; return (m.loop ? m.frames : m.frames - 1) / m.fps; })() : clip ? clip.frames / clip.fps : 1;
+            return { frames, fps: count / Math.max(seconds, 1e-6) };
           }
           if (method === 'POST' && parts[3] === 'render') {
             const b = z

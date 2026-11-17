@@ -34,6 +34,10 @@ export type Capability =
   | 'depth'
   /** an image → a 3D model, as a GLB (fal: TRELLIS.2, Hunyuan3D, SAM 3D; Ludo: prop, hero) */
   | 'model'
+  /** a 3D model → the same model with a skeleton and skin weights (Ludo; Meshy through fal) */
+  | 'rig'
+  /** motion clips for a rigged model: presets or a prompt (Ludo) */
+  | 'animate-model'
   | 'balance';
 
 export type JobState = {

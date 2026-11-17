@@ -41,7 +41,7 @@ Check that `.env` is **not** in the commit (`git ls-files | grep env` should lis
 cd ~/Projects/atelier
 npm install      # installs dependencies and builds dist/ (the "prepare" script)
 npm run prepare  # only if ignore-scripts=true or for some other reason the "prepare" script wasn't run automatically
-npm test         # 453 tests, no network needed
+npm test         # 468 tests, no network needed
 npm link         # puts the `atelier` command on your PATH
 atelier          # prints help
 ```
@@ -332,6 +332,17 @@ Importing and editing motions is free. Download a motion file (a BVH from the CM
 2. `skeleton_render_guides { motion: 'slash' }` (free) shows it on `hero`'s own rest poses first.
 3. `animate_from_skeleton { motion: 'slash' }` draws it with PixelLab, as for a skeleton motion. The motion is copied into the game's `art/motions/`.
 4. The **Motions** page in the web app lists the library, plays a motion on a mannequin and on any posed character, edits it, and takes dropped files.
+
+### 7j. Animated 3D characters (Phase 9, Ludo or fal)
+
+Rigging is the paid step (1 Ludo credit, or about $0.20 for Meshy on fal); after that, any library motion renders for free. Take a character with a model (7h) and ask:
+
+> Using Atelier: rig `knight`'s model, then render the library's walk on it in 8 directions and give it normal maps.
+
+1. `rig_model` sends the model to Ludo's humanoid rig and keeps the rigged GLB beside it. The result shows the rig from four directions.
+2. `animate_from_model { motion: 'walk-8' }` renders every direction and frame with one scale, then normalises them; `normal_map { method: 'model' }` gives each frame its own normals.
+3. For an animal, `rig_model { type: 'quadruped' }`, then `model_clip { preset: '<a walk from motion_presets>' }` and `animate_from_model { clip: … }`.
+4. The **Model** page's Rig card plays any motion or clip on the rig.
 
 ## 8. Use the export in the game
 

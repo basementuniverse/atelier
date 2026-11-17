@@ -85,7 +85,7 @@ export async function refreshNormals(project: Project, assetId: string, animatio
         files.map(async (file, i) => {
           const img = await decode(file);
           // rendered directions take the model's own normals; anything else falls back to the bevel
-          const fromModel = useModel ? await modelNormals(project, asset, animation, direction, img) : undefined;
+          const fromModel = useModel ? await modelNormals(project, asset, animation, direction, img, i) : undefined;
           if (fromModel) return encode(fromModel);
           const depth = useDepth ? await depthOf(project, asset, frames, direction, i) : undefined;
           if (useDepth && !depth) result.missing++;

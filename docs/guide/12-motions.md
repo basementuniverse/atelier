@@ -89,4 +89,4 @@ On the way in, a motion is turned to face the camera, its travel is taken out so
 
 ## What's next
 
-Animated 3D characters (Phase 9) put library motions on a character's own rigged model and render its frames directly. They aren't built yet: see [What's coming](README.md#whats-coming).
+[Animated 3D characters](13-animated-models.md) play these motions on a character's own rigged model and render its frames directly.

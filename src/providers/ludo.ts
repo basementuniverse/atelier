@@ -220,6 +220,8 @@ export class LudoClient implements Provider {
     'animate-keyframes', 'transfer-motion',
     'proxy',
     'model',
+    'rig',
+    'animate-model',
     'balance',
   ];
   private readonly apiKey: string;
@@ -443,6 +445,21 @@ export class LudoClient implements Provider {
     const url = typeof p?.model_url === 'string' ? p.model_url : undefined;
     if (!url) throw new Error('Ludo returned no model');
     return { glb: await this.download(url), url };
+  }
+
+  /** rigModel (Phase 9): a skeleton and skin weights for a GLB. 1 credit */
+  rigModel(req: { model: Buffer | string; rigType?: 'general' | 'humanoid' | 'game' | 'humanoid_template' | 'humanoid_template_hands'; jointNaming?: 'smpl' | 'mixamo' | 'humanik' | 'unreal' | 'godot' | 'rigify' | 'vroid' }): Promise<Submitted> {
+    return this.post('/assets/3d-model/rig', stripUndefined({ model: typeof req.model === 'string' ? req.model : glbDataUrl(req.model), rig_type: req.rigType, joint_naming: req.jointNaming }));
+  }
+
+  /** animate3DModelPreset: a preset (listAnimationPresets) retargeted onto a rigged GLB, as an animation-only GLB */
+  animate3DPreset(req: { model: Buffer | string; presetId: string; mirror?: boolean; inPlace?: boolean }): Promise<Submitted> {
+    return this.post('/assets/3d-model/animate-preset', stripUndefined({ model: typeof req.model === 'string' ? req.model : glbDataUrl(req.model), preset_id: req.presetId, mirror: req.mirror, in_place: req.inPlace }));
+  }
+
+  /** animate3DModel: motions in words for a rigged GLB, several candidates, each an animation-only GLB */
+  animate3D(req: { model: Buffer | string; prompt: string; numVariants?: number; loop?: boolean }): Promise<Submitted> {
+    return this.post('/assets/3d-model/animate', stripUndefined({ model: typeof req.model === 'string' ? req.model : glbDataUrl(req.model), prompt: req.prompt, num_variants: req.numVariants, loop: req.loop }));
   }
 
   static stillsBody(req: LudoStillsRequest): Record<string, unknown> {

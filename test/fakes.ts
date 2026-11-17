@@ -34,6 +34,9 @@ export function fakeLudo(
     stillHeights?: Record<string, number>;
     /** previews fail with this HTTP status */
     failPreview?: number;
+    /** rigModel returns this GLB; animate3DModel(Preset) these clips */
+    rigGlb?: Buffer;
+    clipGlbs?: Buffer[];
   } = {}
 ) {
   let rateLimited = 0;
@@ -78,6 +81,14 @@ export function fakeLudo(
       return queue('rotateSprite', [
         { url: serve(`rot-${n}.png`, await figurePng({ size: 64, canvas: size, facing: body.camera_rotation < 0 ? 'left' : 'right' })), camera_rotation: body.camera_rotation },
       ]);
+    }
+    if (path === '/assets/3d-model/rig') {
+      return queue('rigModel', { model_url: serve(`rigged-${n}.glb`, opts.rigGlb ?? Buffer.from('glTF fake rig')), rigged: true }, 1);
+    }
+    if (path === '/assets/3d-model/animate' || path === '/assets/3d-model/animate-preset') {
+      const clips = path.endsWith('preset') ? (opts.clipGlbs ?? []).slice(0, 1) : (opts.clipGlbs ?? []).slice(0, body.num_variants ?? 4);
+      const animations = clips.map((g, i) => ({ clip_name: `clip-${i}`, glb_url: serve(`clip-${n}-${i}.glb`, g), preview_url: serve(`clip-${n}-${i}.mp4`, Buffer.from('mp4')), preset_id: body.preset_id }));
+      return queue(path.endsWith('preset') ? 'animate3DModelPreset' : 'animate3DModel', { animations }, 1);
     }
     if (path === '/assets/3d-model/image') {
       return queue('create3DModelImage', { url: serve(`ready-${n}.png`, await figurePng({ size: 64, canvas: size })) }, 0.5);

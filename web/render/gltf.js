@@ -328,8 +328,13 @@ export function writeGlb(scene) {
   const materials = [];
   const meshes = [];
   const nodes = [];
+  const skinned = !!scene.skeleton;
   for (const m of scene.meshes) {
     const attributes = { POSITION: accessor(Float32Array.from(m.positions), 'VEC3', 5126, 34962, true) };
+    if (skinned && m.joints && m.weights) {
+      attributes.JOINTS_0 = accessor(Uint16Array.from(m.joints), 'VEC4', 5123, 34962);
+      attributes.WEIGHTS_0 = accessor(Float32Array.from(m.weights), 'VEC4', 5126, 34962);
+    }
     if (m.normals) attributes.NORMAL = accessor(Float32Array.from(m.normals), 'VEC3', 5126, 34962);
     if (m.uvs) attributes.TEXCOORD_0 = accessor(Float32Array.from(m.uvs), 'VEC2', 5126, 34962);
     if (m.colors) attributes.COLOR_0 = accessor(Float32Array.from(m.colors), 'VEC4', 5126, 34962);
@@ -339,15 +344,43 @@ export function writeGlb(scene) {
     if (mat.texture !== undefined && mat.texture !== null) pbr.baseColorTexture = { index: mat.texture };
     materials.push({ ...(mat.name ? { name: mat.name } : {}), pbrMetallicRoughness: pbr, doubleSided: mat.doubleSided ?? true, ...(mat.extras ? { extras: mat.extras } : {}) });
     meshes.push({ ...(m.name ? { name: m.name } : {}), primitives: [{ attributes, indices, material: materials.length - 1, mode: 4 }] });
-    nodes.push({ ...(m.name ? { name: m.name } : {}), mesh: meshes.length - 1 });
+    nodes.push({ ...(m.name ? { name: m.name } : {}), mesh: meshes.length - 1, ...(skinned && m.joints ? { skin: 0 } : {}) });
+  }
+  // a skeleton: joint nodes after the meshes, and one skin whose inverse binds undo each joint's rest (rigid) transform
+  let skins;
+  const roots = nodes.map((_, i) => i);
+  if (skinned) {
+    const joints = scene.skeleton.joints;
+    const base = nodes.length;
+    const world = [];
+    joints.forEach((j, i) => {
+      const q = j.rotation ?? [0, 0, 0, 1];
+      const local = compose(j.translation ?? [0, 0, 0], q, [1, 1, 1]);
+      world[i] = j.parent >= 0 ? multiply(world[j.parent], local) : local;
+      nodes.push({ name: j.name, translation: j.translation ?? [0, 0, 0], ...(j.rotation ? { rotation: j.rotation } : {}), children: [] });
+      if (j.parent >= 0) nodes[base + j.parent].children.push(base + i);
+      else roots.push(base + i);
+    });
+    for (const n of nodes) if (n.children && !n.children.length) delete n.children;
+    const ibm = new Float32Array(joints.length * 16);
+    world.forEach((w, i) => {
+      // rigid inverse: Rᵀ and −Rᵀ·t
+      const inv = new Float64Array(16);
+      for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) inv[c * 4 + r] = w[r * 4 + c];
+      for (let r = 0; r < 3; r++) inv[12 + r] = -(inv[r] * w[12] + inv[4 + r] * w[13] + inv[8 + r] * w[14]);
+      inv[15] = 1;
+      ibm.set(inv, i * 16);
+    });
+    skins = [{ joints: joints.map((_, i) => base + i), inverseBindMatrices: accessor(ibm, 'MAT4', 5126) }];
   }
 
   const json = {
     asset: { version: '2.0', generator: scene.generator ?? 'Atelier' },
     scene: 0,
-    scenes: [{ nodes: nodes.map((_, i) => i) }],
+    scenes: [{ nodes: roots }],
     nodes,
     meshes,
+    ...(skins ? { skins } : {}),
     materials,
     accessors,
     bufferViews,

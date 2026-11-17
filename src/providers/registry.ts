@@ -26,6 +26,8 @@ export const ROUTES: Record<StyleGuide['render'], ProviderName[]> = {
  * cents; Ludo's create3DModel is the fallback. Not routed by render.
  */
 export const MODEL_ROUTE: ProviderName[] = ['fal', 'ludo'];
+/** Rigging (Phase 9): Ludo first (1 credit, and any body), then Meshy through fal (humanoids) */
+export const RIG_ROUTE: ProviderName[] = ['ludo', 'fal'];
 
 export const IMAGE_PROVIDERS = ['pixellab', 'ludo', 'openai', 'replicate', 'fal'] as const;
 export type ImageProviderName = (typeof IMAGE_PROVIDERS)[number];
@@ -152,7 +154,7 @@ export class Providers {
       }
       return this.configure(project, p);
     }
-    const route = capability === 'model' ? MODEL_ROUTE : ROUTES[project.styleGuide().render];
+    const route = capability === 'model' ? MODEL_ROUTE : capability === 'rig' ? RIG_ROUTE : ROUTES[project.styleGuide().render];
     for (const name of route) {
       if (!this.has(name) || !accept(name)) continue;
       const p = this.get(name);
@@ -172,8 +174,8 @@ export class Providers {
 
 const STATIC_CAPABILITIES: Record<ImageProviderName, readonly Capability[]> = {
   pixellab: ['image', 'edit', 'remove-background', 'rotate', 'character', 'animate-character', 'tileset', 'skeleton', 'balance'],
-  ludo: ['image', 'edit', 'remove-background', 'rotate', 'animate-image', 'animate-keyframes', 'transfer-motion', 'proxy', 'model', 'balance'],
+  ludo: ['image', 'edit', 'remove-background', 'rotate', 'animate-image', 'animate-keyframes', 'transfer-motion', 'proxy', 'model', 'rig', 'animate-model', 'balance'],
   openai: ['image', 'edit'],
   replicate: ['remove-background', 'layers', 'depth'],
-  fal: ['model'],
+  fal: ['model', 'rig'],
 };

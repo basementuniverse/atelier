@@ -127,7 +127,7 @@ export function glbOf(output: unknown): { key: string; url: string } | undefined
 
 export class FalClient implements Provider {
   readonly name = 'fal' as const;
-  readonly capabilities: readonly Capability[] = ['model'];
+  readonly capabilities: readonly Capability[] = ['model', 'rig'];
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;

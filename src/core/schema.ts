@@ -322,8 +322,11 @@ export const AnimationSpec = z.object({
       output: z.enum(['direct', 'pixel', 'redraw']),
       /** canvas px per model unit */
       scale: z.number().positive(),
-      /** the model file it came from */
+      /** the model file it came from (the rigged one, for animate_from_model) */
       model: z.string(),
+      /** animate_from_model (Phase 9): the library motion or the model's clip it played */
+      motion: z.string().optional(),
+      clip: z.string().optional(),
     })
     .optional(),
 });
@@ -719,6 +722,38 @@ export const ModelRecord = z.object({
     .optional(),
   /** what the provider said about the object's pose (SAM 3D: rotation, translation, scale, camera pose) */
   pose: z.record(z.string(), z.unknown()).optional(),
+  /** the model rigged (Phase 9): a GLB with a skeleton and skin weights, and the clips made for it */
+  rig: z
+    .object({
+      /** relative to the asset folder: models/rig-<genId>.glb */
+      file: z.string(),
+      /** "<provider>:<rig>", e.g. ludo:humanoid_template, fal:meshy */
+      source: z.string(),
+      type: z.enum(['humanoid', 'quadruped', 'other']),
+      genId: z.string().optional(),
+      /** every VRM humanoid bone was found, so library motions play on it */
+      humanoid: z.boolean().default(false),
+      /** VRM bone → the rig's joint node name */
+      bones: z.record(z.string(), z.string()).default({}),
+      joints: z.number().int().nonnegative().default(0),
+      /** animation-only GLBs made for this rig (Ludo's presets and prompted motions), played by joint name */
+      clips: z
+        .array(
+          z.object({
+            name: z.string(),
+            /** models/clips/<genId>-<n>.glb */
+            file: z.string(),
+            preset: z.string().optional(),
+            prompt: z.string().optional(),
+            frames: z.number().int().positive(),
+            fps: z.number().positive(),
+            loop: z.boolean().default(false),
+            genId: z.string().optional(),
+          })
+        )
+        .default([]),
+    })
+    .optional(),
 });
 export type ModelRecord = z.infer<typeof ModelRecord>;
 

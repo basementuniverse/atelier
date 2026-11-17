@@ -108,4 +108,4 @@ Making the model is the only paid step. Fitting, rendering any number of directi
 
 ## What's next
 
-3D motions (Phase 8, [page 12](12-motions.md)) use the same camera. Animated 3D characters (Phase 9) will put them on these models; they aren't built yet: see [What's coming](README.md#whats-coming).
+3D motions (Phase 8, [page 12](12-motions.md)) use the same camera. [Animated 3D characters](13-animated-models.md) rig these models and play those motions on them.

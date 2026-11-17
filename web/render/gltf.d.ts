@@ -50,6 +50,9 @@ export type WriteMesh = {
   colors?: ArrayLike<number> | null;
   indices: ArrayLike<number>;
   material?: { name?: string; color?: number[]; texture?: number | null; doubleSided?: boolean; extras?: Record<string, unknown> };
+  /** with a skeleton: four joint indices and weights a vertex */
+  joints?: ArrayLike<number>;
+  weights?: ArrayLike<number>;
 };
 
 export declare function writeGlb(scene: {
@@ -57,4 +60,6 @@ export declare function writeGlb(scene: {
   images?: { mimeType: string; bytes: Uint8Array }[];
   extras?: Record<string, unknown>;
   generator?: string;
+  /** joints (parents first) for one skin over the meshes that have joints and weights */
+  skeleton?: { joints: { name: string; parent: number; translation?: number[]; rotation?: number[] }[] };
 }): Uint8Array;

@@ -147,7 +147,7 @@ function keywordMap(names: string[]): Record<string, number> {
 // Retargeting
 // -----------------------------------------------------------------------------
 
-type World = { p: V3[]; q: Quat[]; s: number[] };
+export type World = { p: V3[]; q: Quat[]; s: number[] };
 
 function worldAt(clip: SourceClip, frame: number | undefined): World {
   const n = clip.bones.length;
@@ -199,20 +199,30 @@ function tposeDirection(bone: string): V3 | undefined {
   return T_POSE.tips[bone];
 }
 
-export type RetargetResult = { motion: Motion; rig: string; mapped: string[]; unmapped: string[] };
+export type RestAlignment = {
+  /** every bone's world transform at rest */
+  rest: World;
+  /** the rig's world into VRM's frame (+Y up, its left on +X) */
+  G: Quat;
+  g: (v: V3) => V3;
+  /** VRM bone → how its rest pose sits relative to the T-pose, in VRM's frame */
+  align: Record<string, Quat>;
+  /** the hips at rest, in VRM's frame */
+  hipsRest: V3;
+  /** the hips' height above the ground, in the rig's units */
+  hipHeight: number;
+  /** the ankle's height above the ground, in hip heights (0.07) */
+  ankleShare: number;
+};
 
 /**
- * A SourceClip as a motion. `id` and `source` describe it; finishImport then
- * faces it +Z, takes its travel out and finds its contacts.
+ * How a rig's rest pose sits relative to VRM's normalised T-pose: the whole
+ * rig turned into VRM's frame by its up and left, then each bone by where it
+ * points. retarget() uses it to read a motion off a rig; posing a rigged
+ * model (Phase 9) uses it the other way round.
  */
-export function retarget(clip: SourceClip, opts: { id: string; name?: string; source: Motion['source']; boneMap?: Record<string, string>; face?: boolean; inPlace?: boolean; tags?: string[] }): RetargetResult {
-  const names = clip.bones.map(b => b.name);
-  const { map, rig } = clip.humanoid ? { map: clip.humanoid, rig: 'vrma' } : mapBones(names, opts.boneMap);
-  const missing = REQUIRED.filter(b => map[b] === undefined);
-  if (missing.length) {
-    throw new Error(`Can't find ${missing.join(', ')} among the file's bones (${names.slice(0, 60).join(', ')}${names.length > 60 ? ' …' : ''}). Pass boneMap { "<their bone>": "<VRM bone>" }.`);
-  }
-  const rest = worldAt(clip, undefined);
+export function restAlignment(bones: SourceBone[], map: Record<string, number>): RestAlignment {
+  const rest = worldAt({ bones, fps: 1, frames: 0, rot: [], pos: [] }, undefined);
   const has = (b: string) => map[b] !== undefined;
   const P = (w: World, b: string) => w.p[map[b]];
 
@@ -254,6 +264,24 @@ export function retarget(clip: SourceClip, opts: { id: string; name?: string; so
   const ankleShare = 1 + T_POSE.offsets.leftUpperLeg[1] + T_POSE.offsets.leftLowerLeg[1] + T_POSE.offsets.leftFoot[1];
   const hipHeight = (hipsRest[1] - ankle) / (1 - ankleShare);
   if (!(hipHeight > 0)) throw new Error('The rig stands upside down or has no legs: its hips are below its ankles.');
+  return { rest, G, g, align, hipsRest, hipHeight, ankleShare };
+}
+
+export type RetargetResult = { motion: Motion; rig: string; mapped: string[]; unmapped: string[] };
+
+/**
+ * A SourceClip as a motion. `id` and `source` describe it; finishImport then
+ * faces it +Z, takes its travel out and finds its contacts.
+ */
+export function retarget(clip: SourceClip, opts: { id: string; name?: string; source: Motion['source']; boneMap?: Record<string, string>; face?: boolean; inPlace?: boolean; tags?: string[] }): RetargetResult {
+  const names = clip.bones.map(b => b.name);
+  const { map, rig } = clip.humanoid ? { map: clip.humanoid, rig: 'vrma' } : mapBones(names, opts.boneMap);
+  const missing = REQUIRED.filter(b => map[b] === undefined);
+  if (missing.length) {
+    throw new Error(`Can't find ${missing.join(', ')} among the file's bones (${names.slice(0, 60).join(', ')}${names.length > 60 ? ' …' : ''}). Pass boneMap { "<their bone>": "<VRM bone>" }.`);
+  }
+  const { rest, G, g, align, hipsRest, hipHeight, ankleShare } = restAlignment(clip.bones, map);
+  const P = (w: World, b: string) => w.p[map[b]];
   // the ground from the motion itself: its lowest ankle, standing its height above it. (A rest pose's root can sit
   // anywhere: BVH's is its offset, while its frames give the hips' real height.)
   let lowestAnkle = Infinity;

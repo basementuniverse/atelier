@@ -74,7 +74,17 @@ See [Skeletons](8-skeletons.md). `skeleton_estimate` and `animate_from_skeleton`
 | `motion_edit` | Trims, loops, mirrors, turns, speeds up or resamples a motion (free) | `id`, `trim`, `loop`, `mirror`, `turn`, `speed`, `fps`, `inPlace`, `newId`, `saveAs`, `tags` |
 | `body_estimate` | A character's 3D body, which 3D motions move: from its rest poses (free) or SAM 3D Body (paid) | `assetId`, `method` |
 
-See [3D motions](12-motions.md). `animate_from_skeleton`, `skeleton_render_guides`, `animate_transfer_motion` and `export_cutout` take 3D motions too.
+See [3D motions](12-motions.md).
+
+## Animated 3D characters
+
+| Tool | Does | Key parameters |
+| --- | --- | --- |
+| `rig_model` | Rigs the asset's model (paid: Ludo 1 credit, or Meshy on fal about $0.20) | `type` (`humanoid`, `quadruped`, `other`), `provider` (`ludo` \| `fal`) |
+| `model_clip` | Adds a motion made for the rig (paid, Ludo): a preset, or candidates from a prompt | `preset` or `prompt`, `name`, `mirror`, `inPlace`, `variants`, `loop` |
+| `animate_from_model` | Plays a library motion or a clip on the rig, per direction | `motion` or `clip`, `animation`, `directions` (a list or a preset), `output` (`direct`, `pixel`, `video`, `keypoints`), `frames`, `fps` |
+
+`render_model` takes `motion` or `clip` and `at` (0–1) to show the rig posed. See [Animated 3D characters](13-animated-models.md). `animate_from_skeleton`, `skeleton_render_guides`, `animate_transfer_motion` and `export_cutout` take 3D motions too.
 
 ## Importing and cutting out (free)
 
@@ -233,7 +243,7 @@ art/assets/<id>/frames/<anim>/<dir>/  normalised frames
 art/assets/<id>/candidates/<genId>/   variations
 art/assets/<id>/layers/<genId>/       decompose_layers output
 art/assets/<id>/depth/                normal_map depth, kept by frame hash
-art/assets/<id>/models/               3D models: generate_model's GLBs and the box editor's
+art/assets/<id>/models/               3D models: generate_model's GLBs, the box editor's, rig-<gen>.glb (rig_model) and clips/ (model_clip)
 art/motions/<id>.json                 3D motions this game uses (copied from the library when first used)
 ~/.local/share/atelier/library/motions/  the motion library shared by every game ($ATELIER_LIBRARY_DIR)
 art/assets/<id>/masks/                masks from the mask painter

@@ -219,6 +219,9 @@ export type TransferMotionOptions = {
   motion?: string;
   /** the mannequin video's format: mp4 (needs ffmpeg) or gif; default mp4 when ffmpeg is installed */
   videoFormat?: 'mp4' | 'gif';
+  /** Phase 9: a direction's video frames from elsewhere (the character's own rigged model), and the action to record */
+  framesFor?: (direction: string) => Promise<{ frames: Buffer[]; fps: number }>;
+  label?: string;
   directions?: string[];
   frames?: number;
   /** seconds; default the preset's own length, so its timing is kept */
@@ -252,7 +255,7 @@ export async function findMotionPresets(project: Project, providers: Providers, 
 export async function animateTransferMotion(project: Project, providers: Providers, opts: TransferMotionOptions): Promise<OpResult> {
   const asset = project.asset(opts.assetId);
   const provider = providers.choose(project, 'transfer-motion');
-  if ([opts.preset, opts.video, opts.motion].filter(Boolean).length !== 1) throw new Error('Give one of: a preset (see motion_presets), a video URL, or a 3D motion.');
+  if ([opts.preset, opts.video, opts.motion, opts.framesFor].filter(Boolean).length !== 1) throw new Error('Give one of: a preset (see motion_presets), a video URL, or a 3D motion.');
   const presets = opts.preset ? await provider.motionPresets!() : [];
   const preset = presets.find(p => p.id === opts.preset);
   if (opts.preset && !preset) {
@@ -275,6 +278,14 @@ export async function animateTransferMotion(project: Project, providers: Provide
   // a 3D motion: a mannequin video per direction, with the character's body
   const videos = new Map<string, { url: string; data: Buffer; ext: string }>();
   let motion3d: Motion | undefined;
+  if (opts.framesFor) {
+    for (const s of sources) {
+      const { frames: shots, fps } = await opts.framesFor(s.dir);
+      const video = await encodeVideo(shots, fps, { format: opts.videoFormat });
+      videos.set(s.dir, { url: `data:${video.mime};base64,${video.data.toString('base64')}`, data: video.data, ext: video.ext });
+    }
+    warnings.push(`Sent ${[...videos.values()][0]?.ext.toUpperCase()} videos of the character's own model as data URLs: whether Ludo takes that (format, size, length) is untested.`);
+  }
   if (opts.motion) {
     motion3d = useMotion(project, opts.motion);
     let body: Body | undefined;
@@ -299,7 +310,7 @@ export async function animateTransferMotion(project: Project, providers: Provide
         frames: asset.animations[opts.animation]?.frames ?? frames,
         fps: opts.fps ?? asset.animations[opts.animation]?.fps ?? 12,
         mode,
-        action: opts.preset ? `preset:${opts.preset}` : opts.motion ? `motion:${opts.motion}` : `video:${opts.video}`,
+        action: opts.label ?? (opts.preset ? `preset:${opts.preset}` : opts.motion ? `motion:${opts.motion}` : `video:${opts.video}`),
       },
     },
   });
@@ -309,7 +320,7 @@ export async function animateTransferMotion(project: Project, providers: Provide
     op: 'animate_transfer_motion',
     kind: 'animation',
     timeoutSec: opts.timeoutSec ?? 300,
-    note: `${opts.animation}: ${opts.preset ?? (opts.motion ? `motion ${opts.motion}` : opts.video)} (${dirs.join(', ')})`,
+    note: `${opts.animation}: ${opts.label ?? opts.preset ?? (opts.motion ? `motion ${opts.motion}` : opts.video)} (${dirs.join(', ')})`,
     onSubmitted: (_sub, genId) => {
       for (const [dir, v] of videos) saveSource(project, asset.id, genId, `video-${dir}.${v.ext}`, v.data);
     },

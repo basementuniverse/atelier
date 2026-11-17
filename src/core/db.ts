@@ -10,7 +10,7 @@ import type { ProviderName } from './env.js';
  * art/.atelier/atelier.db (gitignored). Uses node:sqlite, so no native build.
  */
 
-export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers' | 'tileset' | 'skeleton' | 'proxy' | 'depth' | 'reference' | 'model' | 'redraw' | 'motion' | 'body';
+export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers' | 'tileset' | 'skeleton' | 'proxy' | 'depth' | 'reference' | 'model' | 'redraw' | 'motion' | 'body' | 'rig' | 'clip';
 export type JobStatus = 'pending' | 'done' | 'failed' | 'cancelled';
 
 /** Where a job's images go when it finishes */
@@ -59,6 +59,10 @@ export type PendingOp = {
   task?: string;
   /** model (Phase 7): the provider's model name, the hash of the image and the direction it was made from */
   model3d?: { name: string; fromHash: string; direction: string };
+  /** rig (Phase 9): what kind of body was rigged */
+  rig?: { type: 'humanoid' | 'quadruped' | 'other' };
+  /** clip (Phase 9): the clip's name, and what made it */
+  clip?: { name: string; preset?: string; prompt?: string; loop: boolean };
   /** motion (Phase 8): Meshy library clips to import, and where to */
   meshy?: { actionIds: number[]; into: 'project' | 'library' };
   /** body (Phase 8): the still SAM 3D Body measured, and the sizes to scale its keypoints by */

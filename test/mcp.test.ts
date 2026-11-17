@@ -124,6 +124,10 @@ describe('MCP server', () => {
         'motion_import',
         'motion_edit',
         'body_estimate',
+        // Phase 9
+        'rig_model',
+        'model_clip',
+        'animate_from_model',
       ].sort()
     );
   });

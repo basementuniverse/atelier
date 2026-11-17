@@ -1,6 +1,6 @@
 # Atelier: notes for Claude
 
-Atelier is a local MCP server for 2D game art. Read **docs/SPEC.md** before making changes. It covers the architecture, the data model, what Phases 0–8 built, the provider details (and what is still unverified live) and the Phase 9–10 plans. **docs/SETUP.md** is the user-facing install guide; update it whenever setup steps change. **docs/guide/** holds the user-facing tutorials and recipes. When you add, rename or change a tool, its parameters or a workflow, update the matching guide page and `docs/guide/reference.md`, and move features from "What's coming" in `docs/guide/README.md` once they're built.
+Atelier is a local MCP server for 2D game art. Read **docs/SPEC.md** before making changes. It covers the architecture, the data model, what Phases 0–9 built, the provider details (and what is still unverified live) and the Phase 10 plan. **docs/SETUP.md** is the user-facing install guide; update it whenever setup steps change. **docs/guide/** holds the user-facing tutorials and recipes. When you add, rename or change a tool, its parameters or a workflow, update the matching guide page and `docs/guide/reference.md`, and move features from "What's coming" in `docs/guide/README.md` once they're built.
 
 - **Commands:** `npm test` (vitest, no network), `npm run typecheck`, `npm run build`, `npm run dev -- <cmd> --project <game>`.
 - **stdout is the MCP transport.** Log via `log()` from `src/core/env.ts` (stderr) only.
@@ -13,5 +13,6 @@ Atelier is a local MCP server for 2D game art. Read **docs/SPEC.md** before maki
 - **State:** jobs, ledger and human requests live in SQLite (`node:sqlite`, `art/.atelier/atelier.db`). The web client in `web/` is plain ES modules (Preact + htm via import map), no build step.
 - **Credentials** live only in the gitignored `.env`. Never print, log or commit keys.
 - **3D motions** (Phase 8) are VRM humanoid rotations; every importer goes through `retarget()` in `src/core/retarget.ts`. The shared library is `$ATELIER_LIBRARY_DIR` (tests point it at a temp dir in `test/setup.ts`; scratch scripts must too).
+- **Rigged models** (Phase 9) are posed by `web/render/skin.js` (linear blend skinning) and `src/core/rigmodel.ts`; motions reach a rig through `restAlignment()` in `retarget.ts`, the same alignment imports use.
 - **3D renders** come from `web/render/` (plain JS with `.d.ts`, imported by Node and by the browser). Anything that becomes or judges a frame uses `raster.js`; three.js is only the Model page's orbit view.
 - **The target game components** are at `~/Projects/game-components`. Check export formats against their source (`content-manager`, `texture-atlas`, `sprite`, `tile-map`, `animation`).

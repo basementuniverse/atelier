@@ -51,6 +51,7 @@ import { editStoredMotion, getMotion, hasMotion, libraryDir, listMotions, motion
 import { estimateBodyFromRest, estimateBodySam3d, importMeshy, importMotionFile } from '../core/motionImport.js';
 import { bodyOf } from '../core/motion3d.js';
 import { motionSheet } from '../core/mannequin.js';
+import { addModelClip, animateFromModel, performanceSheet, renderRigImages, rigModel } from '../core/rigmodel.js';
 import { MOTION_TEMPLATE_NAMES, humanoid, type MotionTemplate } from '../core/skeleton.js';
 import { collisionForExport, collisionPreview, computeCollision, paletteSwapAsset, setEffect } from '../core/effects.js';
 import { setCutout } from '../core/cutout.js';
@@ -147,6 +148,8 @@ export const INSTRUCTIONS = `Atelier makes 2D game art for one game project: a s
 Reference images are assets of kind 'reference' (art direction, never exported): reference_create from images, reference_extract to cut props or a character out of a mockup (boxes, a mask, or a task's marks), reference_generate for variations, a turnaround or poses. Other assets draw from them with references: ["ref:<id>"] or ["ref:<id>/<label>"], per call or standing on the asset (asset_create / asset_update { references }).
 
 3D models (Phase 7): generate_model (paid) makes a GLB of an asset from its still; model_fit_view (free) finds the view the still was drawn at; generate_rotation { method: 'model' } renders any number of directions (directionPreset compass-16 or yaw-32) at the game's camera (style.view) with one scale; human_model opens the Model page.
+
+Animated 3D characters (Phase 9): rig_model rigs an asset's model (Ludo, or Meshy through fal); animate_from_model plays a library motion or a clip (model_clip: Ludo's presets and prompted motions, also for animals) on it in any direction, as rendered frames (direct, pixel), a video for Ludo, or PixelLab keypoints.
 
 3D motions (Phase 8): motion_list shows the game's and the shared library's (walks, attacks…); motion_import brings files (BVH, FBX, GLB, VRMA, SMPL) or Meshy's library in; animate_from_skeleton { motion }, skeleton_render_guides { motion }, export_cutout and animate_transfer_motion { motion } use them in any direction.
 
@@ -2155,16 +2158,114 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         passes: z.array(z.enum(['colour', 'lit', 'depth', 'normals', 'mask', 'parts'])).optional().describe("default ['colour']"),
         size: z.number().int().min(16).max(2048).optional(),
         supersample: z.number().int().min(1).max(4).optional(),
+        motion: z.string().optional().describe('the rigged model (Phase 9) in a library motion, at `at`'),
+        clip: z.string().optional().describe("the rigged model in one of its clips, at `at`"),
+        at: z.number().min(0).max(1).optional().describe('how far through the motion or clip (default 0)'),
       },
     },
     args =>
       run(async () => {
+        if (args.motion || args.clip) {
+          const images = await renderRigImages(project, args);
+          return [text(`${args.assetId}'s rigged model in ${args.motion ?? args.clip} at ${args.at ?? 0}. Passes: ${images.map(i => i.pass).join(', ')}.`), ...images.map(i => image(i.png))];
+        }
         const r = await renderModelImages(project, args);
         const v = r.view;
         return [
           text(`${args.assetId}: yaw ${v.yaw}°, pitch ${v.pitch}°, ${v.mode}${v.mode === 'perspective' ? ` (fov ${v.fov}°)` : ''}, ${Math.round(r.scale * 100) / 100} px per unit. Passes: ${r.images.map(i => i.pass).join(', ')}.`),
           ...r.images.map(i => image(i.png)),
         ];
+      })
+  );
+
+  // ---------------------------------------------------------------------------
+  // Animated 3D characters (Phase 9)
+  // ---------------------------------------------------------------------------
+
+  server.registerTool(
+    'rig_model',
+    {
+      title: "Rig an asset's model",
+      description:
+        "Paid. Give the asset's 3D model (generate_model) a skeleton and skin weights, so it can play motions: provider ludo (default; 1 credit) with type humanoid (its 22-joint template, named as Mixamo names them, so library motions play on it) or quadruped/other (its general rig, for any body; play Ludo's clips on it with model_clip), or fal (Meshy's rigging, humanoids only, about $0.20). The rigged GLB is kept in models/ as model.rig, with its bones mapped to VRM's. Returns the rig from four directions.",
+      inputSchema: {
+        assetId: z.string(),
+        type: z.enum(['humanoid', 'quadruped', 'other']).optional().describe('default: humanoid for a character, else other'),
+        provider: z.enum(['ludo', 'fal']).optional(),
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await rigModel(project, providers, args);
+        const lines = [opSummary(r)];
+        const rig = project.asset(args.assetId).model?.rig;
+        if (rig && r.done.length) lines.push(`Rig: ${rig.file} (${rig.source}, ${rig.joints} joints${rig.humanoid ? ', a humanoid: library motions play on it' : ''}).`);
+        return [text(lines.join('\n')), ...(rig && r.done.length ? [image(await performanceSheet(project, args.assetId, {}))] : [])];
+      })
+  );
+
+  server.registerTool(
+    'model_clip',
+    {
+      title: 'Add a motion clip to a rigged model (Ludo)',
+      description:
+        "Paid (Ludo). A motion made for this rig, kept with the model (models/clips/) to play with animate_from_model { clip }: a preset (an id from motion_presets: walks, runs, attacks, idles, also for animals) retargeted onto it, or a motion in words (prompt), which returns several candidates (variants, default 2) named <name>-1, <name>-2 to choose from. This is how quadrupeds and other non-humanoid rigs get motions; humanoids can also play library motions for free. mirror swaps left and right; inPlace removes travel.",
+      inputSchema: {
+        assetId: z.string(),
+        preset: z.string().optional(),
+        prompt: z.string().optional(),
+        name: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional(),
+        mirror: z.boolean().optional(),
+        inPlace: z.boolean().optional(),
+        variants: z.number().int().min(1).max(8).optional(),
+        loop: z.boolean().optional(),
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await addModelClip(project, providers, args);
+        const clips = project.asset(args.assetId).model?.rig?.clips ?? [];
+        const lines = [opSummary(r), `Clips: ${clips.map(c => `${c.name} (${Math.round((c.frames / c.fps) * 100) / 100} s)`).join(', ') || 'none yet'}.`];
+        const newest = clips.at(-1);
+        return [text(lines.join('\n')), ...(newest && r.done.length ? [image(await performanceSheet(project, args.assetId, { clip: newest.name, count: 6 }))] : [])];
+      })
+  );
+
+  server.registerTool(
+    'animate_from_model',
+    {
+      title: "Animate from the asset's rigged model",
+      description:
+        "Play a library motion (motion_list) or one of the model's clips (model_clip) on the asset's rigged model (rig_model), per direction. output direct (free): the rendered frames, one scale for every direction and frame, the model's ground point on the pivot, contacts, fps and loop from the motion; right for prerendered-3d. pixel (free): the same with the asset's pixelate recipe and palette. video (paid, Ludo): the character's own model playing it, rendered at each direction's view, as Ludo's transfer-motion video onto the painted still (sent as a data URL; untested live). keypoints (paid, PixelLab): the rig's joints, projected, as animate_from_skeleton's keypoints, with the body measured from the model (humanoid motions only). directions takes a list or a preset (compass-16, yaw-32). direct and pixel are normalised straight away, and normal_map { method: 'model' } then gives every frame its own normals. Returns the frames.",
+      inputSchema: {
+        assetId: z.string(),
+        motion: z.string().optional(),
+        clip: z.string().optional(),
+        animation: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional().describe("the name on the asset (default: the motion's or the clip's)"),
+        directions: z.union([z.string(), z.array(z.string())]).optional(),
+        output: z.enum(['direct', 'pixel', 'video', 'keypoints']).optional().describe('default by render: pixel → pixel, painted → video, prerendered-3d → direct'),
+        frames: z.number().int().min(2).max(64).optional().describe("default: the motion's length at fps"),
+        fps: z.number().positive().optional().describe('default 10'),
+        supersample: z.number().int().min(1).max(4).optional(),
+        videoFormat: z.enum(['mp4', 'gif']).optional(),
+        provider: providerArg,
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await animateFromModel(project, providers, args);
+        const name = args.animation ?? args.motion ?? args.clip!;
+        const rendered = project.asset(args.assetId).animations[name]?.rendered;
+        const lines = [opSummary(r), ...r.notes];
+        if (rendered && !r.pending.length) {
+          await normaliseAsset(project, { assetId: args.assetId, animation: name });
+          lines.push(`Rendered and normalised ${name}.`);
+          return [text(lines.join('\n')), ...(await sheetFor(args.assetId, 'frames', name))];
+        }
+        return [text(lines.join('\n')), ...(r.done.length ? await sheetFor(args.assetId, 'raw', name) : [])];
       })
   );
 

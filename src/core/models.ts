@@ -584,7 +584,7 @@ export function defaultOutput(project: Project): ModelOutput {
 }
 
 /** Directions named by a preset or a list; new ones are added to the asset (and flipped the way it flips) */
-function targetDirections(project: Project, asset: AssetRecord, input: string[] | string | undefined): { asset: AssetRecord; directions: string[] } {
+export function targetDirections(project: Project, asset: AssetRecord, input: string[] | string | undefined): { asset: AssetRecord; directions: string[] } {
   if (input === undefined) return { asset, directions: directionsToGenerate(asset) };
   const list = typeof input === 'string' ? resolveDirections(input) : input;
   const unknown = list.filter(d => yawOf(d) === undefined);
@@ -689,7 +689,7 @@ export async function rotateFromModel(project: Project, providers: Providers, op
 
 const round2 = (v: number) => Math.round(v * 100) / 100;
 
-function touchesEdge(img: PassImage): boolean {
+export function touchesEdge(img: PassImage): boolean {
   const { width, height, data } = img;
   for (let x = 0; x < width; x++) if (data[x * 4 + 3] > 8 || data[((height - 1) * width + x) * 4 + 3] > 8) return true;
   for (let y = 0; y < height; y++) if (data[y * width * 4 + 3] > 8 || data[(y * width + width - 1) * 4 + 3] > 8) return true;
@@ -771,16 +771,24 @@ export async function placeOnRender(png: Buffer, render: Rgba): Promise<{ image:
  * and cut to the frame's alpha. A flipped direction takes its source's, turned
  * the other way. Undefined for directions that weren't rendered.
  */
-export async function modelNormals(project: Project, asset: AssetRecord, animation: string, direction: string, frame: Rgba): Promise<Rgba | undefined> {
+export async function modelNormals(project: Project, asset: AssetRecord, animation: string, direction: string, frame: Rgba, index = 0): Promise<Rgba | undefined> {
   const rendered = asset.animations[animation]?.rendered;
   const from = asset.mirror[direction] ?? direction;
   if (!rendered || !rendered.directions.includes(from)) return undefined;
   const record = modelOf(project, asset);
-  if (!record || record.file !== rendered.model || !fs.existsSync(modelPath(project, asset, record))) return undefined;
-  const model = await loadModel(modelPath(project, asset, record));
-  const working = assetFrame(project, asset, rendered.scale);
-  const r = renderView(model, directionView(project, from), working, { passes: ['normals'], frontYaw: record.front.yaw, supersample: 2 });
-  let normals = await decode(await sharp(await passPng(r.normals!)).resize(asset.canvas.width, asset.canvas.height, { kernel: 'lanczos3', fit: 'fill' }).png().toBuffer());
+  let pass: PassImage | undefined;
+  if (rendered.motion || rendered.clip) {
+    // animate_from_model (Phase 9): the rigged model in this frame's pose
+    const { renderAnimatedFrame } = await import('./rigmodel.js');
+    pass = await renderAnimatedFrame(project, asset, animation, from, index, 'normals');
+  } else {
+    if (!record || record.file !== rendered.model || !fs.existsSync(modelPath(project, asset, record))) return undefined;
+    const model = await loadModel(modelPath(project, asset, record));
+    const working = assetFrame(project, asset, rendered.scale);
+    pass = renderView(model, directionView(project, from), working, { passes: ['normals'], frontYaw: record.front.yaw, supersample: 2 }).normals;
+  }
+  if (!pass) return undefined;
+  let normals = await decode(await sharp(await passPng(pass)).resize(asset.canvas.width, asset.canvas.height, { kernel: 'lanczos3', fit: 'fill' }).png().toBuffer());
   if (from !== direction) {
     normals = flipHorizontal(normals);
     // seen in a mirror, a slope that faced right faces left
