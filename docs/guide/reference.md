@@ -72,8 +72,9 @@ See [Skeletons](8-skeletons.md). `skeleton_estimate` and `animate_from_skeleton`
 | --- | --- | --- |
 | `motion_list` | The game's and the library's motions, with length, tags, source and licence (free) | `where`, `tag`, `search` |
 | `motion_get` | One motion's details and a mannequin playing it from four directions (free) | `id`, `assetId` (that character's body), `directions`, `frames` |
-| `motion_import` | A file (free: BVH, FBX, GLB, VRMA, SMPL), Meshy's library (paid, through fal) or a skeleton's motion, as a 3D motion | `file`, `meshy`, `fromSkeleton`, `id`, `into` (`library` \| `project`), `clip`, `boneMap`, `inPlace`, `tags`, `license`, `redistributable`, `up` |
-| `motion_edit` | Trims, loops, mirrors, turns, speeds up or resamples a motion (free) | `id`, `trim`, `loop`, `mirror`, `turn`, `speed`, `fps`, `inPlace`, `newId`, `saveAs`, `tags` |
+| `motion_import` | A file (free: BVH, FBX, GLB, VRMA, SMPL), Meshy's library (paid, through fal) or a skeleton's motion, as a 3D motion | `file`, `meshy`, `fromSkeleton`, `id`, `into` (`library` \| `project`), `clip`, `boneMap`, `inPlace`, `tags`, `license`, `redistributable`, `up`, `overwrite` |
+| `motion_edit` | Trims, loops, mirrors, turns, speeds up or resamples a motion (free); every edit is kept, to undo, redo or revert to the motion as imported | `id`, `trim`, `loop`, `mirror`, `turn`, `speed`, `fps`, `inPlace`, `newId`, `saveAs`, `tags`, `history` (`undo` \| `redo` \| `revert`) |
+| `motion_delete` | Removes a motion and its edit history: the game's copy first, else the library's (free; can't be undone) | `id`, `where` |
 | `body_estimate` | A character's 3D body, which 3D motions move: from its rest poses (free) or SAM 3D Body (paid) | `assetId`, `method` |
 
 See [3D motions](12-motions.md).

@@ -19,7 +19,7 @@ async function api(path, opts = {}) {
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data?.error ?? `HTTP ${res.status}`), { status: res.status, data });
   return data;
 }
 
@@ -183,6 +183,52 @@ function OnCharacter({ motionId, character }) {
   </div>`;
 }
 
+/** Undo, redo and revert: every edit is kept with the motion as it was imported */
+function History({ m, where, history, onSaved, onDeleted, setError, inBoth }) {
+  const [busy, setBusy] = useState(false);
+  const step = async action => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const r = await api(`motions/${encodeURIComponent(m.id)}/history`, { method: 'POST', body: { action, where } });
+      onSaved(r, `${r.notes.join('; ')}.`);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async () => {
+    const from = where === 'library' ? 'the library, which every game on this machine shares' : 'this game';
+    const stays = inBoth ? ` The ${where === 'project' ? "library's" : "game's"} copy stays.` : '';
+    if (!confirm(`Delete "${m.id}" from ${from}? Its edit history goes too, and this can't be undone.${stays}`)) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const r = await api(`motions/${encodeURIComponent(m.id)}`, { method: 'DELETE', body: { where } });
+      onDeleted(r, [`Deleted ${m.id} from the ${r.where}.`, ...r.notes].join(' '));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const steps = history?.steps ?? [];
+  const undone = history?.undone ?? [];
+  return html`<div class="stack">
+    <div class="row">
+      <button disabled=${busy || !steps.length} onClick=${() => step('undo')} title=${steps.length ? `Undo: ${steps[steps.length - 1]}` : 'No edits to undo'}>Undo</button>
+      <button disabled=${busy || !undone.length} onClick=${() => step('redo')} title=${undone.length ? `Redo: ${undone[0]}` : 'Nothing undone'}>Redo</button>
+      <button disabled=${busy || !steps.length} onClick=${() => step('revert')} title="Back to the motion as imported. Redo puts the edits back one at a time.">Revert to original</button>
+      <span style="flex:1"></span>
+      <button class="danger" disabled=${busy} onClick=${remove} title=${`Delete it from ${where === 'library' ? 'the library' : 'this game'}`}>Delete</button>
+    </div>
+    ${steps.length
+      ? html`<ol class="muted motion-history">${steps.map(s => html`<li>${s}</li>`)}</ol>`
+      : html`<span class="muted">No edits since it was imported${undone.length ? ` (${undone.length} undone)` : ''}.</span>`}
+  </div>`;
+}
+
 function Editor({ m, where, onSaved, setError }) {
   const [trim, setTrim] = useState([0, m.frames - 1]);
   const [blend, setBlend] = useState(Math.min(6, Math.floor(m.frames / 4)));
@@ -231,10 +277,22 @@ function Importer({ onImported, setError }) {
   const [into, setInto] = useState('library');
   const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(false);
+  // files whose motion id is taken where they're going: replace it, keep both, or skip
+  const [conflicts, setConflicts] = useState([]);
+  const send = async (body, done, clashes) => {
+    try {
+      const r = await api('motions/import', { method: 'POST', body });
+      done.push(`${r.motion.id} (${r.rig})${r.notes.length ? `: ${r.notes.join(' ')}` : ''}`);
+    } catch (e) {
+      if (e.status === 409 && e.data?.exists) clashes.push({ body, exists: e.data.exists });
+      else setError(`${body.name}: ${e.message}`);
+    }
+  };
   const take = async files => {
     setBusy(true);
     setError(undefined);
     const done = [];
+    const clashes = [];
     for (const file of files) {
       try {
         const data = await new Promise((resolve, reject) => {
@@ -243,14 +301,27 @@ function Importer({ onImported, setError }) {
           r.onerror = () => reject(r.error);
           r.readAsDataURL(file);
         });
-        const r = await api('motions/import', { method: 'POST', body: { name: file.name, data, into } });
-        done.push(`${r.motion.id} (${r.rig})${r.notes.length ? `: ${r.notes.join(' ')}` : ''}`);
+        await send({ name: file.name, data, into }, done, clashes);
       } catch (e) {
         setError(`${file.name}: ${e.message}`);
       }
     }
     setBusy(false);
+    setConflicts(c => [...c, ...clashes]);
     if (done.length) onImported(`Imported ${done.join('; ')}.`);
+  };
+  const resolve = async (conflict, how) => {
+    setConflicts(c => c.filter(x => x !== conflict));
+    if (how === 'skip') return;
+    setBusy(true);
+    setError(undefined);
+    const done = [];
+    const clashes = [];
+    const { id, where, free } = conflict.exists;
+    await send({ ...conflict.body, into: where, ...(how === 'replace' ? { id, overwrite: true } : { id: free }) }, done, clashes);
+    setBusy(false);
+    setConflicts(c => [...c, ...clashes]);
+    if (done.length) onImported(`${how === 'replace' ? 'Replaced' : 'Imported'} ${done.join('; ')}.`);
   };
   return html`<div
     class=${`card stack motion-drop ${over ? 'over' : ''}`}
@@ -268,6 +339,14 @@ function Importer({ onImported, setError }) {
       </select>
     </label>
     ${busy && html`<span class="muted">Importing…</span>`}
+    ${conflicts.map(c => html`<div class="notice ask stack">
+      <span><strong>${c.body.name}</strong>: "${c.exists.id}" is already in ${c.exists.where === 'library' ? 'the library' : 'this game'}. Replacing it drops its edits and their history (Revert to original undoes edits and keeps them).</span>
+      <div class="row">
+        <button disabled=${busy} onClick=${() => resolve(c, 'replace')}>Replace it</button>
+        <button disabled=${busy} onClick=${() => resolve(c, 'both')}>Keep both, as ${c.exists.free}</button>
+        <button disabled=${busy} onClick=${() => resolve(c, 'skip')}>Skip</button>
+      </div>
+    </div>`)}
   </div>`;
 }
 
@@ -280,11 +359,13 @@ export function MotionsPage() {
   const [error, setError] = useState();
   const [message, setMessage] = useState();
   const [pitch, setPitch] = useState(30);
-  const load = async () => {
+  const [fetches, setFetches] = useState(0);
+  /** the list; pick: choose the first motion (none chosen, or the chosen one was deleted) */
+  const load = async (pick = !sel) => {
     try {
       const r = await api('motions');
       setList(r);
-      if (!sel && r.motions[0]) setSel(r.motions[0].id);
+      if (pick) setSel(r.motions[0]?.id);
     } catch (e) {
       setError(e.message);
     }
@@ -294,12 +375,16 @@ export function MotionsPage() {
     api('status').then(() => {}, () => {});
   }, []);
   useEffect(() => {
-    if (!sel) return;
+    if (!sel) return setDetail(undefined);
     api(`motions/${encodeURIComponent(sel)}`).then(setDetail, e => setError(e.message));
-  }, [sel]);
+  }, [sel, fetches]);
   const shown = useMemo(() => (list?.motions ?? []).filter(m => `${m.id} ${m.name} ${m.tags.join(' ')}`.toLowerCase().includes(search.toLowerCase())), [list, search]);
   if (!list) return html`<p class="muted">Loading…</p>`;
   const m = detail?.motion;
+  // in both: the game's copy is the one edited and deleted
+  const inBoth = list.motions.find(x => x.id === m?.id)?.where === 'both';
+  const where = detail?.where;
+  const saved = (r, msg) => (setMessage(msg), setSel(r.motion.id), setDetail({ ...detail, motion: r.motion, where: r.where, history: r.history, seam: r.seam }), load(false));
   const chars = list.characters;
   const char = chars.find(c => c.id === character);
   return html`
@@ -334,7 +419,23 @@ export function MotionsPage() {
           <div class="stack" style="min-width:300px">
             <label class="row">Camera pitch <input type="range" min="0" max="80" value=${pitch} onInput=${e => setPitch(Number(e.target.value))} /> ${pitch}°</label>
             <span class="muted">Contacts: left ${JSON.stringify(m.contacts.leftFoot)}, right ${JSON.stringify(m.contacts.rightFoot)}</span>
-            <${Editor} m=${m} where=${detail.where === 'both' ? 'project' : detail.where} setError=${setError} onSaved=${(r, msg) => (setMessage(msg), setSel(r.motion.id), setDetail({ ...detail, motion: r.motion }), load())} />
+            <${Editor} m=${m} where=${where} setError=${setError} onSaved=${saved} />
+            <${History}
+              m=${m}
+              where=${where}
+              inBoth=${inBoth}
+              history=${detail.history}
+              setError=${setError}
+              onSaved=${saved}
+              onDeleted=${(r, msg) => {
+                setMessage(msg);
+                // a game's copy deleted with the library's still there: show the library's
+                if (inBoth) {
+                  setFetches(x => x + 1);
+                  load(false);
+                } else load(true);
+              }}
+            />
           </div>
         </div>
         <div class="row">

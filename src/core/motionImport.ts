@@ -7,7 +7,7 @@ import type { JobState, Provider } from '../providers/provider.js';
 import type { PendingOp } from './db.js';
 import type { ProviderName } from './env.js';
 import type { Body, Motion } from './schema.js';
-import { saveMotion, summarise, hasMotion, type MotionSummary, type Where } from './motions.js';
+import { claimMotionId, forgetHistory, saveMotion, summarise, type MotionSummary, type Where } from './motions.js';
 import { parseBvh, retarget, type SourceClip } from './retarget.js';
 import { readFbxClip, readGltfClip, readSmplParams, smplClip, type ClipInfo } from './importers.js';
 import { mannequinGlb } from './mannequin.js';
@@ -98,7 +98,7 @@ export async function importMotionFile(project: Project | undefined, opts: Impor
   if (clip.clips && clip.clips.length > 1) notes.push(`The file has ${clip.clips.length} animations (${clip.clips.map(c => c.name).join(', ')}); this is "${clip.name}". Pass clip for another.`);
   const id = opts.id ?? slug(clip.name && clip.name !== 'mixamo.com' ? clip.name : path.basename(filename, path.extname(filename)));
   const into = opts.into ?? 'library';
-  if (!opts.overwrite && hasMotion(into === 'project' ? project : undefined, id) === into) throw new Error(`A motion "${id}" is already in the ${into}. Pass another id, or overwrite: true.`);
+  claimMotionId(project, id, into, opts.overwrite);
   // Mixamo's files are fine in games, but mustn't be passed on
   const mixamo = clip.bones.some(b => /mixamorig/i.test(b.name));
   const source: Motion['source'] = {
@@ -112,6 +112,8 @@ export async function importMotionFile(project: Project | undefined, opts: Impor
   if (r.unmapped.length) notes.push(`Not in the file, so held still: ${r.unmapped.join(', ')}.`);
   if (!r.motion.contacts.leftFoot.length && !r.motion.contacts.rightFoot.length) notes.push("No foot stays planted (it may be in the air, or slide): every frame keeps the nearest foot on the ground. Check its contacts.");
   const file = saveMotion(project, r.motion, into);
+  // a new original: earlier edits were to the motion this replaces
+  forgetHistory(project, id, into);
   if (project) project.record({ op: 'motion_import', note: `${id} from ${path.basename(filename)} (${format}, ${r.rig}) into the ${into}`, affectsExport: false });
   return { motion: summarise(r.motion, into), rig: r.rig, unmapped: r.unmapped, clips: clip.clips, file, notes };
 }

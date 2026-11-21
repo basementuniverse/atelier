@@ -47,7 +47,7 @@ import { createReference, extractReference, generateReference, referenceSheet } 
 import { isReferenceKind, referenceImages, resolveRef } from '../core/references.js';
 import { generateTileset, importTileSheet } from '../core/tiles.js';
 import { animateFromSkeleton, cameraPitch, createSkeleton, estimateRest, renderGuides, resolveSkeleton, restSheet, setMotion } from '../core/rig.js';
-import { editStoredMotion, getMotion, hasMotion, libraryDir, listMotions, motionFrom2D, saveMotion, seamError, summarise, type MotionSummary } from '../core/motions.js';
+import { claimMotionId, deleteMotion, editStoredMotion, forgetHistory, getMotion, historySummary, libraryDir, listMotions, motionFrom2D, saveMotion, seamError, stepHistory, summarise, type MotionSummary } from '../core/motions.js';
 import { estimateBodyFromRest, estimateBodySam3d, importMeshy, importMotionFile } from '../core/motionImport.js';
 import { bodyOf } from '../core/motion3d.js';
 import { motionSheet } from '../core/mannequin.js';
@@ -1369,6 +1369,9 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
           motion.root.travel ? `Travel taken out: ${motion.root.travel.map(v => Math.round(v * 100) / 100).join(', ')} hip heights` : 'Not in place',
           `Bones: ${Object.keys(motion.rotations).join(', ')}`,
         ];
+        const history = historySummary(project.isInitialised() ? project : undefined, motion.id, where);
+        if (history.steps.length) lines.push(`Edits since import (motion_edit { history: 'undo' } or 'revert'): ${history.steps.map((s, i) => `${i + 1}. ${s}`).join('; ')}`);
+        if (history.undone.length) lines.push(`Undone (motion_edit { history: 'redo' } puts back the first): ${history.undone.join('; ')}`);
         return [text(lines.join('\n')), image(sheet)];
       })
   );
@@ -1415,8 +1418,9 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
           if (!animation) throw new Error(`Skeleton "${skeleton.id}" has no animation "${args.fromSkeleton.animation}"`);
           const motion = motionFrom2D(skeleton, args.id ?? args.fromSkeleton.animation, animation);
           const into = args.into ?? 'library';
-          if (!args.overwrite && hasMotion(into === 'project' ? project : undefined, motion.id) === into) throw new Error(`A motion "${motion.id}" is already in the ${into}. Pass another id, or overwrite: true.`);
+          claimMotionId(target, motion.id, into, args.overwrite);
           saveMotion(target, { ...motion, ...(args.name ? { name: args.name } : {}), tags: [...motion.tags, ...(args.tags ?? [])] }, into);
+          forgetHistory(target, motion.id, into);
           summary = summarise(motion, into);
         } else {
           const r = await importMotionFile(target, { ...args, file: args.file });
@@ -1434,7 +1438,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Edit a 3D motion',
       description:
-        "Free. Change a motion where it is (the game's copy if it has one, else the library's): trim to frames, loop (cross-fade that many frames of the end into the start; the result reports the seam before and after), mirror (left ↔ right), turn (degrees, or 'front' to face +Z), speed (play faster or slower), fps (resample, keeping the length), inPlace, rename (newId), name and tags. saveAs writes the result as a new motion instead. Contacts are found again after anything that moves frames. Returns its sheet.",
+        "Free. Change a motion where it is (the game's copy if it has one, else the library's): trim to frames, loop (cross-fade that many frames of the end into the start; the result reports the seam before and after), mirror (left ↔ right), turn (degrees, or 'front' to face +Z), speed (play faster or slower), fps (resample, keeping the length), inPlace, rename (newId), name and tags. saveAs writes the result as a new motion instead. Contacts are found again after anything that moves frames. Every edit is kept: history 'undo' and 'redo' step through them, and 'revert' returns the motion as it was imported (redo then steps forward again); motion_get lists them. Importing it again with overwrite starts a new history. Returns its sheet.",
       inputSchema: {
         id: z.string(),
         where: z.enum(['project', 'library']).optional(),
@@ -1451,13 +1455,35 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         tags: z.array(z.string()).optional(),
         addTags: z.array(z.string()).optional(),
         removeTags: z.array(z.string()).optional(),
+        history: z.enum(['undo', 'redo', 'revert']).optional().describe('instead of an edit: undo the last, redo the last undone, or revert to the motion as imported'),
       },
     },
     args =>
       run(async () => {
-        const r = editStoredMotion(project.isInitialised() ? project : undefined, args);
+        const { history, ...edit } = args;
+        const target = project.isInitialised() ? project : undefined;
+        if (history && Object.entries(edit).some(([k, v]) => v !== undefined && k !== 'id' && k !== 'where')) throw new Error('history goes on its own: undo, redo or revert, then edit.');
+        const r = history ? stepHistory(target, args.id, history, args.where) : editStoredMotion(target, edit);
         const sheet = await motionSheet(r.motion, { pitch: project.isInitialised() ? cameraPitch(project) : 30 });
         return [text([`${r.motion.id} (${r.where}): ${r.notes.join('; ') || 'nothing changed'}.`].join('\n')), image(sheet)];
+      })
+  );
+
+  server.registerTool(
+    'motion_delete',
+    {
+      title: 'Delete a 3D motion',
+      description:
+        "Free. Remove a motion and its edit history: the game's copy if it has one, else the library's (which every game on this machine shares), or the one where names. This can't be undone. Sprites already drawn from it keep their frames; the result lists animations that would need it back to be redrawn.",
+      inputSchema: {
+        id: z.string(),
+        where: z.enum(['project', 'library']).optional(),
+      },
+    },
+    args =>
+      run(() => {
+        const r = deleteMotion(project.isInitialised() ? project : undefined, args.id, args.where);
+        return [text([`Deleted ${args.id} from the ${r.where}.`, ...r.notes].join('\n'))];
       })
   );
 

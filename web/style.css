@@ -245,4 +245,6 @@ ol.marks.read li { align-items: baseline; padding: 0; }
 /* The Motions page (Phase 8) */
 .motion-list { max-height: 360px; overflow: auto; }
 .motion-list button { text-align: left; }
+.motion-history { margin: 0; padding-left: 20px; max-height: 120px; overflow-y: auto; flex-shrink: 0; line-height: 1.4; }
+.motion-drop .notice.ask { margin-bottom: 0; }
 .motion-drop.over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); }

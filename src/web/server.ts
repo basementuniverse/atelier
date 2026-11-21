@@ -52,7 +52,7 @@ import type { AssetRecord, Task } from '../core/schema.js';
 import { isReferenceKind, referenceImages, resolveRef } from '../core/references.js';
 import { createReference, extractReference, slugLabel } from '../core/refsheets.js';
 import { editModel, fitModelView, modelOf, rotateFromModel } from '../core/models.js';
-import { editStoredMotion, getMotion, libraryDir, listMotions, seamError } from '../core/motions.js';
+import { MotionExistsError, deleteMotion, editStoredMotion, getMotion, historySummary, libraryDir, listMotions, seamError, stepHistory } from '../core/motions.js';
 import { importMotionFile } from '../core/motionImport.js';
 import { renderRigImages } from '../core/rigmodel.js';
 import { bodyOf, motionJoints3d } from '../core/motion3d.js';
@@ -129,7 +129,9 @@ const THREE_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.resolve('t
 class HttpError extends Error {
   constructor(
     readonly status: number,
-    message: string
+    message: string,
+    /** more fields for the page, beside error */
+    readonly extra?: Record<string, unknown>
   ) {
     super(message);
   }
@@ -571,11 +573,22 @@ export async function startWebServer(
         }
         if (method === 'GET' && id && !sub) {
           const { motion, where } = getMotion(project, id);
-          return { motion, where, seam: motion.loop ? seamError(motion) : null };
+          return { motion, where, seam: motion.loop ? seamError(motion) : null, history: historySummary(project, id, where) };
         }
         if (method === 'POST' && id && sub === 'edit') {
           const r = editStoredMotion(project, { ...MotionEditBody.parse(body), id });
-          return { motion: r.motion, where: r.where, notes: r.notes };
+          return { motion: r.motion, where: r.where, notes: r.notes, seam: r.motion.loop ? seamError(r.motion) : null, history: historySummary(project, r.motion.id, r.where) };
+        }
+        if (method === 'POST' && id && sub === 'history') {
+          // undo, redo, or back to the motion as imported
+          const b = z.object({ action: z.enum(['undo', 'redo', 'revert']), where: z.enum(['project', 'library']).optional() }).strict().parse(body);
+          const r = stepHistory(project, id, b.action, b.where);
+          return { motion: r.motion, where: r.where, notes: r.notes, seam: r.motion.loop ? seamError(r.motion) : null, history: historySummary(project, id, r.where) };
+        }
+        if (method === 'DELETE' && id && !sub) {
+          const b = z.object({ where: z.enum(['project', 'library']).optional() }).strict().parse(body);
+          const r = deleteMotion(project, id, b.where);
+          return { where: r.where, notes: r.notes };
         }
         if (method === 'POST' && id && sub === 'preview') {
           // the motion on a character's projected skeleton, as animate_from_skeleton would send it
@@ -594,6 +607,8 @@ export async function startWebServer(
           };
         }
       } catch (e) {
+        // an import whose id is taken: the page offers to replace it or keep both
+        if (e instanceof MotionExistsError) throw new HttpError(409, e.message, { exists: { id: e.id, where: e.where, free: e.free } });
         if (e instanceof Error && !(e instanceof z.ZodError) && !(e instanceof HttpError)) throw new HttpError(400, e.message);
         throw e;
       }
@@ -1006,7 +1021,7 @@ export async function startWebServer(
         e instanceof HttpError ? e.status : e instanceof TaskConflictError ? 409 : e instanceof z.ZodError || e instanceof SyntaxError ? 400 : 500;
       const message = e instanceof z.ZodError ? z.prettifyError(e) : e instanceof Error ? e.message : String(e);
       if (status === 500) log('web:', message);
-      send(res, status, JSON.stringify({ error: message }), MIME['.json']);
+      send(res, status, JSON.stringify({ error: message, ...(e instanceof HttpError ? e.extra : {}) }), MIME['.json']);
     }
   });
 

@@ -124,6 +124,8 @@ describe('MCP server', () => {
         'motion_import',
         'motion_edit',
         'body_estimate',
+        // after Phase 10
+        'motion_delete',
         // Phase 9
         'rig_model',
         'model_clip',

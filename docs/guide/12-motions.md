@@ -55,7 +55,11 @@ On the way in, a motion is turned to face the camera, its travel is taken out so
   | `inPlace: false` | Puts its travel back |
   | `saveAs: '<id>'` | Keeps the original and saves the edit as a new motion |
 
-- **On the Motions page:** pick a motion to see it play on a mannequin, turn it to any of the 8 directions and change the camera's pitch. Choose a character under **On a character** to see the motion on its skeleton in every direction it has a rest pose in, the way PixelLab will get it. Trim, loop, speed, mirror and the rest are beside it.
+- **Every edit can be taken back.** Atelier keeps each motion as it was imported, with the list of edits since. `motion_edit { history: 'undo' }` takes back the last one, `'redo'` puts it back, and `'revert'` returns the motion as imported (redo then steps forward again, one edit at a time). `motion_get` lists the edits. A new edit after an undo drops what was left to redo.
+- **`motion_delete`** (free) removes a motion and its history: the game's copy if it has one, else the library's (which every game shares), or the one `where` names. It can't be undone. Sprites already drawn from it keep their frames; the result names any animation that would need it back to be redrawn.
+- **Importing a file again:** `motion_import` refuses an id that's already taken; pass `overwrite: true` to replace it (its edits and their history go too, and the new import is the new original) or another `id` to keep both.
+
+- **On the Motions page:** pick a motion to see it play on a mannequin, turn it to any of the 8 directions and change the camera's pitch. Choose a character under **On a character** to see the motion on its skeleton in every direction it has a rest pose in, the way PixelLab will get it. Trim, loop, speed, mirror and the rest are beside it, with **Undo**, **Redo**, **Revert to original** and the list of edits so far, and **Delete** (which asks first). Dropping a file whose motion is already there asks whether to **Replace it**, **Keep both** (under the next free id, such as `walking-2`) or **Skip**.
 
 ## Recipe: a character's body
 
@@ -86,6 +90,8 @@ On the way in, a motion is turned to face the camera, its travel is taken out so
 | Feet slide or float | Check its contacts in `motion_get`. A clip with no planted foot keeps the nearest foot on the ground every frame. |
 | The arms sit oddly on a character | Its body came from rough rest poses: fix them with `human_pose`, or try `body_estimate { method: 'sam3d' }`. |
 | "not redistributable" | It's a Mixamo file (or you said so): fine in your game, but don't publish the motion file. |
+| An edit made it worse | Undo it, or **Revert to original** (`motion_edit { history: 'revert' }`); no need to import it again. |
+| "Nothing to undo" on a motion you edited | Edits made before undo history existed (21 Nov 2026), or a file changed outside Atelier, start a new history from the motion as it is. Import the file again with `overwrite: true` (or **Replace it** on the page) to start from the original. |
 
 ## What's next
 

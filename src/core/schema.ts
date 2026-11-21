@@ -882,6 +882,44 @@ export const Motion = z
   });
 export type Motion = z.infer<typeof Motion>;
 
+/** One motion_edit, as kept in a motion's history (ids, renames and saveAs aren't steps) */
+export const MotionEditStep = z
+  .object({
+    trim: z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]).optional(),
+    loop: z.union([z.number().int().nonnegative(), z.boolean()]).optional(),
+    mirror: z.boolean().optional(),
+    turn: z.union([z.number(), z.literal('front')]).optional(),
+    speed: z.number().positive().optional(),
+    fps: z.number().positive().optional(),
+    inPlace: z.boolean().optional(),
+    name: z.string().optional(),
+    tags: z.array(z.string()).optional(),
+    addTags: z.array(z.string()).optional(),
+    removeTags: z.array(z.string()).optional(),
+  })
+  .strict();
+export type MotionEditStep = z.infer<typeof MotionEditStep>;
+
+const MotionHistoryEntry = z.object({ edit: MotionEditStep, notes: z.array(z.string()).default([]), at: z.string() });
+
+/**
+ * motions/.history/<id>.json: a motion's edits, kept so they can be undone. The
+ * motion file is always `original` with `steps` replayed in order, so undo,
+ * redo and revert only change which steps apply.
+ */
+export const MotionHistory = z.object({
+  version: z.literal(1).default(1),
+  /** the motion as imported (or as it was when first edited) */
+  original: Motion,
+  /** applied edits, oldest first */
+  steps: z.array(MotionHistoryEntry).default([]),
+  /** undone edits, the next to redo last; a new edit clears them */
+  undone: z.array(MotionHistoryEntry).default([]),
+  /** sha1 of the motion file these steps wrote: a file changed some other way starts a new history */
+  head: z.string(),
+});
+export type MotionHistory = z.infer<typeof MotionHistory>;
+
 // -----------------------------------------------------------------------------
 // tasks/<id>/task.json — work you ask Claude for (the reverse of a human request)
 // -----------------------------------------------------------------------------

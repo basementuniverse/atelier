@@ -7,8 +7,13 @@ import { Providers } from '../src/providers/registry.js';
 import { FalClient } from '../src/providers/fal.js';
 import { MOTION_TEMPLATES, fitRest, humanoid, motionJoints, type Joints } from '../src/core/skeleton.js';
 import {
+  MotionExistsError,
+  deleteMotion,
   editMotion,
   editStoredMotion,
+  historySummary,
+  readHistory,
+  stepHistory,
   getMotion,
   hasMotion,
   libraryDir,
@@ -220,6 +225,9 @@ describe('importing', () => {
     expect(r.motion).toMatchObject({ id: 'knee-bend', where: 'library', frames: 31 });
     expect(r.motion.source).toMatchObject({ kind: 'bvh', redistributable: false });
     await expect(importMotionFile(undefined, { file })).rejects.toThrow(/already in the library/);
+    const clash = await importMotionFile(undefined, { file }).catch(e => e);
+    expect(clash).toBeInstanceOf(MotionExistsError);
+    expect(clash).toMatchObject({ id: 'knee-bend', where: 'library', free: 'knee-bend-2' });
   });
 
   it('reads a glTF animation, and a VRMA through its own humanoid map', () => {
@@ -313,6 +321,92 @@ describe('editing', () => {
     editStoredMotion(p, { id: 'walk', newId: 'stroll' });
     expect(hasMotion(p, 'walk')).toBeUndefined();
     expect(hasMotion(p, 'stroll')).toBe('project');
+  });
+
+  it('keeps every edit, so it can be undone, redone or reverted to the original', () => {
+    const p = project();
+    saveMotion(p, walk(), 'project');
+    const file = path.join(p.art, 'motions', 'walk.json');
+    const original = fs.readFileSync(file, 'utf8');
+    expect(() => stepHistory(p, 'walk', 'undo')).toThrow(/Nothing to undo/);
+    editStoredMotion(p, { id: 'walk', trim: [2, 20] });
+    const trimmed = fs.readFileSync(file, 'utf8');
+    editStoredMotion(p, { id: 'walk', loop: 4 });
+    editStoredMotion(p, { id: 'walk', tags: ['gait'] });
+    // a change to nothing isn't a step
+    editStoredMotion(p, { id: 'walk', tags: ['gait'] });
+    expect(historySummary(p, 'walk', 'project').steps).toEqual(['trimmed to frames 2–20', expect.stringMatching(/^loops \(seam/), 'tags changed']);
+    expect(getMotion(p, 'walk').motion.frames).toBe(15);
+
+    stepHistory(p, 'walk', 'undo');
+    expect(getMotion(p, 'walk').motion.tags).not.toContain('gait');
+    const r = stepHistory(p, 'walk', 'undo');
+    expect(r.notes[0]).toMatch(/^undid: loops/);
+    // replaying from the original gives back the file each edit wrote
+    expect(fs.readFileSync(file, 'utf8')).toBe(trimmed);
+    expect(historySummary(p, 'walk', 'project').undone).toEqual([expect.stringMatching(/^loops/), 'tags changed']);
+    stepHistory(p, 'walk', 'redo');
+    expect(getMotion(p, 'walk').motion.loop).toBe(true);
+
+    // revert is undone by redo, a step at a time
+    expect(stepHistory(p, 'walk', 'revert').notes[0]).toMatch(/2 edits undone/);
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    expect(historySummary(p, 'walk', 'project')).toEqual({ steps: [], undone: ['trimmed to frames 2–20', expect.stringMatching(/^loops/), 'tags changed'] });
+    stepHistory(p, 'walk', 'redo');
+    expect(fs.readFileSync(file, 'utf8')).toBe(trimmed);
+    // a new edit clears what's left to redo
+    editStoredMotion(p, { id: 'walk', mirror: true });
+    expect(historySummary(p, 'walk', 'project')).toEqual({ steps: ['trimmed to frames 2–20', 'mirrored'], undone: [] });
+    expect(() => stepHistory(p, 'walk', 'redo')).toThrow(/Nothing to redo/);
+
+    // a rename carries the history; saveAs gives the copy one too, and leaves the source's alone
+    editStoredMotion(p, { id: 'walk', newId: 'stroll' });
+    expect(historySummary(p, 'stroll', 'project').steps).toHaveLength(2);
+    expect(fs.existsSync(path.join(p.art, 'motions', '.history', 'walk.json'))).toBe(false);
+    editStoredMotion(p, { id: 'stroll', speed: 2, saveAs: 'stroll-fast' });
+    expect(historySummary(p, 'stroll-fast', 'project').steps).toHaveLength(3);
+    expect(historySummary(p, 'stroll', 'project').steps).toHaveLength(2);
+    stepHistory(p, 'stroll-fast', 'revert');
+    expect(fs.readFileSync(path.join(p.art, 'motions', 'stroll-fast.json'), 'utf8')).toBe(original.replace('"id":"walk"', '"id":"stroll-fast"'));
+    // the history folder isn't a motion
+    expect(listMotions(p, { where: 'project' }).map(m => m.id).sort()).toEqual(['stroll', 'stroll-fast']);
+
+    // a file changed some other way (imported again, edited by hand) starts a new history
+    saveMotion(p, walk(), 'project');
+    expect(readHistory(p, 'walk', 'project')).toBeUndefined();
+    fs.writeFileSync(path.join(p.art, 'motions', 'stroll.json'), original.replace('"id":"walk"', '"id":"stroll"'));
+    expect(readHistory(p, 'stroll', 'project')).toBeUndefined();
+    expect(() => stepHistory(p, 'stroll', 'revert')).toThrow(/Nothing to revert/);
+  });
+
+  it("a game's copy of a library motion keeps the library's history", () => {
+    const p = project();
+    saveMotion(undefined, walk(), 'library');
+    editStoredMotion(undefined, { id: 'walk', trim: [0, 10] });
+    useMotion(p, 'walk');
+    expect(historySummary(p, 'walk', 'project').steps).toEqual(['trimmed to frames 0–10']);
+    stepHistory(p, 'walk', 'revert', 'project');
+    expect(getMotion(p, 'walk').motion.frames).toBe(walk().frames);
+    expect(getMotion(undefined, 'walk').motion.frames).toBe(11);
+  });
+
+  it('deletes a motion and its history, and says what was drawn from it', async () => {
+    const p = project();
+    saveMotion(undefined, walk(), 'library');
+    saveMotion(p, walk(), 'project');
+    editStoredMotion(p, { id: 'walk', trim: [0, 10] });
+    p.createAsset({ id: 'hero', kind: 'character', description: 'a knight', canvas: { width: 64, height: 64 } });
+    p.updateAsset('hero', { animations: { walk: { frames: 8, fps: 10, motion: { id: 'walk', pad: 0 } } } });
+    // the game's copy first
+    expect(deleteMotion(p, 'walk')).toEqual({ where: 'project', notes: [expect.stringMatching(/library's copy is still there/)] });
+    expect(fs.existsSync(path.join(p.art, 'motions', '.history', 'walk.json'))).toBe(false);
+    expect(hasMotion(p, 'walk')).toBe('library');
+    const r = deleteMotion(p, 'walk');
+    expect(r.where).toBe('library');
+    expect(r.notes.join(' ')).toMatch(/Drawn from it: hero\/walk/);
+    expect(hasMotion(p, 'walk')).toBeUndefined();
+    expect(() => deleteMotion(p, 'walk')).toThrow(/No motion "walk"/);
+    expect(p.provenance().filter(e => e.op === 'motion_delete')).toHaveLength(2);
   });
 });
 
@@ -547,6 +641,28 @@ describe('the Motions page API', () => {
       expect(one.body.motion.frames).toBe(31);
       const edited = await call('motions/bend/edit', { trim: [0, 15], where: 'project' });
       expect(edited.body.motion.frames).toBe(16);
+      expect(edited.body.history).toEqual({ steps: ['trimmed to frames 0–15'], undone: [] });
+      expect((await call('motions/bend')).body.history.steps).toHaveLength(1);
+      const reverted = await call('motions/bend/history', { action: 'revert' });
+      expect(reverted.body.motion.frames).toBe(31);
+      expect(reverted.body.history).toEqual({ steps: [], undone: ['trimmed to frames 0–15'] });
+      expect((await call('motions/bend/history', { action: 'undo' })).status).toBe(400);
+      expect((await call('motions/bend/history', { action: 'redo' })).body.motion.frames).toBe(16);
+      // importing over it: a conflict the page can resolve, then a replacement with a new history
+      const again = { name: 'bend.bvh', data: `data:text/plain;base64,${Buffer.from(bvh()).toString('base64')}`, into: 'project', id: 'bend' };
+      const clash = await call('motions/import', again);
+      expect(clash.status).toBe(409);
+      expect(clash.body.exists).toEqual({ id: 'bend', where: 'project', free: 'bend-2' });
+      expect((await call('motions/import', { ...again, overwrite: true })).status).toBe(200);
+      expect((await call('motions/bend')).body).toMatchObject({ motion: { frames: 31 }, history: { steps: [], undone: [] } });
+      expect((await call('motions/import', { ...again, id: 'bend-2' })).status).toBe(200);
+      const del = async (id: string, body: unknown) => {
+        const res = await fetch(`${web.url}/api/motions/${id}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        return { status: res.status, body: await res.json() };
+      };
+      expect(await del('bend-2', { where: 'project' })).toEqual({ status: 200, body: { where: 'project', notes: [] } });
+      expect((await del('bend-2', {})).status).toBe(400);
+      expect((await call('motions')).body.motions.map((m: { id: string }) => m.id)).not.toContain('bend-2');
       const preview = await call('motions/bend/preview', { assetId: 'hero', direction: 'w', frames: 4 });
       expect(preview.status).toBe(200);
       expect(preview.body.frames).toHaveLength(4);

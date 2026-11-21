@@ -1,8 +1,9 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { dirSetting, xdgDir } from './env.js';
 import type { Project } from './project.js';
-import { Motion, type Skeleton, type SkeletonAnimation } from './schema.js';
+import { Motion, MotionHistory, type MotionEditStep, type Skeleton, type SkeletonAnimation } from './schema.js';
 import { frameProgress, poseAt } from './skeleton.js';
 import { BONE_NAMES, PARENT, STAND, defaultBody, fk, mirrorName } from '../../web/render/humanoid.js';
 import { IDENTITY, conj, mul, normalize, rotX, rotY, rotate, slerp, type Quat } from '../../web/render/quat.js';
@@ -54,14 +55,29 @@ function compact(motion: Motion): Motion {
   };
 }
 
-export function saveMotion(project: Project | undefined, motion: Motion, where: Where): string {
-  const parsed = Motion.parse(compact(motion));
-  const dir = dirOf(project, where);
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `${parsed.id}.json`);
+function writeAtomic(file: string, text: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(parsed) + '\n');
+  fs.writeFileSync(tmp, text);
   fs.renameSync(tmp, file);
+}
+
+/** The motion as saveMotion stores it */
+const stored = (motion: Motion) => Motion.parse(compact(motion));
+
+/**
+ * Write a motion file. This doesn't touch its edit history: importers start
+ * a new one with forgetHistory, and a history whose file changed some other
+ * way is dropped when it's next read.
+ */
+export function saveMotion(project: Project | undefined, motion: Motion, where: Where): string {
+  return writeStored(project, stored(motion), where);
+}
+
+/** Write a motion that's already compact (rounding it again can move a value by its last decimal) */
+function writeStored(project: Project | undefined, motion: Motion, where: Where): string {
+  const file = path.join(dirOf(project, where), `${motion.id}.json`);
+  writeAtomic(file, JSON.stringify(motion) + '\n');
   return file;
 }
 
@@ -73,6 +89,25 @@ export function hasMotion(project: Project | undefined, id: string): Where | und
   if (project && fs.existsSync(motionFile(project, id, 'project'))) return 'project';
   if (fs.existsSync(motionFile(undefined, id, 'library'))) return 'library';
   return undefined;
+}
+
+/** An import whose id is taken where it's going; `free` is the next id that isn't */
+export class MotionExistsError extends Error {
+  constructor(
+    readonly id: string,
+    readonly where: Where,
+    readonly free: string
+  ) {
+    super(`A motion "${id}" is already in the ${where}. Pass another id, or overwrite: true.`);
+  }
+}
+
+/** Throw MotionExistsError unless the id is free where the motion is going (or it may be overwritten) */
+export function claimMotionId(project: Project | undefined, id: string, where: Where, overwrite?: boolean) {
+  if (overwrite || !fs.existsSync(motionFile(project, id, where))) return;
+  let i = 2;
+  while (fs.existsSync(motionFile(project, `${id}-${i}`, where))) i++;
+  throw new MotionExistsError(id, where, `${id}-${i}`);
 }
 
 /** A motion by id: the project's, else the library's */
@@ -90,6 +125,9 @@ export function useMotion(project: Project, id: string): Motion {
   const { motion, where } = getMotion(project, id);
   if (where === 'library') {
     saveMotion(project, motion, 'project');
+    // the game's copy keeps the library's edits, so it can still be undone or reverted
+    const history = readHistory(undefined, id, 'library');
+    if (history) writeHistory(project, id, 'project', history);
     project.record({ op: 'motion_use', note: `${id} copied from the library${motion.source.redistributable ? '' : ' (not redistributable: keep it out of public repos)'}`, affectsExport: false });
   }
   return motion;
@@ -520,15 +558,135 @@ export function motionFrom2D(skeleton: Skeleton, name: string, animation: Skelet
   return { ...motion, contacts: detectContacts(motion) };
 }
 
-/** motion_edit: edit a stored motion in place (the game's copy first), or save the result under a new id */
+// -----------------------------------------------------------------------------
+// Edit history (motions/.history/<id>.json): undo, redo and revert
+// -----------------------------------------------------------------------------
+
+const historyFile = (project: Project | undefined, id: string, where: Where) => path.join(dirOf(project, where), '.history', `${id}.json`);
+const fileHash = (file: string) => crypto.createHash('sha1').update(fs.readFileSync(file)).digest('hex');
+
+/** A motion's edit history; undefined when it has none, or its file has changed since (imported again, or edited by hand) */
+export function readHistory(project: Project | undefined, id: string, where: Where): MotionHistory | undefined {
+  const file = historyFile(project, id, where);
+  const motion = motionFile(project, id, where);
+  if (!fs.existsSync(file) || !fs.existsSync(motion)) return undefined;
+  try {
+    const history = MotionHistory.parse(JSON.parse(fs.readFileSync(file, 'utf8')));
+    return history.head === fileHash(motion) ? history : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Save a history for the motion file as it is now */
+function writeHistory(project: Project | undefined, id: string, where: Where, history: Omit<MotionHistory, 'head'>) {
+  writeAtomic(historyFile(project, id, where), JSON.stringify({ ...history, head: fileHash(motionFile(project, id, where)) }) + '\n');
+}
+
+/** Drop a motion's history: it was imported again, or deleted */
+export function forgetHistory(project: Project | undefined, id: string, where: Where) {
+  fs.rmSync(historyFile(project, id, where), { force: true });
+}
+
+/** The original with these steps replayed, each compacted as editStoredMotion saved it: the file the last step wrote */
+function replay(original: Motion, steps: MotionHistory['steps'], id: string): Motion {
+  let m = original;
+  for (const s of steps) m = stored(editMotion(m, s.edit).motion);
+  return { ...m, id };
+}
+
+export type MotionHistorySummary = {
+  /** applied edits, oldest first */
+  steps: string[];
+  /** undone edits, the next to redo first */
+  undone: string[];
+};
+
+const describe = (entry: MotionHistory['steps'][number]) => entry.notes.join('; ');
+
+/** What can be undone and redone */
+export function historySummary(project: Project | undefined, id: string, where: Where): MotionHistorySummary {
+  const history = readHistory(project, id, where);
+  return { steps: history?.steps.map(describe) ?? [], undone: history ? [...history.undone].reverse().map(describe) : [] };
+}
+
+/** motion_edit: edit a stored motion in place (the game's copy first), or save the result under a new id. Each change is kept in its history. */
 export function editStoredMotion(project: Project | undefined, opts: MotionEdit & { id: string; where?: Where; newId?: string; saveAs?: string }): { motion: Motion; where: Where; notes: string[] } {
   const where = opts.where ?? hasMotion(project, opts.id);
   if (!where) return { ...getMotion(project, opts.id), notes: [] };
   const motion = readMotion(motionFile(project, opts.id, where));
-  const { id: _id, where: _w, newId, saveAs, ...edit } = opts;
-  const r = editMotion(motion, { ...edit, id: saveAs ?? newId });
-  saveMotion(project, r.motion, where);
-  if (newId && newId !== opts.id) fs.rmSync(motionFile(project, opts.id, where));
+  const { id: _id, where: _w, newId, saveAs, ...rest } = opts;
+  const step = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined)) as MotionEditStep;
+  const r = editMotion(motion, step);
+  const id = saveAs ?? newId ?? opts.id;
+  const changed = JSON.stringify(stored(r.motion)) !== JSON.stringify(stored(motion));
+  const before = readHistory(project, opts.id, where);
+  const history = before ?? { version: 1 as const, original: motion, steps: [], undone: [] };
+  const notes = r.notes.length ? r.notes : [step.name !== undefined && step.tags === undefined && !step.addTags && !step.removeTags ? `named "${step.name}"` : 'tags changed'];
+  const next = changed ? { ...history, steps: [...history.steps, { edit: step, notes, at: new Date().toISOString() }], undone: [] } : history;
+  saveMotion(project, { ...r.motion, id }, where);
+  if (newId && newId !== opts.id && !saveAs) {
+    fs.rmSync(motionFile(project, opts.id, where));
+    forgetHistory(project, opts.id, where);
+  }
+  if (changed || before) writeHistory(project, id, where, next);
   if (project) project.record({ op: 'motion_edit', note: `${opts.id}${saveAs ? ` → ${saveAs}` : newId ? ` → ${newId}` : ''} (${where}): ${r.notes.join('; ') || 'names and tags'}`, affectsExport: false });
-  return { motion: r.motion, where, notes: [...r.notes, ...(saveAs ? [`saved as ${saveAs}`] : newId ? [`renamed ${newId}`] : [])] };
+  return { motion: readMotion(motionFile(project, id, where)), where, notes: [...r.notes, ...(saveAs ? [`saved as ${saveAs}`] : newId ? [`renamed ${newId}`] : [])] };
+}
+
+export type HistoryAction = 'undo' | 'redo' | 'revert';
+
+/** Step a motion's edits back or forward, or revert it to its original (which redo then steps forward from) */
+export function stepHistory(project: Project | undefined, id: string, action: HistoryAction, at?: Where): { motion: Motion; where: Where; notes: string[] } {
+  const where = at ?? hasMotion(project, id) ?? getMotion(project, id).where;
+  if (!fs.existsSync(motionFile(project, id, where))) throw new Error(`No motion "${id}" in the ${where}.`);
+  const history = readHistory(project, id, where);
+  let steps = history?.steps ?? [];
+  let undone = history?.undone ?? [];
+  let note: string;
+  if (action === 'redo') {
+    const next = undone.at(-1);
+    if (!history || !next) throw new Error(`Nothing to redo on "${id}".`);
+    undone = undone.slice(0, -1);
+    steps = [...steps, next];
+    note = `redid: ${describe(next)}`;
+  } else {
+    const last = steps.at(-1);
+    if (!history || !last) throw new Error(`Nothing to ${action} on "${id}": it hasn't been edited since it was imported${history ? ', or every edit is undone' : ' (or since its file last changed)'}.`);
+    if (action === 'undo') {
+      steps = steps.slice(0, -1);
+      undone = [...undone, last];
+      note = `undid: ${describe(last)}`;
+    } else {
+      undone = [...undone, ...[...steps].reverse()];
+      note = steps.length === 1 ? 'reverted to its original (1 edit undone; redo puts it back)' : `reverted to its original (${steps.length} edits undone; redo puts them back one at a time)`;
+      steps = [];
+    }
+  }
+  writeStored(project, replay(history.original, steps, id), where);
+  writeHistory(project, id, where, { ...history, steps, undone });
+  if (project) project.record({ op: 'motion_edit', note: `${id} (${where}): ${note}`, affectsExport: false });
+  return { motion: readMotion(motionFile(project, id, where)), where, notes: [note] };
+}
+
+/** motion_delete: remove a motion (the game's copy first, unless where says) and its history */
+export function deleteMotion(project: Project | undefined, id: string, at?: Where): { where: Where; notes: string[] } {
+  const where = at ?? hasMotion(project, id);
+  if (!where || !fs.existsSync(motionFile(project, id, where))) throw new Error(`No motion "${id}" in ${at ? `the ${at}` : `${project ? 'art/motions/ or ' : ''}the library`}.`);
+  fs.rmSync(motionFile(project, id, where));
+  forgetHistory(project, id, where);
+  const notes: string[] = [];
+  const still = hasMotion(project, id);
+  if (still === 'library') notes.push("The library's copy is still there, and is what this game now sees.");
+  else if (still === 'project') notes.push("This game's copy is still there.");
+  if (project && !still) {
+    const used = project.listAssets().flatMap(a =>
+      Object.entries(a.animations)
+        .filter(([, spec]) => spec.motion?.id === id || spec.rendered?.motion === id)
+        .map(([name]) => `${a.id}/${name}`)
+    );
+    if (used.length) notes.push(`Drawn from it: ${used.join(', ')}. Their frames stay, but redrawing them needs the motion back.`);
+  }
+  if (project) project.record({ op: 'motion_delete', note: `${id} deleted from the ${where}`, affectsExport: false });
+  return { where, notes };
 }
