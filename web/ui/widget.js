@@ -46,12 +46,34 @@ function reportSize() {
 
 const textOf = r => (r?.content ?? []).filter(c => c.type === 'text').map(c => c.text).join('\n');
 
+/**
+ * The host answered a tool call with a JSON-RPC error instead of a tool result:
+ * it couldn't run the call for this widget. (Claude Desktop says "IPC not
+ * available for MCP tool call" when the widget mounted before the Code
+ * session was ready to take widget calls; that frame never recovers.)
+ */
+class Unreachable extends Error {
+  constructor(said) {
+    const quote = said.replace(/^MCP error -?\d+:\s*/, '');
+    super(`The app couldn't pass this to Atelier (it said “${quote}”). Use the web app instead, or tell Claude.`);
+    this.said = quote;
+  }
+}
+
 /** Call one of Atelier's tools; app-only ui_* tools answer in structuredContent */
 async function call(name, args = {}) {
-  const r = await app.callServerTool({ name, arguments: args });
+  let r;
+  try {
+    r = await app.callServerTool({ name, arguments: args });
+  } catch (e) {
+    throw new Unreachable(e instanceof Error ? e.message : String(e));
+  }
   if (r.isError) throw new Error(textOf(r).replace(/^Error:\s*/, '') || `${name} failed`);
   return r;
 }
+
+/** The tool result's own pictures, for when the widget can't fetch its own */
+const picturesOf = r => (r?.content ?? []).filter(c => c.type === 'image' && c.data).map(c => `data:${c.mimeType ?? 'image/png'};base64,${c.data}`);
 
 /** Tell Claude what happened, so it carries on without job_wait */
 async function tellClaude(message, context) {
@@ -96,14 +118,25 @@ function useAsync(fn, deps) {
     setState({ loading: true });
     fn()
       .then(data => live && setState({ data }))
-      .catch(e => live && setState({ error: e instanceof Error ? e.message : String(e) }));
+      .catch(e => live && setState({ error: e instanceof Error ? e : new Error(String(e)) }));
     return () => (live = false);
   }, deps);
   return state;
 }
 
 const Loading = ({ what = 'Loading' }) => html`<p class="muted">${what}…</p>`;
-const Failed = ({ error }) => html`<p class="error-box">${error}</p>`;
+
+/** A load that failed; when the host couldn't reach Atelier, the result's own pictures stand in */
+function Failed({ error, pictures = [] }) {
+  if (!(error instanceof Unreachable)) return html`<p class="error-box">${error.message}</p>`;
+  return html`<div class="stack">
+    <p class="stale">
+      The app couldn't pass this widget's calls to Atelier (it said “${error.said}”),
+      so ${pictures.length ? "these are the result's own pictures" : 'there is nothing to show here'}. Open it in the web app for the full view.
+    </p>
+    ${pictures.map(src => html`<img class="fallback" src=${src} alt="" />`)}
+  </div>`;
+}
 
 function Header({ title, sub, webUrl, label = 'Open in the web app' }) {
   return html`<div class="w-head">
@@ -124,7 +157,7 @@ function Superseded({ why }) {
 // Views
 // -----------------------------------------------------------------------------
 
-function FramesView({ s }) {
+function FramesView({ s, pictures }) {
   const frames = useAsync(() => loadFrames({ assetId: s.assetId, stage: s.stage, animation: s.animation, direction: s.direction }), [s.assetId, s.stage, s.animation, s.direction]);
   const state = useAsync(() => call('ui_state', { assetId: s.assetId }).then(r => r.structuredContent), [s.assetId]);
   const [pick, setPick] = useState({ animation: s.animation, direction: s.direction, key: 0 });
@@ -133,7 +166,7 @@ function FramesView({ s }) {
     <${Header} title=${s.assetId} sub=${[s.stage === 'raw' ? 'raw frames' : 'normalised frames', s.qa && `QA ${s.qa.status}`].filter(Boolean).join(' · ')} webUrl=${s.webUrl} />
     ${changed && html`<${Superseded} why="The asset has changed since this result: these are its frames now." />`}
     ${frames.loading && html`<${Loading} what="Loading frames" />`}
-    ${frames.error && html`<${Failed} error=${frames.error} />`}
+    ${frames.error && html`<${Failed} error=${frames.error} pictures=${pictures} />`}
     ${frames.data &&
     html`<${FramePlayer}
       key=${pick.key}
@@ -150,7 +183,7 @@ function FramesView({ s }) {
   </div>`;
 }
 
-function PickerView({ s }) {
+function PickerView({ s, pictures }) {
   const state = useAsync(() => call('ui_state', { requestId: s.requestId, assetId: s.assetId, genId: s.genId }).then(r => r.structuredContent), [s.requestId, s.genId]);
   const cands = useAsync(() => call('ui_candidates', { assetId: s.assetId, genId: s.genId }).then(r => r.structuredContent), [s.assetId, s.genId]);
   const [sel, setSel] = useState(null);
@@ -188,7 +221,7 @@ function PickerView({ s }) {
     <${Header} title=${`Pick a candidate for ${s.assetId}`} sub=${where && `goes to ${where}`} webUrl=${s.webUrl} label="Open in the gallery" />
     ${stale && html`<${Superseded} why=${stale} />`}
     ${cands.loading && html`<${Loading} what="Loading candidates" />`}
-    ${cands.error && html`<${Failed} error=${cands.error} />`}
+    ${cands.error && html`<${Failed} error=${cands.error} pictures=${pictures} />`}
     ${cands.data && html`<${CandidateGrid} images=${cands.data.images} selected=${sel ?? state.data?.picked ?? null} onSelect=${setSel} disabled=${disabled} pixel=${cands.data.pixel} />`}
     ${!stale &&
     !done &&
@@ -199,11 +232,11 @@ function PickerView({ s }) {
         <span class="muted">Click one, or press 1–${cands.data?.images.length ?? 'n'}.</span>
       </div>`}
     ${done && html`<p class="ok-box">${done}</p>`}
-    ${error && html`<${Failed} error=${error} />`}
+    ${error && html`<p class="error-box">${error}</p>`}
   </div>`;
 }
 
-function ReviewView({ s }) {
+function ReviewView({ s, pictures }) {
   const state = useAsync(() => call('ui_state', { requestId: s.requestId, assetId: s.assetId }).then(r => r.structuredContent), [s.requestId]);
   const frames = useAsync(() => loadFrames({ assetId: s.assetId, stage: s.stage }), [s.assetId, s.stage]);
   const [done, setDone] = useState();
@@ -218,7 +251,7 @@ function ReviewView({ s }) {
     <${Header} title=${`Review ${s.assetId}`} sub=${s.stage === 'raw' ? 'raw frames (not normalised yet)' : 'normalised frames'} webUrl=${s.webUrl} />
     ${stale && html`<${Superseded} why=${stale} />`}
     ${frames.loading && html`<${Loading} what="Loading frames" />`}
-    ${frames.error && html`<${Failed} error=${frames.error} />`}
+    ${frames.error && html`<${Failed} error=${frames.error} pictures=${pictures} />`}
     ${frames.data && html`<${FramePlayer} meta=${frames.data.meta} frames=${frames.data.frames} pixel=${frames.data.meta.pixel} />`}
     ${!stale && !done && html`<${ReviewControls} focus=${s.focus} onSubmit=${submit} webUrl=${s.webUrl} />`}
     ${done && html`<p class="ok-box">${done}</p>`}
@@ -243,7 +276,7 @@ function QueueView({ s }) {
   </div>`;
 }
 
-function ObjectsView({ s }) {
+function ObjectsView({ s, pictures }) {
   const objects = useAsync(() => call('ui_objects', { args: s.args }).then(r => r.structuredContent), [JSON.stringify(s.args)]);
   const [done, setDone] = useState();
   const extract = async ({ only, names }) => {
@@ -255,7 +288,7 @@ function ObjectsView({ s }) {
   return html`<div class="stack">
     <${Header} title=${`Objects in ${s.assetId}`} sub="dry run: tick the ones to keep" webUrl=${s.webUrl} />
     ${objects.loading && html`<${Loading} what="Finding objects" />`}
-    ${objects.error && html`<${Failed} error=${objects.error} />`}
+    ${objects.error && html`<${Failed} error=${objects.error} pictures=${pictures} />`}
     ${objects.data && !objects.data.objects.length && html`<p class="muted">No objects found.</p>`}
     ${objects.data?.objects.length > 0 && html`<${ObjectPicker} objects=${objects.data.objects} into=${s.args.into ?? 'assets'} onExtract=${extract} disabled=${!!done} pixel=${objects.data.pixel} />`}
     ${objects.data?.skipped.length > 0 && html`<details><summary class="muted">${objects.data.skipped.length} skipped</summary><ul class="muted">${objects.data.skipped.map(k => html`<li>${k.label}: ${k.reason}</li>`)}</ul></details>`}
@@ -288,13 +321,13 @@ function BalanceView({ s }) {
   </div>`;
 }
 
-function ExportView({ s }) {
+function ExportView({ s, pictures }) {
   const bundle = useAsync(() => call('ui_export_preview', { assetId: s.assetId }).then(r => r.structuredContent), [s.assetId]);
   return html`<div class="stack">
     <${Header} title=${`${s.assetId} as the game sees it`} sub=${s.sheet} webUrl=${s.webUrl} label="Open the Export page" />
     ${s.warnings?.length > 0 && html`<ul class="warn-text">${s.warnings.map(w => html`<li>${w}</li>`)}</ul>`}
     ${bundle.loading && html`<${Loading} what="Loading the export" />`}
-    ${bundle.error && html`<${Failed} error=${bundle.error} />`}
+    ${bundle.error && html`<${Failed} error=${bundle.error} pictures=${pictures} />`}
     ${bundle.data && html`<${ExportPlayer} bundle=${bundle.data} />`}
   </div>`;
 }
@@ -317,7 +350,7 @@ function Root() {
   const s = result.structuredContent;
   const View = s && VIEWS[s.view];
   if (!View) return html`<pre class="muted">${textOf(result)}</pre>`;
-  return html`<div class=${`widget${s.pixel === false ? ' smooth' : ''}`}><${View} key=${JSON.stringify(s).slice(0, 400)} s=${s} /></div>`;
+  return html`<div class=${`widget${s.pixel === false ? ' smooth' : ''}`}><${View} key=${JSON.stringify(s).slice(0, 400)} s=${s} pictures=${picturesOf(result)} /></div>`;
 }
 
 app.ontoolresult = params => {

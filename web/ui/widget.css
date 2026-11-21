@@ -76,6 +76,7 @@ pre { margin: 0; white-space: pre-wrap; font: 12px/1.4 var(--font-mono, ui-monos
 .error-box { margin: 0; padding: 8px 10px; border-radius: 6px; color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); }
 .warn-text { color: var(--warn); }
 .stale { margin: 0; padding: 6px 10px; border-radius: 6px; background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.fallback { display: block; max-width: 100%; height: auto; border-radius: 6px; }
 .focus { margin: 0; }
 .w-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .checker { background-color: var(--cell); background-image: linear-gradient(45deg, var(--cell2) 25%, transparent 25%, transparent 75%, var(--cell2) 75%), linear-gradient(45deg, var(--cell2) 25%, transparent 25%, transparent 75%, var(--cell2) 75%); background-size: 16px 16px; background-position: 0 0, 8px 8px; }

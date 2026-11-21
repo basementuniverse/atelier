@@ -57,6 +57,8 @@ addEventListener('message', async e => {
         return;
       case 'tools/call': {
         log('tool', `${m.params.name} ${JSON.stringify(m.params.arguments ?? {}).slice(0, 160)}`);
+        // Claude Desktop's answer when a Code session's widget mounted before it could route widget calls
+        if ($('refuse').checked) return fail(m.id, 'IPC not available for MCP tool call');
         const r = await post('/api/widget/call', { name: m.params.name, arguments: m.params.arguments ?? {} });
         if (r.isError) log('error', r.content?.map(c => c.text).join(' '));
         return reply(m.id, r);
