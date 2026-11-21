@@ -1,6 +1,6 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { dirSetting, xdgDir } from './env.js';
 import type { Project } from './project.js';
 import { Motion, type Skeleton, type SkeletonAnimation } from './schema.js';
 import { frameProgress, poseAt } from './skeleton.js';
@@ -16,9 +16,7 @@ import { IDENTITY, conj, mul, normalize, rotX, rotY, rotate, slerp, type Quat } 
 
 /** $ATELIER_LIBRARY_DIR, else $XDG_DATA_HOME/atelier/library, else ~/.local/share/atelier/library */
 export function libraryDir(): string {
-  if (process.env.ATELIER_LIBRARY_DIR) return process.env.ATELIER_LIBRARY_DIR;
-  const data = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
-  return path.join(data, 'atelier', 'library');
+  return dirSetting('ATELIER_LIBRARY_DIR') ?? path.join(xdgDir('XDG_DATA_HOME', '.local/share'), 'atelier', 'library');
 }
 
 export const projectMotionsDir = (project: Project) => path.join(project.art, 'motions');

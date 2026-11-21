@@ -134,7 +134,7 @@ fal has no balance endpoint for keys, so `atelier balance` shows a note instead 
 
 ### 4f. Optional settings
 
-- `ATELIER_LIBRARY_DIR=/path/to/library`: where the motion library shared by every game lives (Phase 8). Default `~/.local/share/atelier/library` (or `$XDG_DATA_HOME/atelier/library`). Motions are in its `motions/` folder, one JSON file each; back it up, or keep it in a private repo, since it's yours across games.
+- `ATELIER_LIBRARY_DIR=/path/to/library`: where the motion library shared by every game lives (Phase 8). Default `~/.local/share/atelier/library` (or `$XDG_DATA_HOME/atelier/library`). Motions are in its `motions/` folder, one JSON file each; back it up, or keep it in a private repo, since it's yours across games. Leave it unset to use the default. If you do set it, use an absolute path or one starting with `~/`; Atelier refuses a relative path, because it would land inside whichever game Atelier is running from. `ATELIER_STATE_DIR` (the list of running web apps, default `~/.local/state/atelier`) follows the same rule.
 - `ffmpeg` on the PATH (or `ATELIER_FFMPEG=/path/to/ffmpeg`): optional. With it, the mannequin videos `animate_transfer_motion { motion }` sends Ludo are MP4; without it they're animated GIFs. `sudo apt install ffmpeg` on Ubuntu.
 - `ATELIER_GAME_COMPONENTS=/home/gordon/Projects/game-components`: preview pages fall back to these `build/` files when a game has no `node_modules` copy of the packages.
 
@@ -413,6 +413,7 @@ Then restart the MCP server: restart Claude Code, or toggle the server in Deskto
 
 | Symptom | Fix |
 | --- | --- |
+| A folder named `~` appears in a game | Older Atelier versions didn't expand `~` in `.env` folder settings such as `ATELIER_LIBRARY_DIR`. Update Atelier, move the folder's `.local/share/atelier/library` to `~/.local/share/atelier/`, then delete the `~` folder from inside the game (`rm -r ./~`, never `rm -r ~`). |
 | `…_API_KEY is not set` | The key is missing from `~/Projects/atelier/.env`, or the server was started before you added it. Restart it. |
 | `HTTP 401` | Wrong or expired key. |
 | `HTTP 402` | Out of credits or generations. |

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,6 +30,29 @@ export function loadEnv(): string {
   }
   loaded = true;
   return file;
+}
+
+/**
+ * A folder named by a setting such as ATELIER_LIBRARY_DIR. Values in .env are
+ * read literally (no shell), so a leading ~ is expanded here. A relative path
+ * would resolve against whatever folder Atelier runs from (usually a game),
+ * so it is refused rather than quietly creating folders there.
+ */
+export function dirSetting(name: string): string | undefined {
+  loadEnv();
+  const raw = process.env[name]?.trim();
+  if (!raw) return undefined;
+  const value = raw === '~' ? os.homedir() : /^~[\\/]/.test(raw) ? path.join(os.homedir(), raw.slice(2)) : raw;
+  if (!path.isAbsolute(value)) {
+    throw new Error(`${name} must be an absolute path (or start with ~/), not "${raw}"`);
+  }
+  return value;
+}
+
+/** An XDG base folder (XDG_DATA_HOME, ...), or the fallback: the XDG spec says to ignore relative values. */
+export function xdgDir(name: string, fallback: string): string {
+  const value = process.env[name]?.trim();
+  return value && path.isAbsolute(value) ? value : path.join(os.homedir(), fallback);
 }
 
 export const KEYS = {

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { dirSetting, xdgDir } from '../core/env.js';
 
 /**
  * Running web apps, one small file each, so every instance can link to the
@@ -23,10 +23,7 @@ export type Instance = {
 };
 
 export function stateDir(): string {
-  return (
-    process.env.ATELIER_STATE_DIR ??
-    path.join(process.env.XDG_STATE_HOME ?? path.join(os.homedir(), '.local', 'state'), 'atelier')
-  );
+  return dirSetting('ATELIER_STATE_DIR') ?? path.join(xdgDir('XDG_STATE_HOME', '.local/state'), 'atelier');
 }
 
 function instancesDir() {
