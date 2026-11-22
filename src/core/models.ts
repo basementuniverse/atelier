@@ -22,6 +22,7 @@ import {
   passPng,
   renderView,
   sharedScale,
+  shownPng,
   type Frame,
   type LoadedModel,
 } from './render.js';
@@ -103,8 +104,13 @@ export type GenerateModelOptions = {
   animation?: string;
   /** a frame reference or path instead of the still */
   image?: string;
-  /** the same subject from behind: Ludo prop only */
+  /** the same subject from behind: Ludo prop, and fal's multi-view models */
   backImage?: string;
+  /** its left side (the still facing w): fal's multi-view models */
+  sideImage?: string;
+  /** 'auto': the asset's own stills as the other views (stand/n as the back, stand/w as the side), for a multi-view model */
+  views?: 'auto';
+  seed?: number;
   provider?: ProviderName;
   /** fal: trellis-2 (default), hunyuan3d, sam3d or an endpoint id; Ludo: prop (default), hero */
   model?: string;
@@ -154,10 +160,23 @@ export async function generateModel(project: Project, providers: Providers, opts
   const fromHash = sha256(input);
   const image = opts.image ? await sharp(input).png().toBuffer() : await largestSource(project, asset, input, warnings, MODEL_SOURCE_ADVICE);
   if (await opaqueBorder(image)) warnings.push("The image's background isn't transparent, so the model may include it. remove_background first if it does.");
-  const back = opts.backImage ? await sharp(readFrameRef(project, asset, opts.backImage)).png().toBuffer() : undefined;
-  if (back && provider.name !== 'ludo') throw new Error('Only Ludo\'s prop model takes a back image. Pass provider "ludo", or leave backImage out.');
+  const still = (d: string) => project.listFrameFiles(asset.id, 'raw', animation, d)[0];
+  const view = async (ref: string | undefined, auto: string) => {
+    if (ref) return sharp(readFrameRef(project, asset, ref)).png().toBuffer();
+    if (opts.views !== 'auto') return undefined;
+    const file = still(auto);
+    if (!file) return undefined;
+    return largestSource(project, asset, fs.readFileSync(file), warnings, MODEL_SOURCE_ADVICE);
+  };
+  const back = await view(opts.backImage, 'n');
+  const side = await view(opts.sideImage, 'w');
+  const name0 = opts.model ?? (provider.name === 'ludo' ? 'prop' : project.styleGuide().providerStyle.fal.model);
+  const multi = provider.name === 'fal' && /-mv$|multi/.test(name0);
+  if (opts.views === 'auto' && !back && !side) throw new Error(`views: 'auto' found no raw/${animation}/n or /w still to use as the other views.`);
+  if (back && provider.name !== 'ludo' && !multi) throw new Error('A back image goes to Ludo\'s prop model, or a fal multi-view model (model: hunyuan3d-mv or trellis-multi).');
+  if (side && !multi) throw new Error('A side image goes to a fal multi-view model (model: hunyuan3d-mv or trellis-multi).');
   if (yawOf(from) !== 0 && !opts.image) warnings.push(`"${from}" isn't a front view. Generators take the image as the front, so set the front on the Model page or run model_fit_view, which finds it.`);
-  const name = opts.model ?? (provider.name === 'ludo' ? 'prop' : project.styleGuide().providerStyle.fal.model);
+  const name = name0;
   const mask = name === 'sam3d' ? await alphaMask(image) : undefined;
 
   const result = await runOp(project, providers, {
@@ -170,10 +189,18 @@ export async function generateModel(project: Project, providers: Providers, opts
     note: `${name} model of ${opts.image ?? `${animation}/${from}`}`,
     affectsExport: false,
     extra: { model3d: { name, fromHash, direction: from } },
-    onSubmitted: (_sub, genId) => saveSource(project, asset.id, genId, 'input.png', image),
-    submit: () => provider.imageTo3d!({ image, backImage: back, model: name, mask, prompt: asset.description }),
+    onSubmitted: (_sub, genId) => {
+      saveSource(project, asset.id, genId, 'input.png', image);
+      if (back) saveSource(project, asset.id, genId, 'input-back.png', back);
+      if (side) saveSource(project, asset.id, genId, 'input-side.png', side);
+    },
+    submit: () => provider.imageTo3d!({ image, backImage: back, leftImage: side, model: name, mask, prompt: asset.description, seed: opts.seed }),
   });
   const done = { ...result, warnings: [...warnings, ...result.warnings] };
+  // a generator that refuses the picture: say what else to try (QA: Hunyuan3D's 422 IndexError had no way out)
+  if (result.warnings.some(w => /failed|422|rejected/i.test(w)) && !result.pending.length) {
+    done.warnings.push(`${name} didn't make a model from this image. Try another generator (${provider.name === 'fal' ? `model: '${name === 'trellis-2' ? 'hunyuan3d' : 'trellis-2'}', or provider 'ludo' with model 'hero'` : "provider 'fal'"}), a seed, or a cleaner still (image).`);
+  }
   if (!result.done.length || !project.asset(asset.id).model) return done;
   return { ...done, sheet: await modelSheet(project, asset.id) };
 }
@@ -187,8 +214,11 @@ export async function importModel(project: Project, provider: Provider, assetId:
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, `${op.id}.glb`), result.glb);
   const asset = project.asset(assetId);
+  const previous = modelOf(project, asset);
   project.saveAsset({
     ...asset,
+    // the model it replaces, rig and all, stays restorable (asset_revert)
+    ...(asset.model && previous ? { modelHistory: archiveModel(asset, previous) } : {}),
     model: {
       file: `models/${op.id}.glb`,
       source: `${provider.name}:${info?.name ?? 'model'}`,
@@ -200,10 +230,65 @@ export async function importModel(project: Project, provider: Provider, assetId:
   });
   try {
     const loaded = await loadModel(path.join(dir, `${op.id}.glb`));
-    return loaded.warnings.map(w => `${op.id}: ${w}`);
+    const flat = asset.kind === 'character' ? flatWarning(loaded) : undefined;
+    return [...loaded.warnings.map(w => `${op.id}: ${w}`), ...(flat ? [`${op.id}: ${flat}`] : [])];
   } catch (e) {
     return [`${op.id}: the GLB came back but can't be read: ${e instanceof Error ? e.message : e}`];
   }
+}
+
+/** The asset's earlier models with this one added (newest last, ten at most, no repeats) */
+export function archiveModel(asset: AssetRecord, record: ModelRecord): ModelRecord[] {
+  const key = (m: ModelRecord) => `${m.file}|${m.rig?.file ?? ''}`;
+  return [...(asset.modelHistory ?? []).filter(m => key(m) !== key(record)), record].slice(-10);
+}
+
+/**
+ * How deep a model is against its width (the thinner of its two ground axes
+ * over the wider, so a model that came back turned doesn't matter), at its
+ * body (45–70% of its height: hips and belly, below arms held out) and at its
+ * head: above the neck (the narrowest band in its upper half), where the head
+ * is widest. A chibi's head is nearly half its height, an adult's an eighth.
+ */
+export function flatness(model: LoadedModel): { whole: number; head: number } {
+  const height = model.size[1] || 1;
+  const BINS = 40;
+  const ext = Array.from({ length: BINS }, () => [Infinity, -Infinity, Infinity, -Infinity]);
+  for (const m of model.scene.meshes) {
+    const p = m.positions;
+    for (let i = 0; i < p.length; i += 3) {
+      const b = Math.min(BINS - 1, Math.max(0, Math.floor((p[i + 1] / height) * BINS)));
+      const e = ext[b];
+      if (p[i] < e[0]) e[0] = p[i];
+      if (p[i] > e[1]) e[1] = p[i];
+      if (p[i + 2] < e[2]) e[2] = p[i + 2];
+      if (p[i + 2] > e[3]) e[3] = p[i + 2];
+    }
+  }
+  const dims = ext.map(e => (Number.isFinite(e[0]) ? [e[1] - e[0], e[3] - e[2]] : [0, 0]));
+  const ratio = (d: number[]) => (Math.max(d[0], d[1]) > 0 ? Math.min(d[0], d[1]) / Math.max(d[0], d[1]) : 1);
+  const span = (from: number, to: number) => {
+    let a = 0, b = 0;
+    for (let i = from; i < to; i++) {
+      a = Math.max(a, dims[i][0]);
+      b = Math.max(b, dims[i][1]);
+    }
+    return [a, b];
+  };
+  const size = (i: number) => Math.max(dims[i][0], dims[i][1]);
+  let neck = BINS / 2;
+  for (let i = BINS / 2; i < BINS - 3; i++) if (size(i) > 0 && size(i) < size(neck)) neck = i;
+  let widest = neck + 1;
+  for (let i = neck + 1; i < BINS; i++) if (size(i) > size(widest)) widest = i;
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+  return { whole: r2(ratio(span(Math.floor(BINS * 0.45), Math.floor(BINS * 0.7)))), head: r2(widest < BINS ? ratio(dims[widest]) : 1) };
+}
+
+/** A character modelled flat from one picture (QA: TRELLIS.2 made a chibi's head a disc, a third as deep as wide; Ludo's prop with a back, a card) */
+export function flatWarning(model: LoadedModel): string | undefined {
+  const f = flatness(model);
+  if (f.head >= 0.5 && f.whole >= 0.3) return undefined;
+  return `the model is flat from the side (${f.head < 0.5 ? `its head is ${f.head}× as deep as it is wide` : `its body is ${f.whole}× as deep as it is wide`}): side views will look thin. Try Ludo's hero model, or a multi-view model with the asset's own back and side stills (provider fal, model hunyuan3d-mv, views: 'auto').`;
 }
 
 // -----------------------------------------------------------------------------
@@ -228,7 +313,7 @@ export async function modelSheet(project: Project, assetId: string, opts: { size
   const light = lightVector(project.styleGuide().light.direction);
   const frames: Buffer[] = [];
   for (const d of SHEET_DIRECTIONS) {
-    const r = renderView(model, { ...view, yaw: yawOf(d)! }, frame, { passes: ['lit'], frontYaw: record.front.yaw, supersample: 2, light });
+    const r = renderView(model, { ...view, yaw: yawOf(d)! }, frame, { passes: ['lit'], frontYaw: record.front.yaw, gamma: record.colour?.gamma, supersample: 2, light });
     frames.push(await passPng(r.lit!));
   }
   const rows = [{ label: `${record.source}`, note: `pitch ${view.pitch}°, front turned ${record.front.yaw}°`, frames, captions: SHEET_DIRECTIONS }];
@@ -451,10 +536,49 @@ export async function fitModelView(project: Project, opts: FitOptions): Promise<
     frame: `${animation}/${direction}/${opts.frame ?? 1}`,
     source: 'fit',
   };
+  // a texture baked darker than the still (QA: TRELLIS.2), lifted when rendering
+  let colour = record.colour;
+  if (colour?.source !== 'human') {
+    const r = renderView(model, { pitch: fine.pitch, mode: 'orthographic', fov: 30, yaw: fine.yaw }, { width: src.width, height: src.height, scale: fine.scale, origin: fine.origin }, { passes: ['colour'] }).colour!;
+    const gamma = matchGamma(src, r);
+    colour = gamma ? { gamma, source: 'fit' } : undefined;
+    if (gamma) warnings.push(`The model's texture renders darker than the still, so renders lift it (model.colour.gamma ${gamma}; asset_update { model: { colour: { gamma, source: 'human' } } } to change, or null to drop it).`);
+  }
   if (fit.iou < 0.8) warnings.push(`The best fit only overlaps the source by ${Math.round(fit.iou * 100)}%: the model may not match the image (check the overlay), or the image is cropped or posed differently.`);
   if (best!.colour > 0.5) warnings.push("The colours don't agree well at the best view, so front and back may be swapped: check the sheet, and set the front on the Model page if so.");
-  saveModel(project, asset.id, m => ({ ...m, fit, front }), 'model_fit_view');
+  saveModel(project, asset.id, m => {
+    const next = { ...m, fit, front };
+    if (colour) next.colour = colour;
+    else delete next.colour;
+    return next;
+  }, 'model_fit_view');
   return { fit, front, sheet: await modelSheet(project, asset.id), warnings };
+}
+
+/**
+ * The power that brings a render's colours to a still's where both cover the
+ * frame: mean luminance matched by bisection over 0.3–1. Undefined unless the
+ * render is at least 15% darker, so a painting's own shading doesn't count.
+ */
+export function matchGamma(src: { data: ArrayLike<number> }, render: { data: ArrayLike<number> }): number | undefined {
+  const a: number[] = [];
+  const b: number[] = [];
+  for (let i = 0; i + 3 < src.data.length && i + 3 < render.data.length; i += 4) {
+    if (src.data[i + 3] <= 127 || render.data[i + 3] <= 127) continue;
+    a.push((src.data[i] + src.data[i + 1] + src.data[i + 2]) / 765);
+    b.push((render.data[i] + render.data[i + 1] + render.data[i + 2]) / 765);
+  }
+  if (a.length < 50) return undefined;
+  const mean = (xs: number[]) => xs.reduce((t, x) => t + x, 0) / xs.length;
+  const want = mean(a);
+  if (mean(b) >= want * 0.85) return undefined;
+  let lo = 0.3, hi = 1;
+  for (let k = 0; k < 24; k++) {
+    const g = (lo + hi) / 2;
+    if (mean(b.map(v => Math.pow(v, g))) < want) hi = g;
+    else lo = g;
+  }
+  return Math.round(((lo + hi) / 2) * 100) / 100;
 }
 
 function alphaBBoxOf(m: Mask) {
@@ -496,7 +620,7 @@ async function fitOverlay(project: Project, asset: AssetRecord, record: ModelRec
   const src = await decode(file);
   const placed = fittedFrame(project, asset, record, src);
   if (!placed) return undefined;
-  const r = renderView(model, placed.view, placed.frame, { passes: ['colour'], frontYaw: record.front.yaw, supersample: 2 });
+  const r = renderView(model, placed.view, placed.frame, { passes: ['colour'], frontYaw: record.front.yaw, gamma: record.colour?.gamma, supersample: 2 });
   const render = r.colour!;
   const both = Buffer.alloc(src.width * src.height * 4);
   for (let i = 0; i < src.width * src.height; i++) {
@@ -535,9 +659,9 @@ export async function renderModelImages(project: Project, opts: RenderModelOptio
   const view = { ...base, ...(opts.pitch !== undefined ? { pitch: opts.pitch } : {}), ...(opts.mode ? { mode: opts.mode } : {}), ...(opts.fov ? { fov: opts.fov } : {}), yaw };
   const frame = opts.size ? squareFrame(model, view, record.front.yaw, opts.size) : assetFrame(project, asset, assetScale(project, asset, record, model));
   const passes = opts.passes ?? ['colour'];
-  const r = renderView(model, view, frame, { passes, frontYaw: record.front.yaw, supersample: opts.supersample ?? defaultSupersample(project), light: lightVector(project.styleGuide().light.direction) });
+  const r = renderView(model, view, frame, { passes, frontYaw: record.front.yaw, gamma: record.colour?.gamma, supersample: opts.supersample ?? defaultSupersample(project), light: lightVector(project.styleGuide().light.direction) });
   const images: { pass: Pass; png: Buffer }[] = [];
-  for (const pass of passes) images.push({ pass, png: await passPng(r[pass]!) });
+  for (const pass of passes) images.push({ pass, png: await shownPng(pass, r[pass]!) });
   return { images, view, scale: frame.scale };
 }
 
@@ -575,6 +699,11 @@ export type ModelRotationOptions = {
   timeoutSec?: number;
   /** redraw: the image whose style to keep (default: the fitted still) */
   styleImage?: string;
+  /** render the rigged model instead of the static one: at rest, or posed `at` (0–1) through a motion or clip */
+  rig?: boolean;
+  motion?: string;
+  clip?: string;
+  at?: number;
 };
 
 /** The output that suits the style: renders for prerendered-3d, pixelated renders for pixel art, redraws for painted styles */
@@ -614,23 +743,39 @@ export async function rotateFromModel(project: Project, providers: Providers, op
   const output = opts.output ?? defaultOutput(project);
   const { asset, directions } = targetDirections(project, loaded.asset, opts.directions);
   if (!directions.length) throw new Error('Nothing to render: every direction asked for is a flip of another.');
-  const scale = opts.scale ?? assetScale(project, asset, record, model);
-  const frame = assetFrame(project, asset, scale);
   const supersample = opts.supersample ?? (output === 'direct' && project.styleGuide().render === 'pixel' ? 1 : 3);
   const warnings: string[] = [];
+  // the rigged model, at rest or in a pose (QA round: a still in a carry's pose, to start a transfer from)
+  const fromRig = opts.rig || !!opts.motion || !!opts.clip;
+  let renderAt: (d: string, frame: Frame) => PassImage;
+  let scale: number;
+  if (fromRig) {
+    const rm = await import('./rigmodel.js');
+    const r = await rm.assetRig(project, asset);
+    const perf = opts.motion || opts.clip ? rm.performanceOf(project, asset, { motion: opts.motion, clip: opts.clip }) : undefined;
+    const worlds = perf ? perf.pose(r.loaded, rm.frameAt(perf, opts.at ?? 0)) : r.loaded.restWorlds;
+    scale = opts.scale ?? (await rm.rigScale(project, asset, r.loaded));
+    renderAt = (d, frame) => rm.renderPosed(r.loaded, worlds, directionView(project, d), frame, { passes: ['colour'], frontYaw: r.front, gamma: r.gamma, supersample }).colour!;
+  } else {
+    scale = opts.scale ?? assetScale(project, asset, record, model);
+    renderAt = (d, frame) => renderView(model, directionView(project, d), frame, { passes: ['colour'], frontYaw: record.front.yaw, gamma: record.colour?.gamma, supersample }).colour!;
+  }
+  const frame = assetFrame(project, asset, scale);
   const renders = new Map<string, PassImage>();
   for (const d of directions) {
-    const r = renderView(model, directionView(project, d), frame, { passes: ['colour'], frontYaw: record.front.yaw, supersample });
+    const r = { colour: renderAt(d, frame) };
     const img = r.colour!;
     if (touchesEdge(img)) warnings.push(`${d}: the model reaches the edge of the canvas and is cut off. Its ground point sits on the pivot, and at a pitch the near side reaches below it: move the pivot and baseline up (asset_update) or make the canvas bigger, or pass a smaller scale.`);
     renders.set(d, img);
   }
   const existing = project.asset(asset.id).animations[animation]?.rendered;
+  const source = fromRig ? record.rig!.file : record.file;
   const rendered = {
-    directions: [...new Set([...(existing && existing.model === record.file ? existing.directions : []), ...directions])],
+    directions: [...new Set([...(existing && existing.model === source ? existing.directions : []), ...directions])],
     output,
     scale,
-    model: record.file,
+    model: source,
+    ...(fromRig ? { rig: true, ...(opts.motion ? { motion: opts.motion } : opts.clip ? { clip: opts.clip } : {}), ...(opts.motion || opts.clip ? { at: opts.at ?? 0 } : {}) } : {}),
   };
 
   if (output !== 'redraw') {
@@ -646,7 +791,7 @@ export async function rotateFromModel(project: Project, providers: Providers, op
     project.record({
       assetId: asset.id,
       op: 'render_model',
-      note: `${animation}: ${directions.join(', ')} rendered from ${record.file} (${output}, ${round2(scale)} px a unit, pitch ${viewOf(project.styleGuide()).pitch}°)`,
+      note: `${animation}: ${directions.join(', ')} rendered from ${source}${opts.motion || opts.clip ? ` in ${opts.motion ?? opts.clip} at ${opts.at ?? 0}` : ''} (${output}, ${round2(scale)} px a unit, pitch ${viewOf(project.styleGuide()).pitch}°)`,
       outputs: directions.map(d => project.rel(project.stageDir(asset.id, 'raw', animation, d))),
     });
     return { assetId: asset.id, done: [], pending: [], warnings };
@@ -785,7 +930,7 @@ export async function modelNormals(project: Project, asset: AssetRecord, animati
     if (!record || record.file !== rendered.model || !fs.existsSync(modelPath(project, asset, record))) return undefined;
     const model = await loadModel(modelPath(project, asset, record));
     const working = assetFrame(project, asset, rendered.scale);
-    pass = renderView(model, directionView(project, from), working, { passes: ['normals'], frontYaw: record.front.yaw, supersample: 2 }).normals;
+    pass = renderView(model, directionView(project, from), working, { passes: ['normals'], frontYaw: record.front.yaw, gamma: record.colour?.gamma, supersample: 2 }).normals;
   }
   if (!pass) return undefined;
   let normals = await decode(await sharp(await passPng(pass)).resize(asset.canvas.width, asset.canvas.height, { kernel: 'lanczos3', fit: 'fill' }).png().toBuffer());
@@ -813,6 +958,8 @@ export async function modelNormals(project: Project, asset: AssetRecord, animati
 
 export type ModelEdit = {
   front?: { yaw: number };
+  /** the rigged mesh's own front, set by hand */
+  rigFront?: { yaw: number };
   fit?: Partial<Omit<ModelFit, 'source'>> | null;
   primitives?: { shapes: ModelPrimitive[]; texture?: NonNullable<ModelRecord['primitives']>['texture'] } | null;
 };
@@ -840,6 +987,10 @@ export async function editModel(project: Project, assetId: string, edit: ModelEd
     assetId,
     m => {
       if (edit.front) m.front = { yaw: wrap(edit.front.yaw), source: 'human' };
+      if (edit.rigFront) {
+        if (!m.rig) throw new Error(`"${assetId}"'s model isn't rigged.`);
+        m.rig.front = { yaw: wrap(edit.rigFront.yaw), source: 'human' };
+      }
       if (edit.fit === null) delete m.fit;
       else if (edit.fit) {
         const base = m.fit ?? { direction: 's', pitch: viewOf(project.styleGuide()).pitch, yaw: 0, scale: 1, offset: [0, 0], iou: 0 };

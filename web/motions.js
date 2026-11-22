@@ -233,6 +233,7 @@ function Editor({ m, where, onSaved, setError }) {
   const [trim, setTrim] = useState([0, m.frames - 1]);
   const [blend, setBlend] = useState(Math.min(6, Math.floor(m.frames / 4)));
   const [speed, setSpeed] = useState(1);
+  const [seconds, setSeconds] = useState(Math.round(((m.loop ? m.frames : m.frames - 1) / m.fps) * 100) / 100);
   const [tags, setTags] = useState(m.tags.join(' '));
   const [saveAs, setSaveAs] = useState('');
   const [busy, setBusy] = useState(false);
@@ -256,12 +257,18 @@ function Editor({ m, where, onSaved, setError }) {
   return html`<div class="stack">
     <div class="row">Trim frames ${num(trim, setTrim, 0)} to ${num(trim, setTrim, 1)} <button disabled=${busy} onClick=${() => edit({ trim }, 'Trimmed')}>Trim</button></div>
     <div class="row">
+      <button disabled=${busy} onClick=${() => edit({ cycle: true }, 'One cycle')} title="Find the whole cycle whose pose comes back closest, keep it, and spread what's left of the seam across it">One cycle</button>
+      <span class="muted">the way to make a walk loop</span>
+    </div>
+    <div class="row">
       Loop, cross-fading <input type="number" style="width:60px" min="0" value=${blend} onInput=${e => setBlend(Number(e.target.value))} /> frames
       <button disabled=${busy} onClick=${() => edit({ loop: blend }, 'Looped')}>Loop</button>
     </div>
     <div class="row">
       Speed <input type="number" style="width:70px" step="0.1" min="0.1" value=${speed} onInput=${e => setSpeed(Number(e.target.value))} />×
       <button disabled=${busy || speed === 1} onClick=${() => edit({ speed }, 'Speed')}>Apply</button>
+      Lasts <input type="number" style="width:70px" step="0.05" min="0.1" value=${seconds} onInput=${e => setSeconds(Number(e.target.value))} /> s
+      <button disabled=${busy || !(seconds > 0)} onClick=${() => edit({ duration: seconds }, 'Retimed')}>Apply</button>
     </div>
     <div class="row">
       <button disabled=${busy} onClick=${() => edit({ mirror: true }, 'Mirrored')} title="Swap left and right">Mirror</button>
@@ -411,7 +418,7 @@ export function MotionsPage() {
       html`<div class="card stack">
         <div class="row" style="justify-content:space-between">
           <strong>${m.name || m.id}</strong>
-          <span class="muted">${m.frames} frames at ${m.fps} fps${m.loop ? `, loops (seam ${detail.seam}°)` : ''} · ${detail.where}</span>
+          <span class="muted">${m.frames} frames at ${m.fps} fps${m.loop ? `, loops (seam ${detail.seam})` : ''} · ${detail.where}</span>
         </div>
         <span class="muted">From ${m.source.kind}${m.source.file ? ` ${m.source.file}` : ''}${m.source.license ? `: ${m.source.license}` : ''}</span>
         <div class="row" style="align-items:flex-start;gap:16px;flex-wrap:wrap">

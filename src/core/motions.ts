@@ -143,6 +143,11 @@ export type MotionSummary = {
   loop: boolean;
   tags: string[];
   source: Motion['source'];
+  notes?: string;
+  /** made by motion_edit { saveAs } from this motion */
+  from?: string;
+  /** a loop's seam, in typical steps (above 1.5 it visibly jumps) */
+  seamSteps?: number;
 };
 
 export function summarise(motion: Motion, where: MotionSummary['where']): MotionSummary {
@@ -151,13 +156,17 @@ export function summarise(motion: Motion, where: MotionSummary['where']): Motion
     name: motion.name,
     where,
     frames: motion.frames,
-    fps: motion.fps,
-    seconds: Math.round((motion.frames / motion.fps) * 100) / 100,
+    fps: Math.round(motion.fps * 1000) / 1000,
+    seconds: Math.round(motionSeconds(motion) * 100) / 100,
     loop: motion.loop,
     tags: motion.tags,
     source: motion.source,
+    ...(motion.notes ? { notes: motion.notes } : {}),
+    ...(motion.loop && motion.frames > 2 ? { seamSteps: round2(seamReport(motion).steps) } : {}),
   };
 }
+
+const round2 = (v: number) => Math.round(v * 100) / 100;
 
 /** Every motion the project can see: its own and the library's */
 export function listMotions(project: Project | undefined, opts: { where?: Where; tag?: string; search?: string } = {}): MotionSummary[] {
@@ -170,7 +179,8 @@ export function listMotions(project: Project | undefined, opts: { where?: Where;
     for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort()) {
       try {
         const m = readMotion(path.join(dir, f));
-        out.set(m.id, summarise(m, out.has(m.id) ? 'both' : where));
+        const from = readHistory(project, m.id, where)?.from;
+        out.set(m.id, { ...summarise(m, out.has(m.id) ? 'both' : where), ...(from ? { from } : {}) });
       } catch {
         // a broken file shouldn't hide the rest
       }
@@ -200,10 +210,26 @@ export function poseAtFrame(motion: Motion, frame: number): MotionPose {
   return { rotations, translation: [ta[0] + (tb[0] - ta[0]) * t, ta[1] + (tb[1] - ta[1]) * t, ta[2] + (tb[2] - ta[2]) * t] };
 }
 
+/**
+ * The frames a motion's time runs over: a loop's n, a one-shot's n − 1. A loop
+ * whose last frame repeats its first (seen live: Mixamo's 32-frame walk is a
+ * 31-frame cycle with frame 31 a copy of frame 0) runs over n − 1, so the copy
+ * isn't shown twice.
+ */
+export function loopSpan(motion: Motion): number {
+  if (!motion.loop) return Math.max(1, motion.frames - 1);
+  return duplicateEnd(motion) ? motion.frames - 1 : motion.frames;
+}
+
+/** A motion's length in seconds, as it plays */
+export function motionSeconds(motion: Motion): number {
+  return loopSpan(motion) / motion.fps;
+}
+
 /** The motion frame a sprite frame stands for: evenly spaced, a loop not repeating its first */
 export function spriteFrameTime(motion: Motion, i: number, frames: number): number {
   const mode = motion.loop ? 'repeat' : 'play-once-and-stop';
-  return frameProgress(i, frames, mode) * (motion.loop ? motion.frames : motion.frames - 1);
+  return frameProgress(i, frames, mode) * loopSpan(motion);
 }
 
 /** A sprite's frame count for a motion at a frame rate, within limits */
@@ -213,7 +239,7 @@ export function spriteFrames(motion: Motion, fps = 10, min = 4, max = 16): numbe
 
 /** The sprite frames where a foot comes down: a contact range's first frame, in sprite frames */
 export function spriteContacts(motion: Motion, frames: number): number[] {
-  const span = motion.loop ? motion.frames : Math.max(1, motion.frames - 1);
+  const span = loopSpan(motion);
   const out = new Set<number>();
   for (const ranges of [motion.contacts.leftFoot, motion.contacts.rightFoot]) {
     for (const [first] of ranges) out.add(Math.round((first / span) * frames) % frames);
@@ -327,19 +353,28 @@ export function facingAt(motion: Motion, frame = 0): number {
 export type MotionEdit = {
   /** keep frames first..last (0-based, inclusive) */
   trim?: [number, number];
+  /** keep one whole cycle: the best one found (true), or frames start … start + period − 1; what's left of the seam is spread across it */
+  cycle?: true | { start: number; period: number };
   /** make it loop: cross-fade this many frames of its end into its start (0: only mark it a loop) */
   loop?: number | boolean;
   /** swap left and right */
   mirror?: boolean;
+  /** degrees about +Y; 'front' turns its first frame to face +Z */
+  turn?: number | 'front';
+  /** bone → how much of its constant (mean) turn to keep, 0–1; its swing is kept */
+  neutralise?: Record<string, number>;
   /** play faster (2) or slower (0.5): the fps changes, not the samples */
   speed?: number;
+  /** seconds it should last (a loop: one cycle): the fps changes, not the samples */
+  duration?: number;
+  /** resample to exactly this many frames, keeping the length */
+  frames?: number;
   /** a new sample rate, keeping the duration */
   fps?: number;
   inPlace?: boolean;
-  /** degrees about +Y; 'front' turns its first frame to face +Z */
-  turn?: number | 'front';
   id?: string;
   name?: string;
+  notes?: string;
   tags?: string[];
   addTags?: string[];
   removeTags?: string[];
@@ -386,11 +421,272 @@ function crossfadeLoop(motion: Motion, k: number): Motion {
 /** How far a loop jumps at its seam: the largest bone turn between the last frame and the first, degrees */
 export function seamError(motion: Motion): number {
   let worst = 0;
-  for (const list of Object.values(motion.rotations)) {
-    const d = mul(conj(list[list.length - 1]), list[0]);
-    worst = Math.max(worst, (2 * Math.acos(Math.min(1, Math.abs(d[3]))) * 180) / Math.PI);
+  for (const list of Object.values(motion.rotations)) worst = Math.max(worst, angleBetween(list[list.length - 1], list[0]));
+  return Math.round(((worst * 180) / Math.PI) * 10) / 10;
+}
+
+// -----------------------------------------------------------------------------
+// Measuring a motion: steps, seams, cycles and drift (QA round, 22 Nov 2026)
+// -----------------------------------------------------------------------------
+
+/** The angle between two rotations, radians */
+function angleBetween(a: Quat, b: Quat): number {
+  const d = Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]);
+  return 2 * Math.acos(Math.min(1, d));
+}
+
+/** A hip height of root movement weighs as much as this many radians of bone turn (5 worked in the QA round) */
+export const ROOT_WEIGHT = 5;
+
+/**
+ * How unlike two frames' poses are: every bone's turn between them (radians,
+ * summed) plus the hips' move (hip heights × ROOT_WEIGHT). In place, the hips
+ * count on every axis; with travel left in, only their height.
+ */
+export function poseDistance(motion: Motion, i: number, j: number): number {
+  return turnDistance(motion, i, j) + ROOT_WEIGHT * rootDistance(motion, i, j);
+}
+
+/** Every bone's turn between two frames, radians, summed */
+export function turnDistance(motion: Motion, i: number, j: number): number {
+  let d = 0;
+  for (const list of Object.values(motion.rotations)) d += angleBetween(list[i], list[j]);
+  return d;
+}
+
+/** The hips' move between two frames, hip heights: every axis in place, else height only */
+export function rootDistance(motion: Motion, i: number, j: number): number {
+  const a = motion.root.translation[i];
+  const b = motion.root.translation[j];
+  return motion.root.inPlace ? Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) : Math.abs(a[1] - b[1]);
+}
+
+/** A hips' step smaller than this (hip heights) is still a step when judging a seam: an idle's hips barely move, and a 1 cm jump isn't a hitch */
+const MIN_ROOT_STEP = 0.015;
+
+type Step = { step: number; turn: number; root: number; degrees: number };
+const stepCache = new WeakMap<Motion, Step>();
+
+/** A typical step between neighbouring frames (medians): the whole pose distance, its turn and hips parts, and the largest bone turn in degrees */
+export function typicalStep(motion: Motion): Step {
+  const hit = stepCache.get(motion);
+  if (hit) return hit;
+  const steps: number[] = [];
+  const turns: number[] = [];
+  const roots: number[] = [];
+  const degrees: number[] = [];
+  for (let i = 0; i + 1 < motion.frames; i++) {
+    steps.push(poseDistance(motion, i, i + 1));
+    turns.push(turnDistance(motion, i, i + 1));
+    roots.push(rootDistance(motion, i, i + 1));
+    let worst = 0;
+    for (const list of Object.values(motion.rotations)) worst = Math.max(worst, angleBetween(list[i], list[i + 1]));
+    degrees.push((worst * 180) / Math.PI);
   }
-  return Math.round(worst * 10) / 10;
+  const out = { step: median(steps), turn: median(turns), root: median(roots), degrees: median(degrees) };
+  stepCache.set(motion, out);
+  return out;
+}
+
+const median = (xs: number[]) => {
+  if (!xs.length) return 0;
+  const s = [...xs].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+
+/** The last frame repeats the first (within a quarter of a step): a loop over every frame shows that pose twice */
+export function duplicateEnd(motion: Motion): boolean {
+  if (motion.frames < 4) return false;
+  // by the bones alone: the hips may drift on top (QA: Mixamo's walk repeats its first pose within 1.6°, while the hips sink 0.09)
+  const { turn } = typicalStep(motion);
+  return turn > 0 && turnDistance(motion, motion.frames - 1, 0) < 0.25 * turn;
+}
+
+export type SeamReport = {
+  /** the largest bone turn from the last frame to the first, degrees */
+  degrees: number;
+  /** how far the hips' height jumps there, hip heights */
+  height: number;
+  /** the jump against a typical step, the bones' and the hips' each against their own (the worse of the two): about 1 is seamless, above 1.5 it shows */
+  steps: number;
+  /** a typical step's largest bone turn, degrees */
+  stepDegrees: number;
+  /** the last frame repeats the first */
+  duplicate: boolean;
+};
+
+/** How a loop's seam compares with its own steps (QA: 14° is two steps of a slow carry and less than one of a run) */
+export function seamReport(motion: Motion): SeamReport {
+  const n = motion.frames;
+  const { turn, root, degrees } = typicalStep(motion);
+  const duplicate = duplicateEnd(motion);
+  // with its last frame a copy of the first, the loop plays to the frame before it (loopSpan)
+  const last = duplicate ? n - 2 : n - 1;
+  const t = turnDistance(motion, last, 0);
+  // the hips against their own step: summed with the bones, a 0.09 hip-height jump looked like half a step, and it was the hitch
+  const r = rootDistance(motion, last, 0) / Math.max(root, MIN_ROOT_STEP);
+  return {
+    degrees: seamError(motion),
+    height: round3(Math.abs(motion.root.translation[last][1] - motion.root.translation[0][1])),
+    steps: round2(Math.max(turn > 0 ? t / turn : t > 0 ? Infinity : 0, r)),
+    stepDegrees: Math.round(degrees * 10) / 10,
+    duplicate,
+  };
+}
+
+/**
+ * Before drawing from a looping motion: a seam that jumps more than
+ * SEAM_WARN_STEPS typical steps refuses a paid call unless it's accepted
+ * (QA: two paid rounds went to motions with bad seams), and is a warning for
+ * a free one.
+ */
+export function checkSeam(motion: Motion, opts: { paid: boolean; accept?: boolean }): string | undefined {
+  if (!motion.loop || motion.frames < 4) return undefined;
+  const r = seamReport(motion);
+  if (r.steps <= SEAM_WARN_STEPS) return undefined;
+  const message = `"${motion.id}" jumps at its loop seam: ${describeSeam(r)}. motion_edit { cycle: true } keeps one whole cycle and spreads what's left of the seam across it.`;
+  if (opts.paid && !opts.accept) throw new Error(`${message} Nothing was sent; pass acceptSeam: true to use it as it is.`);
+  return message;
+}
+
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/** The seam as words: "14° on the worst bone, hips jump 0.09: 2.1 steps (a step is about 7°)" */
+export function describeSeam(r: SeamReport): string {
+  if (r.duplicate) return `the last frame repeats the first, so it plays to the frame before (seam ${r.steps} typical steps); motion_edit { cycle: true } drops the copy`;
+  return `${r.degrees}° on the worst bone${r.height >= 0.01 ? `, the hips jump ${r.height} hip heights` : ''}: ${r.steps} typical steps (a step is about ${r.stepDegrees}°)`;
+}
+
+/** Seams above this many typical steps show as a hitch */
+export const SEAM_WARN_STEPS = 1.5;
+
+export type Cycle = {
+  start: number;
+  period: number;
+  /** how far frame start + period is from frame start, in typical steps (0: the pose comes back exactly) */
+  score: number;
+};
+
+/**
+ * Where the motion repeats itself: for each period, the start whose pose comes
+ * back closest a period later, best first. A whole number of cycles of a walk
+ * scores near 0, a frame off about 1. A period that's a multiple of a shorter
+ * one scoring nearly as well gives way to the shorter.
+ */
+export function findCycles(motion: Motion, opts: { minPeriod?: number; maxPeriod?: number; limit?: number } = {}): Cycle[] {
+  const n = motion.frames;
+  const { step } = typicalStep(motion);
+  if (n < 6 || !(step > 0)) return [];
+  const minP = Math.max(4, opts.minPeriod ?? Math.ceil(n / 8));
+  const maxP = Math.min(n - 1, opts.maxPeriod ?? n - 1);
+  const best: Cycle[] = [];
+  for (let P = minP; P <= maxP; P++) {
+    let top: Cycle | undefined;
+    for (let a = 0; a + P <= n - 1; a++) {
+      const score = poseDistance(motion, a, a + P) / step;
+      if (!top || score < top.score) top = { start: a, period: P, score };
+    }
+    if (top) best.push(top);
+  }
+  // a loop's own length: its frames can't show the wrap, but its seam can (about a step is seamless). Without
+  // this, a clean 24-frame loop lost two frames to a near-miss at 22 (seen on the Motions page)
+  if (motion.loop) best.push({ start: 0, period: n, score: Math.max(0, seamReport(motion).steps - 1) });
+  // a local minimum per run of periods: P ± 1 around a true period only score about a step
+  const minima = best.filter((c, i) => (i === 0 || c.score <= best[i - 1].score) && (i === best.length - 1 || c.score <= best[i + 1].score));
+  minima.sort((a, b) => a.score - b.score);
+  const top = minima[0];
+  if (top) {
+    // two cycles score like one, or a little better when the hips drift: prefer the shorter (QA: walking-carrying's 43-frame stride over 86)
+    const shorter = minima.filter(c => c.period <= top.period * 0.6 && c.score <= Math.max(top.score * 1.5 + 0.25, top.score + 0.75)).sort((a, b) => a.period - b.period)[0];
+    if (shorter) minima.splice(minima.indexOf(shorter), 1), minima.unshift(shorter);
+  }
+  return minima.slice(0, opts.limit ?? 5).map(c => ({ ...c, score: round2(c.score) }));
+}
+
+export type MotionFacts = {
+  seam?: SeamReport;
+  /** the best cycle found, if one scores under a step */
+  cycle?: Cycle;
+  /** per cycle: how far the hips' height drifts (hip heights), and the bone whose pose drifts most (degrees) */
+  drift?: { height: number; bone?: { name: string; degrees: number } };
+};
+
+/** What motion_get and motion_list say about a motion's timing: its seam, its cycle and its drift */
+export function motionFacts(motion: Motion): MotionFacts {
+  const out: MotionFacts = {};
+  if (motion.loop && motion.frames > 2) out.seam = seamReport(motion);
+  const cycle = findCycles(motion, { limit: 1 })[0];
+  if (cycle && cycle.score < 1) {
+    out.cycle = cycle;
+    const P = cycle.period;
+    if (P >= motion.frames) return out;
+    const pairs = motion.frames - P;
+    let height = 0;
+    for (let a = 0; a < pairs; a++) height += motion.root.translation[a + P][1] - motion.root.translation[a][1];
+    let worst: { name: string; degrees: number } | undefined;
+    for (const [name, list] of Object.entries(motion.rotations)) {
+      let sum = 0;
+      for (let a = 0; a < pairs; a++) sum += angleBetween(list[a], list[a + P]);
+      const degrees = ((sum / pairs) * 180) / Math.PI;
+      if (!worst || degrees > worst.degrees) worst = { name, degrees: Math.round(degrees * 10) / 10 };
+    }
+    out.drift = { height: round3(height / pairs), ...(worst ? { bone: worst } : {}) };
+  }
+  return out;
+}
+
+/**
+ * One cycle, frames a … a + P − 1, looping: the error between frame a + P and
+ * frame a is spread linearly across it (each bone turned back by its share,
+ * the hips moved back by theirs), so nothing is blended between different
+ * phases and no frames are lost. The QA round's loopfix.py.
+ */
+function cycleMotion(motion: Motion, a: number, P: number): Motion {
+  if (a < 0 || P < 2 || a + P > motion.frames - 1) throw new Error(`cycle { start: ${a}, period: ${P} } needs frame ${a + P}, and the motion ends at ${motion.frames - 1}.`);
+  const rotations: Record<string, [number, number, number, number][]> = {};
+  for (const [bone, list] of Object.entries(motion.rotations)) {
+    const back = conj(mul(list[a + P], conj(list[a])));
+    rotations[bone] = Array.from({ length: P }, (_, k) => normalize(mul(slerp(IDENTITY, back, k / P), list[a + k])) as [number, number, number, number]);
+  }
+  const T = motion.root.translation;
+  const drift = [0, 1, 2].map(c => T[a + P][c] - T[a][c]);
+  const keep = motion.root.inPlace ? [1, 1, 1] : [0, 1, 0];
+  const translation = Array.from({ length: P }, (_, k) => [0, 1, 2].map(c => T[a + k][c] - keep[c] * drift[c] * (k / P)) as [number, number, number]);
+  const travel = motion.root.travel ? (motion.root.travel.map(v => (v * P) / Math.max(1, motion.frames - 1)) as [number, number, number]) : undefined;
+  return {
+    ...motion,
+    frames: P,
+    loop: true,
+    rotations,
+    root: { ...motion.root, translation, ...(travel ? { travel } : {}) },
+    contacts: { leftFoot: [], rightFoot: [] },
+  };
+}
+
+/** Take away part of each bone's constant (mean) turn, keeping its swing: q' = q · slerp(I, mean⁻¹, 1 − keep). The QA round's chibi.py. */
+function neutraliseMotion(motion: Motion, keep: Record<string, number>): { motion: Motion; notes: string[] } {
+  const unknown = Object.keys(keep).filter(b => !BONE_NAMES.includes(b));
+  if (unknown.length) throw new Error(`neutralise: not VRM humanoid bones: ${unknown.join(', ')}`);
+  const rotations = { ...motion.rotations };
+  const notes: string[] = [];
+  for (const [bone, k] of Object.entries(keep)) {
+    const list = rotations[bone];
+    if (!list) {
+      notes.push(`${bone} doesn't turn`);
+      continue;
+    }
+    const sum = [0, 0, 0, 0];
+    for (const q of list) {
+      const s = q[0] * list[0][0] + q[1] * list[0][1] + q[2] * list[0][2] + q[3] * list[0][3] < 0 ? -1 : 1;
+      for (let c = 0; c < 4; c++) sum[c] += s * q[c];
+    }
+    const mean = normalize(sum);
+    const corr = slerp(IDENTITY, conj(mean), 1 - k);
+    rotations[bone] = list.map(q => normalize(mul(q, corr)) as [number, number, number, number]);
+    notes.push(`${bone}'s constant ${Math.round((angleBetween(mean, IDENTITY) * 180) / Math.PI)}° turn ${k ? `cut to ${Math.round(k * 100)}%` : 'taken out'}`);
+  }
+  return { motion: { ...motion, rotations }, notes };
 }
 
 function mirrorMotion(motion: Motion): Motion {
@@ -407,9 +703,9 @@ function mirrorMotion(motion: Motion): Motion {
   };
 }
 
-function resample(motion: Motion, fps: number): Motion {
+function resample(motion: Motion, fps: number, count?: number): Motion {
   const seconds = (motion.loop ? motion.frames : motion.frames - 1) / motion.fps;
-  const frames = Math.max(2, Math.round(seconds * fps) + (motion.loop ? 0 : 1));
+  const frames = count ?? Math.max(2, Math.round(seconds * fps) + (motion.loop ? 0 : 1));
   const span = motion.loop ? motion.frames : motion.frames - 1;
   const poses = Array.from({ length: frames }, (_, i) => poseAtFrame(motion, (i / (motion.loop ? frames : frames - 1)) * span));
   const pathFull = fullPath(motion);
@@ -431,7 +727,7 @@ function resample(motion: Motion, fps: number): Motion {
   return { ...placed, contacts: detectContacts(placed) };
 }
 
-/** Apply edits in a fixed order: trim, loop, mirror, turn, speed, fps, in place, then names and tags */
+/** Apply edits in a fixed order: trim, cycle, loop, mirror, turn, neutralise, speed, duration, frames, fps, in place, then names, notes and tags */
 export function editMotion(motion: Motion, edit: MotionEdit): { motion: Motion; notes: string[] } {
   const notes: string[] = [];
   let m = motion;
@@ -442,11 +738,32 @@ export function editMotion(motion: Motion, edit: MotionEdit): { motion: Motion; 
     m = { ...m, contacts: detectContacts(m) };
     notes.push(`trimmed to frames ${a}–${b}`);
   }
+  if (edit.cycle) {
+    const found = edit.cycle === true ? findCycles(m) : [];
+    if (found[0] && found[0].score > 3) found.length = 0;
+    const pick = edit.cycle === true ? found[0] : { ...edit.cycle, score: poseDistance(m, edit.cycle.start, Math.min(m.frames - 1, edit.cycle.start + edit.cycle.period)) / (typicalStep(m).step || 1) };
+    if (!pick) throw new Error(`No cycle found in ${m.frames} frames: give cycle { start, period }.`);
+    const others = found.slice(1, 4).map(c => `start ${c.start} period ${c.period} (${c.score})`);
+    if (m.loop && pick.start === 0 && pick.period === m.frames) {
+      notes.push(`already one whole cycle (seam ${seamReport(m).steps} steps): unchanged${others.length ? `; other cycles: ${others.join(', ')}` : ''}`);
+    } else {
+      m = cycleMotion(m, pick.start, pick.period);
+      m = { ...m, contacts: detectContacts(m) };
+      notes.push(`one cycle: frames ${pick.start}–${pick.start + pick.period - 1} (${pick.period} frames; the pose came back within ${round2(pick.score)} steps, now spread across it); seam ${seamReport(m).steps} steps${others.length ? `; other cycles: ${others.join(', ')}` : ''}`);
+    }
+  }
   if (edit.loop !== undefined && edit.loop !== false) {
-    const before = seamError(m);
-    m = crossfadeLoop(m, edit.loop === true ? 0 : edit.loop);
+    const before = seamReport({ ...m, loop: true });
+    const k = edit.loop === true ? 0 : edit.loop;
+    const cycle = findCycles(m, { limit: 1 })[0];
+    m = crossfadeLoop(m, k);
     m = { ...m, contacts: detectContacts(m) };
-    notes.push(`loops (seam ${before}° before, ${seamError(m)}° after)`);
+    const after = seamReport(m);
+    notes.push(`loops (seam ${before.degrees}° before, ${after.degrees}° after: ${after.steps} typical steps)`);
+    // a cross-fade only joins up a clip about one cycle long (QA: 44 frames of a 43-frame stride cut to 38 made the seam worse)
+    if (cycle && cycle.score < 1 && Math.abs(m.frames - cycle.period) > Math.max(1, cycle.period * 0.08)) {
+      notes.push(`warning: it repeats every ${cycle.period} frames (from frame ${cycle.start}), and the loop is ${m.frames}: cycle: true keeps one whole cycle instead`);
+    } else if (after.steps > SEAM_WARN_STEPS) notes.push(`warning: the seam is still ${after.steps} typical steps: cycle: true finds the best whole cycle`);
   } else if (edit.loop === false && m.loop) {
     m = { ...m, loop: false };
     notes.push('no longer loops');
@@ -460,9 +777,25 @@ export function editMotion(motion: Motion, edit: MotionEdit): { motion: Motion; 
     m = turn(m, by);
     notes.push(`turned ${Math.round(by)}°`);
   }
+  if (edit.neutralise && Object.keys(edit.neutralise).length) {
+    const r = neutraliseMotion(m, edit.neutralise);
+    m = r.motion;
+    notes.push(...r.notes);
+  }
   if (edit.speed) {
     m = { ...m, fps: m.fps * edit.speed };
     notes.push(`${edit.speed}× speed`);
+  }
+  if (edit.duration) {
+    const seconds = (m.loop ? m.frames : m.frames - 1) / m.fps;
+    m = { ...m, fps: (m.fps * seconds) / edit.duration };
+    notes.push(`lasts ${edit.duration} s (${round2(seconds / edit.duration)}× speed)`);
+  }
+  if (edit.frames && edit.frames !== m.frames) {
+    const span = m.loop ? m.frames : m.frames - 1;
+    const fps = (m.fps * (m.loop ? edit.frames : edit.frames - 1)) / span;
+    m = resample(m, fps, edit.frames);
+    notes.push(`resampled to ${edit.frames} frames (${round2(fps)} fps, same length)`);
   }
   if (edit.fps && edit.fps !== m.fps) {
     m = resample(m, edit.fps);
@@ -471,6 +804,7 @@ export function editMotion(motion: Motion, edit: MotionEdit): { motion: Motion; 
   if (edit.inPlace !== undefined) m = setInPlace(m, edit.inPlace);
   if (edit.id) m = { ...m, id: edit.id };
   if (edit.name !== undefined) m = { ...m, name: edit.name };
+  if (edit.notes !== undefined) m = edit.notes ? { ...m, notes: edit.notes } : (({ notes: _n, ...rest }) => rest)(m);
   let tags = edit.tags ?? m.tags;
   if (edit.addTags) tags = [...new Set([...tags, ...edit.addTags])];
   if (edit.removeTags) tags = tags.filter(t => !edit.removeTags!.includes(t));
@@ -596,6 +930,8 @@ function replay(original: Motion, steps: MotionHistory['steps'], id: string): Mo
 }
 
 export type MotionHistorySummary = {
+  /** made by motion_edit { saveAs } from this motion */
+  from?: string;
   /** applied edits, oldest first */
   steps: string[];
   /** undone edits, the next to redo first */
@@ -607,7 +943,7 @@ const describe = (entry: MotionHistory['steps'][number]) => entry.notes.join('; 
 /** What can be undone and redone */
 export function historySummary(project: Project | undefined, id: string, where: Where): MotionHistorySummary {
   const history = readHistory(project, id, where);
-  return { steps: history?.steps.map(describe) ?? [], undone: history ? [...history.undone].reverse().map(describe) : [] };
+  return { ...(history?.from ? { from: history.from } : {}), steps: history?.steps.map(describe) ?? [], undone: history ? [...history.undone].reverse().map(describe) : [] };
 }
 
 /** motion_edit: edit a stored motion in place (the game's copy first), or save the result under a new id. Each change is kept in its history. */
@@ -622,14 +958,17 @@ export function editStoredMotion(project: Project | undefined, opts: MotionEdit 
   const changed = JSON.stringify(stored(r.motion)) !== JSON.stringify(stored(motion));
   const before = readHistory(project, opts.id, where);
   const history = before ?? { version: 1 as const, original: motion, steps: [], undone: [] };
-  const notes = r.notes.length ? r.notes : [step.name !== undefined && step.tags === undefined && !step.addTags && !step.removeTags ? `named "${step.name}"` : 'tags changed'];
-  const next = changed ? { ...history, steps: [...history.steps, { edit: step, notes, at: new Date().toISOString() }], undone: [] } : history;
+  const tagsOnly = step.tags === undefined && !step.addTags && !step.removeTags;
+  const notes = r.notes.length ? r.notes : [step.name !== undefined && tagsOnly ? `named "${step.name}"` : step.notes !== undefined && tagsOnly ? 'notes changed' : 'tags changed'];
+  const edited = changed ? { ...history, steps: [...history.steps, { edit: step, notes, at: new Date().toISOString() }], undone: [] } : history;
+  // a copy keeps what it was made from (motion_get and motion_list show it); its edits are its steps
+  const next: Omit<MotionHistory, 'head'> = saveAs && saveAs !== opts.id ? { ...edited, from: opts.id } : edited;
   saveMotion(project, { ...r.motion, id }, where);
   if (newId && newId !== opts.id && !saveAs) {
     fs.rmSync(motionFile(project, opts.id, where));
     forgetHistory(project, opts.id, where);
   }
-  if (changed || before) writeHistory(project, id, where, next);
+  if (changed || before || next.from) writeHistory(project, id, where, next);
   if (project) project.record({ op: 'motion_edit', note: `${opts.id}${saveAs ? ` → ${saveAs}` : newId ? ` → ${newId}` : ''} (${where}): ${r.notes.join('; ') || 'names and tags'}`, affectsExport: false });
   return { motion: readMotion(motionFile(project, id, where)), where, notes: [...r.notes, ...(saveAs ? [`saved as ${saveAs}`] : newId ? [`renamed ${newId}`] : [])] };
 }

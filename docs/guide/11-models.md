@@ -34,17 +34,33 @@ Claude calls `style_guide_update { view: { pitch: 35 } }`. Skeleton motions foll
 
    | `provider` / `model` | Cost | Notes |
    | --- | --- | --- |
-   | `fal` / `trellis-2` (default with `FAL_KEY`) | about $0.30 | Textured, the most faithful in testing |
-   | `fal` / `hunyuan3d` | about $0.48 | Textured Hunyuan3D v2 |
+   | `fal` / `trellis-2` (default with `FAL_KEY`) | about $0.30 | Textured, faithful for props; seen live, it made a chibi's big head a disc a third as deep as wide |
+   | `fal` / `hunyuan3d` | about $0.48 | Textured Hunyuan3D v2; its image is flattened onto white (it refused a transparent one) |
+   | `fal` / `hunyuan3d-mv` | about $0.48 | Hunyuan3D from the front, back and left side: `backImage` and `sideImage`, or `views: 'auto'` for the asset's own `stand/n` and `stand/w` (not run live yet) |
+   | `fal` / `trellis-multi` | about $0.02 | TRELLIS from several views, the same way (not run live yet) |
    | `fal` / `sam3d` | about $0.02 | Cheap; also returns the object's pose |
-   | `ludo` / `prop` | 4 credits | Takes a `backImage` too, so the back isn't invented |
-   | `ludo` / `hero` | 15 credits | For characters |
+   | `ludo` / `prop` | 4 credits | Takes a `backImage` too; seen live, a character came back a thin card |
+   | `ludo` / `hero` | 15 credits | For characters: a round head, but the back is invented (it gave a bald character hair) |
 
-   It returns the model from the 8 compass directions at the game's camera. Generators take the image as the front, so start from a front view (`s`), or from a larger picture with `image`.
+   It returns the model from the 8 compass directions at the game's camera. Generators take the image as the front, so start from a front view (`s`), or from a larger picture with `image`. `seed` gives a different try. A character that comes back flat from the side (a head less than half as deep as it's wide, or a card) is warned about, with what to try instead. A generator that rejects the image says which to try next.
+   - **The model it replaces is kept**, rig and all, in the asset's `modelHistory`: `asset_revert` with the earlier generation's id puts it back.
 2. **`model_fit_view`** (free) finds the pitch, turn and scale the still was drawn at. It renders the model at many views and scores each by how well its outline overlaps the still's, with a colour check that tells front from back. The result shows the source, the render, and the two overlaid: red where only the source is, blue where only the render is, white where they agree.
    - The **scale** it finds is what frames are rendered at, so the model keeps the sprite's size.
    - If the generator turned the model round (it happens), the fit turns its **front** back to face `s`, unless you've set the front yourself.
    - **Fix the pitch** with `pitch` when you know the camera, so only the turn and scale are searched.
+   - **A texture baked darker than the still** (TRELLIS.2 bakes a de-lit albedo: a light tan skin rendered dark brown) is measured too: the fit sets `model.colour.gamma`, which lifts it in every render. Set it by hand with `asset_update { model: { colour: { gamma: 0.6, source: 'human' } } }`, or `null` to drop it.
+
+## Recipe: fix part of a model's texture
+
+> Using Atelier, the back of `**<mannequin>**`'s head has brown hair it shouldn't: make it skin.
+
+**`model_texture_edit`** (free) recolours the texels in a colour range (`select`: `hue` in degrees, `saturation` and `value` 0–1) to a colour (`to: '#e6bea0'`), or to the median of another range (`sample`, such as the face's skin), keeping their shading and feathering the edge. Both the model and its rig get new files (the rig carries its own copy of the texture), and the old model stays in its history. `dryRun` shows the texture before and after without writing.
+
+## Recipe: share a model between assets
+
+> Using Atelier, give `**<body-staff>**` and `**<body-visitor>**` the mannequin's model and rig.
+
+**`model_share { from, to }`** (free) copies the GLBs and clips into the other asset's `models/` and gives it the record, front and fit included, so its renders and Ludo guide videos have the same body. The model it had stays in its history. If the canvases differ, run `model_fit_view` on it after.
 
 A proxy rotation's model (Phase 4, `generate_rotation { method: 'proxy' }`) counts as the asset's model too, so there's no need to pay for another one.
 
@@ -100,6 +116,9 @@ The saved model replaces the asset's model, with its fit set to the view you pla
 | "has no 3D model yet" | Run `generate_model`, or build one from boxes on the Model page. |
 | The fit overlaps less than 80% | The still may be cropped, posed differently from the model, or drawn with perspective. Check the overlay; fix the pitch if you know it; nudge the fit on the Model page. |
 | Front and back swapped | Set the front on the Model page (+180°). The fit then keeps it. |
+| The model renders too dark | Run `model_fit_view` (it measures `model.colour.gamma`), or set the gamma by hand. |
+| The model is flat from the side | Try Ludo's `hero`, or a multi-view model with the asset's own back and side stills (`model: 'hunyuan3d-mv', views: 'auto'`). |
+| Went back to the wrong model | `asset_revert` lists model and rig generations; restoring one keeps the current model in the history. |
 | A direction is cut off | The model reaches past the canvas: raise the pivot and baseline, enlarge the canvas, or pass a smaller `model.scale`. |
 | A redraw's outline strayed | Redraw that direction again, or render it with `output: 'direct'`. |
 | "needs KHR_draco_mesh_compression" | The GLB is compressed. Re-export it uncompressed (Blender's glTF export with compression off). |

@@ -39,8 +39,12 @@ Run it again after anything that changes frames or geometry: regenerating, editi
 | Walk problems: feet off the ground on contact frames, a jump at the loop seam, size wobble | Tick the contact frames in review; regenerate the animation |
 | Tile seams | Regenerate the tileset with a new `seed`, or edit the tile |
 | Skeleton animations: a frame whose limbs aren't where the skeleton put them | Redraw that direction with a new `seed` |
+| Characters: a direction drawn with a smaller head than its stand (below 0.88× its width; back views 0.83×). Ludo's transfer motion pulls figures towards long legs and a small head | Redraw that direction (`directions: ['w']`), or use `qa: { retries: 1 }` when animating |
+| A motion holding the hands forward (a carry) drawn with nothing at the hands in a side view | Redraw with a `prompt` saying where the arms are, or from a still in the pose |
 
-**`qa_walk_cycle`** runs only the walk checks, for one animation. The first run records the foot-contact frames it detects.
+**`qa_walk_cycle`** runs only the walk checks, for one animation, with each direction's head width and height against its stand. The first run records the foot-contact frames it detects.
+
+**Only what changed:** after redrawing one direction, `normalise_frames { directions: ['w'] }` normalises just it (and its flip). Animating, normalising and QA tools return a contact sheet of only the directions they touched; `sheet: 'all'` or `'none'` changes that.
 
 Claude reviews the contact sheets itself, and tells you about warnings before going on. Ask to see them: "show me the contact sheet for `walk`" (`contact_sheet`) or "make me a GIF of the walk facing `sw`" (`preview_gif`).
 

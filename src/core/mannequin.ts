@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Body, Motion } from './schema.js';
 import { yawOf } from './directions.js';
-import { plantedAt, poseAtFrame } from './motions.js';
+import { motionSeconds, plantedAt, poseAtFrame } from './motions.js';
 import { passPng } from './render.js';
 import { animatedGif } from '../image/gif.js';
 import { defaultBody, fk, mannequinMeshes, STAND, type Body as RenderBody } from '../../web/render/humanoid.js';
@@ -32,7 +32,7 @@ export type MannequinVideoOptions = {
 export async function mannequinFrames(motion: Motion, body: Body | undefined, direction: string, opts: MannequinVideoOptions): Promise<{ frames: Buffer[]; fps: number }> {
   const size = opts.size ?? 384;
   const fps = opts.fps ?? 12;
-  const seconds = Math.min(opts.maxSeconds ?? 4, (motion.loop ? motion.frames : motion.frames - 1) / motion.fps);
+  const seconds = Math.min(opts.maxSeconds ?? 4, motionSeconds(motion));
   const count = Math.max(2, Math.round(seconds * fps));
   // in hip heights, so the framing is the same for any body
   const b: RenderBody = body ? scaleBody(body, 1 / body.hipHeight) : defaultBody(1);
@@ -113,11 +113,11 @@ export async function motionSheet(motion: Motion, opts: { body?: Body; pitch: nu
   const { contactSheet } = await import('../image/sheet.js');
   const directions = opts.directions ?? ['s', 'w', 'n', 'e'];
   const count = opts.count ?? 8;
-  const seconds = (motion.loop ? motion.frames : motion.frames - 1) / motion.fps;
+  const seconds = motionSeconds(motion);
   const rows = [];
   for (const direction of directions) {
     const { frames } = await mannequinFrames(motion, opts.body, direction, { pitch: opts.pitch, size: opts.size ?? 128, fps: count / Math.max(seconds, 1e-6), maxSeconds: seconds });
     rows.push({ label: direction, frames: frames.slice(0, count), captions: frames.slice(0, count).map((_, i) => `${Math.round(((i * seconds) / count) * motion.fps)}`) });
   }
-  return contactSheet(rows, { smooth: true, title: opts.title ?? `${motion.id}: ${seconds.toFixed(2)} s, ${motion.frames} frames at ${motion.fps} fps${motion.loop ? ', loops' : ''}` });
+  return contactSheet(rows, { smooth: true, title: opts.title ?? `${motion.id}: ${seconds.toFixed(2)} s, ${motion.frames} frames at ${Math.round(motion.fps * 100) / 100} fps${motion.loop ? ', loops' : ''}` });
 }

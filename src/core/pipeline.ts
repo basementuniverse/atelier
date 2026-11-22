@@ -466,6 +466,8 @@ export async function placeImages(project: Project, assetId: string, op: Pending
   const warnings: string[] = [];
   const asset = project.asset(assetId);
   const target: JobTarget = op.target ?? { stage: 'raw' };
+  const inputFrame = op.kind === 'edit' ? path.join(project.sourcesDir(assetId, op.id), 'input-frame.png') : undefined;
+  if (inputFrame && fs.existsSync(inputFrame)) return placeEdits(project, assetId, op, results, inputFrame);
 
   // renders of one model share a scale: fitting each alone would lose it
   const stills = op.proxy?.step === 'stills';
@@ -536,6 +538,69 @@ export async function placeImages(project: Project, assetId: string, op: Pending
   return warnings;
 }
 
+/**
+ * An edit, put back on the frame it was made from (QA round, 22 Nov 2026): the
+ * provider's image is brought to the frame's own size rather than refitted (an
+ * edit keeps the framing), and with a mask only the masked area is taken from
+ * it. An edit that moved, rescaled or cropped the figure isn't applied: it's
+ * kept as a candidate to look at, and the frame stays as it was.
+ */
+async function placeEdits(project: Project, assetId: string, op: PendingOp, results: Pick<ResultImage, 'png' | 'direction'>[], inputFrame: string): Promise<string[]> {
+  const { checkEdit, compositeEdit, toFrameSize } = await import('../image/composite.js');
+  const warnings: string[] = [];
+  const target: JobTarget = op.target ?? { stage: 'raw' };
+  const original = await decode(inputFrame);
+  const maskFile = path.join(project.sourcesDir(assetId, op.id), 'input-mask.png');
+  const mask = fs.existsSync(maskFile) ? await toFrameSize(await decode(maskFile), original.width, original.height) : undefined;
+  const placed: { png: Buffer; moved: boolean; what: string }[] = [];
+  for (const [i, r] of results.entries()) {
+    const edited = await toFrameSize(await decode(r.png), original.width, original.height);
+    const check = checkEdit(original, edited, mask);
+    const f = check.figure;
+    const what = [
+      mask ? `outside the mask its outline matches the frame's by ${Math.round(check.outsideIoU * 100)}%` : '',
+      f ? `its figure is ${f.height}× as tall${f.shift > 0.05 ? `, moved ${Math.round(f.shift * 100)}% of its height` : ''}${f.cropped ? ', and cut off at the edge' : ''}` : 'it has no figure',
+    ].filter(Boolean).join('; ');
+    placed.push({ png: await encode(mask && !check.moved ? compositeEdit(original, edited, mask) : edited), moved: check.moved, what: `${results.length > 1 ? `#${i + 1}: ` : ''}${what}` });
+  }
+  if (target.stage === 'candidates') {
+    const dir = project.candidatesDir(assetId, op.id);
+    fs.mkdirSync(dir, { recursive: true });
+    placed.forEach((p, i) => fs.writeFileSync(path.join(dir, `${String(i + 1).padStart(2, '0')}.png`), p.png));
+    fs.writeFileSync(path.join(dir, 'target.json'), JSON.stringify({ provider: op.provider, kind: op.kind, ...target }, null, 2));
+    const moved = placed.filter(p => p.moved);
+    if (moved.length) warnings.push(`${moved.length} of ${placed.length} candidates redrew the figure instead of editing it (${moved.map(p => p.what).join('; ')}): ${mask ? 'those are kept as the provider drew them, not pasted into the mask' : 'check them'}.`);
+    return warnings;
+  }
+  const anim = target.animation ?? DEFAULT_STAND_ANIMATION;
+  const direction = target.direction ?? project.asset(assetId).directions[0];
+  const first = placed[0];
+  if (first.moved) {
+    // not half-pasted: the frame stays, and the edit waits as a candidate
+    const dir = project.candidatesDir(assetId, op.id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '01.png'), first.png);
+    fs.writeFileSync(path.join(dir, 'target.json'), JSON.stringify({ provider: op.provider, kind: op.kind, ...target }, null, 2));
+    warnings.push(`${op.provider} redrew the figure instead of editing it (${first.what}), so the frame wasn't changed. The edit is candidate 1 of ${op.id}: look at it, and candidate_select it if it's wanted after all; or edit again (OpenAI treats a mask as a hint; Ludo keeps more of the figure).`);
+    return warnings;
+  }
+  const files = project.listFrameFiles(assetId, 'raw', anim, direction);
+  const frames: Buffer[] = files.map(f => fs.readFileSync(f));
+  frames[Math.min(target.frame ?? 0, frames.length)] = first.png;
+  project.writeFrames(assetId, 'raw', anim, direction, frames);
+  if (mask) warnings.push(`Kept the frame outside the mask; ${first.what}.`);
+  if (results.length > 1) warnings.push(`${results.length} images returned; used the first (use generate_variations to pick).`);
+  ensureAnimation(project, assetId, anim, project.listFrameFiles(assetId, 'raw', anim, direction).length);
+  await applyMirror(project, project.asset(assetId), 'raw', anim);
+  return warnings;
+}
+
+/** PNG bytes: providers sometimes send WebP (or JPEG) as a sheet, which would be saved under a .png name */
+export async function asPng(bytes: Buffer): Promise<Buffer> {
+  const png = bytes.length > 8 && bytes.readUInt32BE(0) === 0x89504e47;
+  return png ? bytes : sharp(bytes).png().toBuffer();
+}
+
 /** Image-to-animation providers (Ludo) return one sprite sheet per direction */
 async function importSheetAnimation(project: Project, provider: Provider, assetId: string, op: PendingOp, jobs: JobState[]): Promise<string[]> {
   const warnings: string[] = [];
@@ -553,8 +618,10 @@ async function importSheetAnimation(project: Project, provider: Provider, assetI
       warnings.push(`A sheet came back without a direction; skipped.`);
       continue;
     }
-    saveSource(project, assetId, op.id, `${ours}-sheet.png`, r.png);
-    warnings.push(...(await placeSheet(project, asset, op, anim, ours, r.png, r.sheet)));
+    // Ludo sends WebP: saved as what its name says
+    const png = await asPng(r.png);
+    saveSource(project, assetId, op.id, `${ours}-sheet.png`, png);
+    warnings.push(...(await placeSheet(project, asset, op, anim, ours, png, r.sheet)));
   }
   const counts = Object.values(project.framesOnDisk(assetId, 'raw')[anim] ?? {}).map(f => f.length);
   if (counts.length) ensureAnimation(project, assetId, anim, Math.max(...counts));

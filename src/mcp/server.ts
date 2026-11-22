@@ -47,11 +47,12 @@ import { createReference, extractReference, generateReference, referenceSheet } 
 import { isReferenceKind, referenceImages, resolveRef } from '../core/references.js';
 import { generateTileset, importTileSheet } from '../core/tiles.js';
 import { animateFromSkeleton, cameraPitch, createSkeleton, estimateRest, renderGuides, resolveSkeleton, restSheet, setMotion } from '../core/rig.js';
-import { claimMotionId, deleteMotion, editStoredMotion, forgetHistory, getMotion, historySummary, libraryDir, listMotions, motionFrom2D, saveMotion, seamError, stepHistory, summarise, type MotionSummary } from '../core/motions.js';
+import { SEAM_WARN_STEPS, claimMotionId, deleteMotion, describeSeam, editStoredMotion, forgetHistory, getMotion, historySummary, libraryDir, listMotions, motionFacts, motionFrom2D, saveMotion, stepHistory, summarise, type MotionSummary } from '../core/motions.js';
 import { estimateBodyFromRest, estimateBodySam3d, importMeshy, importMotionFile } from '../core/motionImport.js';
 import { bodyOf } from '../core/motion3d.js';
 import { motionSheet } from '../core/mannequin.js';
 import { addModelClip, animateFromModel, performanceSheet, renderRigImages, rigModel } from '../core/rigmodel.js';
+import { editModelTexture, shareModel } from '../core/modeltools.js';
 import { MOTION_TEMPLATE_NAMES, humanoid, type MotionTemplate } from '../core/skeleton.js';
 import { collisionForExport, collisionPreview, computeCollision, paletteSwapAsset, setEffect } from '../core/effects.js';
 import { setCutout } from '../core/cutout.js';
@@ -125,6 +126,12 @@ const styleReferencesArg = z
   .describe("Style references for this call instead of the style guide's references ([] for none): frame references, ref: specs or project-relative PNG paths");
 
 const timeoutArg = z.number().int().nonnegative().max(900).optional();
+const sheetArg = z.enum(['touched', 'all', 'none']).optional().describe("the contact sheet returned: 'touched' (default) only the directions this call drew (and their flips), 'all', or 'none'");
+const acceptSeamArg = z.boolean().optional().describe('use a looping motion whose seam jumps more than 1.5 typical steps anyway (paid calls refuse it otherwise, before anything is sent)');
+const qaArg = z
+  .object({ minHeadRatio: z.number().min(0.5).max(1).optional().describe('default 0.88 (back views 0.05 lower)'), retries: z.number().int().min(0).max(3).optional().describe('default 1') })
+  .optional()
+  .describe("after import, compare each direction's head width with its still's and redraw the ones that came back small (paid, within the budget), keeping the closer drawing");
 const motionTemplateArg = z.enum(MOTION_TEMPLATE_NAMES as [MotionTemplate, ...MotionTemplate[]]);
 const skeletonIdArg = z.string().optional().describe("Default: the asset's skeleton, or the project's only one");
 
@@ -250,12 +257,20 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     structuredContent: { view: 'frames', ...v, version: assetVersion(project, v.assetId), pixel: project.isPixelArt(project.asset(v.assetId)), webUrl: await webLink(`asset/${v.assetId}`) },
   });
 
-  const sheetFor = async (assetId: string, stage: 'raw' | 'frames', animation?: string) => {
+  /** A contact sheet; `directions` keeps it to the ones a call touched (Phase 6: a redraw of one direction returned every direction's sheet) */
+  const sheetFor = async (assetId: string, stage: 'raw' | 'frames', animation?: string, directions?: string[]) => {
     try {
-      return [image(await assetContactSheet(project, { assetId, stage, animation, maxWidth: 1200 }))];
+      return [image(await assetContactSheet(project, { assetId, stage, animation, maxWidth: 1200, directions }))];
     } catch {
       return [];
     }
+  };
+  /** sheet: 'touched' (default: the directions asked for), 'all' or 'none' */
+  const sheetChoice = async (choice: 'touched' | 'all' | 'none' | undefined, assetId: string, stage: 'raw' | 'frames', animation: string | undefined, touched?: string[] | string) => {
+    if (choice === 'none') return [];
+    const asset = project.asset(assetId);
+    const list = choice === 'all' || !Array.isArray(touched) ? undefined : touched.flatMap(d => [d, ...Object.entries(asset.mirror).filter(([, src]) => src === d).map(([t]) => t)]);
+    return sheetFor(assetId, stage, animation, list);
   };
 
   // ---------------------------------------------------------------------------
@@ -292,17 +307,19 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     'project_status',
     {
       title: 'Project status',
-      description: 'Project config, style guide summary, assets, pending provider jobs, and which API keys are configured.',
-      inputSchema: {},
+      description: "Project config, style guide summary, assets, pending provider jobs, and which API keys are configured. With more than 25 assets the list is counted by kind unless compact is false; compact true always counts.",
+      inputSchema: { compact: z.boolean().optional().describe('count assets by kind instead of listing each (default: when there are more than 25)') },
     },
-    () =>
+    args =>
       run(async () => {
         const keys = keyStatus();
         if (!project.isInitialised()) {
           return [text({ root: project.root, initialised: false, keys, envFile: envFilePath() })];
         }
         const style = project.styleGuide();
-        const assets = project.listAssets().map(a => ({
+        const all = project.listAssets();
+        const compact = args.compact ?? all.length > 25;
+        const assets = all.map(a => ({
           id: a.id,
           kind: a.kind,
           status: a.status,
@@ -324,7 +341,17 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
             initialised: true,
             config: project.config(),
             style: { name: style.name, render: style.render, projection: style.projection, resolution: style.resolution },
-            assets,
+            ...(compact
+              ? {
+                  assets: {
+                    count: all.length,
+                    byKind: Object.fromEntries([...new Set(all.map(a => a.kind))].map(k => [k, all.filter(a => a.kind === k).length])),
+                    pending: assets.filter(a => a.pending).map(a => `${a.id} (${a.pending})`),
+                    stale: assets.filter(a => a.export.startsWith('stale')).map(a => a.id),
+                    note: 'asset_list lists them; project_status { compact: false } for each one here',
+                  },
+                }
+              : { assets }),
             keys,
             envFile: envFilePath(),
             spend: { session: budget.session, today: budget.today, allTime: budget.allTime, caps: budget.caps, run: budget.run, exceeded: budget.exceeded },
@@ -524,13 +551,13 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Update asset',
       description:
-        'Deep-merge a patch into an asset record (e.g. canvas, pivot, baselineY, animations.walk.fps, animations.walk.contacts, attachmentPoints, defaultAnimation, status, references (standing subject references, e.g. ["ref:knight-poses"]), reference.labels for a reference\'s images); null deletes a key. Recorded in the asset history. Use asset_set_mirror to change mirroring. After canvas/pivot/baseline changes, run normalise_frames.',
-      inputSchema: { id: z.string(), patch: z.record(z.string(), z.unknown()) },
+        'Deep-merge a patch into an asset record (e.g. canvas, pivot, baselineY, animations.walk.fps, animations.walk.contacts, attachmentPoints, defaultAnimation, status, references (standing subject references, e.g. ["ref:knight-poses"]), reference.labels for a reference\'s images; model.front { yaw, source: \'human\' } for a front set by hand (sources are default, fit and human), model.rig.front { yaw, source: \'human\' } for the rigged mesh\'s own front, model.colour { gamma } to lift a dark texture); null deletes a key. Recorded in the asset history. Use asset_set_mirror to change mirroring. After canvas/pivot/baseline changes, run normalise_frames. Returns what changed; full: true adds the whole record.',
+      inputSchema: { id: z.string(), patch: z.record(z.string(), z.unknown()), full: z.boolean().optional().describe('also return the whole record') },
     },
-    ({ id, patch }) =>
+    ({ id, patch, full }) =>
       run(() => {
         const r = project.editAsset(id, patch, 'asset_update');
-        return [text(r.asset), text(r.changed.length ? `Changed: ${r.changed.join(', ')}` : 'Nothing changed.')];
+        return [...(full ? [text(r.asset)] : []), text(r.changed.length ? `Changed: ${r.changed.join(', ')}` : 'Nothing changed.')];
       })
   );
 
@@ -549,7 +576,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Revert to a generation',
       description:
-        "Put an earlier generation back, free, from what its sources/ folder kept: no provider is called, and nothing in sources/ changes. Without genId, lists the generations that can be restored, newest first. A generation restores only what it made (a still, the rotations, one animation, one edited frame, a tileset), through the same fitting as the original import, on the asset as it is now; animations with normalised frames are normalised again, keeping effects and pixelate. A set of candidates needs index. Local work on those frames after that generation (import_frames, clean_strays, animate_retime) is replaced, and the result says so. Reverting a PixelLab character makes it the one later animations are drawn from. Layers, depth, joints and 3D models aren't frames, so they aren't listed. Returns a contact sheet.",
+        "Put an earlier generation back, free, from what its sources/ folder kept: no provider is called, and nothing in sources/ changes. Without genId, lists the generations that can be restored, newest first. A generation restores only what it made (a still, the rotations, one animation, one edited frame, a tileset), through the same fitting as the original import, on the asset as it is now; animations with normalised frames are normalised again, keeping effects and pixelate. A set of candidates needs index. Local work on those frames after that generation (import_frames, clean_strays, animate_retime) is replaced, and the result says so. Reverting a PixelLab character makes it the one later animations are drawn from. A 3D model or rig generation puts that model back, rig, front and fit included (earlier models are kept in modelHistory when a new one replaces them), and keeps the current one there. Layers, depth and joints aren't listed. Returns a contact sheet.",
       inputSchema: {
         assetId: z.string(),
         genId: z.string().optional().describe('the generation to restore (gen_…, from this list, asset_history or the web app\'s History page). Leave it out to list them'),
@@ -698,7 +725,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Generate rotations',
       description:
-        "Turn one still (raw/<animation>/<from>) into the asset's other non-mirrored directions. method 'redraw' (default): an image model draws each direction, which keeps a painted look best (PixelLab returns 8 rotations in one job; Ludo makes one camera-rotated image per direction, 0.5 credits each, from the larger original behind the still). method 'proxy' (Ludo Directional Sprites): builds a 3D model from the front view (prop 4 credits, hero 15), then renders each direction from it (0.5 credits each), so body shape, scale and details agree between directions. It reads as a 3D render, not a painting, and the back is invented unless proxy.backImage is given; try it with the user's approval when consistency matters more than brushwork. The model is kept, so later calls only pay for stills. proxy.preview shows a style for free once a model exists. Waits up to timeoutSec, then leaves jobs pending for job_wait; after that, call this again and it carries on from the last step. method 'model' (Phase 7): renders the asset's own 3D model (generate_model, or the Model page's boxes) at the game's camera (style.view) in any directions, including directionPreset compass-16 or yaw-32, with one scale for all of them and the model's ground point on the pivot, so size and footing agree exactly; run model_fit_view first so the model keeps the source's size and front. Its frames are normalised straight away. Returns a contact sheet.",
+        "Turn one still (raw/<animation>/<from>) into the asset's other non-mirrored directions. method 'redraw' (default): an image model draws each direction, which keeps a painted look best (PixelLab returns 8 rotations in one job; Ludo makes one camera-rotated image per direction, 0.5 credits each, from the larger original behind the still). method 'proxy' (Ludo Directional Sprites): builds a 3D model from the front view (prop 4 credits, hero 15), then renders each direction from it (0.5 credits each), so body shape, scale and details agree between directions. It reads as a 3D render, not a painting, and the back is invented unless proxy.backImage is given; try it with the user's approval when consistency matters more than brushwork. The model is kept, so later calls only pay for stills. proxy.preview shows a style for free once a model exists. Waits up to timeoutSec, then leaves jobs pending for job_wait; after that, call this again and it carries on from the last step. method 'model' (Phase 7): renders the asset's own 3D model (generate_model, or the Model page's boxes) at the game's camera (style.view) in any directions, including directionPreset compass-16 or yaw-32, with one scale for all of them and the model's ground point on the pivot, so size and footing agree exactly; run model_fit_view first so the model keeps the source's size and front. model.rig, model.motion or model.clip render the rigged model instead (at rest, or a pose `at` through the motion), with output redraw too, for a painted still in the motion's pose. Its frames are normalised straight away. Returns a contact sheet.",
       inputSchema: {
         assetId: z.string(),
         from: z.string().optional().describe("source direction (default 's')"),
@@ -712,6 +739,10 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
             scale: z.number().positive().optional().describe("canvas px per model unit for every direction (default: model_fit_view's, so the model keeps the source's size; else one that fits every direction)"),
             supersample: z.number().int().min(1).max(4).optional().describe('samples per pixel along each side (default 3, or 1 for direct renders in pixel styles)'),
             styleImage: z.string().optional().describe('redraw: the picture whose style to keep (default: the larger original behind the fitted still)'),
+            rig: z.boolean().optional().describe('render the rigged model (rig_model) at rest instead of the static one'),
+            motion: z.string().optional().describe('the rigged model posed by a library motion, `at` through it: e.g. a still in a carry pose to start animate_transfer_motion from (fromAnimation)'),
+            clip: z.string().optional().describe("the rigged model posed by one of its clips, `at` through it"),
+            at: z.number().min(0).max(1).optional().describe('how far through the motion or clip (default 0)'),
           })
           .optional(),
         proxy: z
@@ -759,7 +790,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Edit image',
       description:
-        "Edit one raw frame with a text instruction, optionally limited by a mask (PNG, same size as the frame, white = area to change). paintover: an RGBA PNG of rough paint the frame's size (a task's paintover.png): it's laid over the frame and its area, grown by `grow` px, becomes the mask, so the provider redraws the paint cleanly in the sprite's style and leaves the rest. n > 1 writes candidates instead of replacing the frame. OpenAI and Ludo take masks; PixelLab does not.",
+        "Edit one raw frame with a text instruction, optionally limited by a mask (PNG, same size as the frame, white = area to change). paintover: an RGBA PNG of rough paint the frame's size (a task's paintover.png): it's laid over the frame and its area, grown by `grow` px, becomes the mask, so the provider redraws the paint cleanly in the sprite's style and leaves the rest. n > 1 writes candidates instead of replacing the frame (candidate_select puts one back on this frame). The result is brought to the frame's own size, not refitted; with a mask only the masked area is taken from it (feathered a few px) and the rest stays exactly the frame. An edit that moved, rescaled or cropped the figure (OpenAI treats a mask as a hint and may redraw everything) isn't applied: it's kept as a candidate and the result says why. OpenAI and Ludo take masks; PixelLab does not.",
       inputSchema: {
         assetId: z.string(),
         animation: z.string(),
@@ -1095,21 +1126,25 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Animate from a motion preset (Ludo)',
       description:
-        "Put a named motion (motion_presets), the motion of a video, or a 3D motion (motion_list, played by a mannequin) on a character, from each direction's still: the same motion for every painted character, which is the painted route for what animate_from_skeleton does for PixelLab. One job per direction that isn't flipped, about 2 credits a second with the forge model, so 5 credits for a 2.5 s walk. Ludo chooses the frame count and length, often shorter than asked; keep the count, and fps is set from the length that comes back unless you give one. Look at the sheet: it warns about a loop Ludo flags and about a black silhouette, which a poor still can cause. Frames are fitted as one set to the size of the still, so the bob stays and normalise_frames lines them up. Writes raw/<animation>/; then normalise_frames and qa_walk_cycle.",
+        "Put a named motion (motion_presets), the motion of a video, or a 3D motion (motion_list, played by a mannequin) on a character, from each direction's still: the same motion for every painted character, which is the painted route for what animate_from_skeleton does for PixelLab. One job per direction that isn't flipped, about 2 credits a second with the forge model, so 5 credits for a 2.5 s walk. Ludo chooses the frame count and length, often shorter than asked; keep the count, and fps is set from the length that comes back unless you give one. Look at the sheet: it warns about a loop Ludo flags and about a black silhouette, which a poor still can cause. Frames are fitted as one set to the size of the still, so the bob stays and normalise_frames lines them up. Ludo is told the guide's own length, so one cycle of a loop comes back, and the result warns when the frames won't hold a whole number of cycles. Writes raw/<animation>/; then normalise_frames and qa_walk_cycle (which compares heads with the stand).",
       inputSchema: {
         assetId: z.string(),
         animation: z.string().describe('Our name for it, e.g. "walk"'),
         preset: z.string().optional().describe('an id from motion_presets, e.g. "walk_forward"'),
         video: z.string().optional().describe("the URL of a clip of up to about 4 s, instead of a preset: e.g. the video_url of another animation's response, which is how one character's motion goes on to another"),
-        motion: z.string().optional().describe('a 3D motion (motion_list) instead: a mannequin with the character\'s body plays it at each direction\'s view, and that video guides the direction (sent as a data URL; untested live)'),
+        motion: z.string().optional().describe("a 3D motion (motion_list) instead: the character's own rigged model plays it if it has one (as animate_from_model { output: 'video' }), else a mannequin with its body, at each direction's view; that video guides the direction (an MP4 data URL; Ludo takes them, 26–56 KB seen live). A character with no rest poses whose head is far bigger than an adult's is refused (the mannequin would be adult) unless confirmTypicalBody"),
+        confirmTypicalBody: z.boolean().optional().describe('use a typical adult mannequin for a character with no rest poses, body or rig, even though its proportions differ'),
+        acceptSeam: acceptSeamArg,
+        qa: qaArg,
+        sheet: sheetArg,
         videoFormat: z.enum(['mp4', 'gif']).optional().describe('the mannequin video: mp4 (needs ffmpeg; the default when it\'s installed) or gif'),
         directions: z.array(z.string()).optional().describe("Subset of the asset's directions"),
         frames: z.number().int().optional().describe('most frames wanted (default 16; about 16 a second is the most the model manages)'),
-        duration: z.number().positive().optional().describe("seconds; default the preset's own length"),
+        duration: z.number().positive().optional().describe("seconds Ludo draws (it takes half seconds from 1 to 5); default the preset's own length, or the guide video's, so one cycle comes back"),
         fromAnimation: z.string().optional().describe("the still pose to start from (default 'stand')"),
         fps: z.number().positive().optional(),
         mode: SpriteMode.optional(),
-        prompt: z.string().optional().describe('extra instructions, e.g. "keep the cape still"'),
+        prompt: z.string().optional().describe('extra instructions, e.g. "keep the cape still", or for a carry "both forearms held out in front at waist height as if carrying a box, hands empty"'),
         model: z.enum(['forge', 'forge-pixel', 'hydra']).optional().describe('default forge, forge-pixel for pixel art, hydra for a video'),
         perspective: z.enum(['horizon', 'low', 'isometric', 'high', 'top']).optional().describe('the camera of the preset clip (default from the style guide: three-quarter low, top-down high, side horizon)'),
         timeoutSec: timeoutArg,
@@ -1117,8 +1152,9 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     },
     args =>
       run(async () => {
-        const r = await animateTransferMotion(project, providers, args);
-        return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', args.animation) : [])];
+        const { sheet, ...rest } = args;
+        const r = await animateTransferMotion(project, providers, rest);
+        return [text(opSummary(r)), ...(r.done.length ? await sheetChoice(sheet, args.assetId, 'raw', args.animation, args.directions) : [])];
       })
   );
 
@@ -1307,6 +1343,8 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         action: z.string().optional().describe("the motion's short label for the model, e.g. walk"),
         templateId: z.enum(['mannequin', 'bear', 'cat', 'dog', 'horse', 'lion']).optional().describe('the body joint depth comes from (default mannequin); use the animal for quadrupeds'),
         seed: z.number().int().nonnegative().optional(),
+        acceptSeam: acceptSeamArg,
+        sheet: sheetArg,
         provider: providerArg,
         timeoutSec: timeoutArg,
       },
@@ -1314,8 +1352,9 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     args =>
       run(async () => {
         const name = args.as ?? args.motion ?? args.animation!;
-        const r = await animateFromSkeleton(project, providers, args);
-        return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', name) : [])];
+        const { sheet, ...rest } = args;
+        const r = await animateFromSkeleton(project, providers, rest);
+        return [text(opSummary(r)), ...(r.done.length ? await sheetChoice(sheet, args.assetId, 'raw', name, args.directions) : [])];
       })
   );
 
@@ -1324,14 +1363,14 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   // ---------------------------------------------------------------------------
 
   const motionText = (m: MotionSummary) =>
-    `${m.id}${m.name && m.name !== m.id ? ` (${m.name})` : ''}: ${m.seconds} s, ${m.frames} frames at ${m.fps} fps${m.loop ? ', loops' : ''}${m.tags.length ? `, tags ${m.tags.join(' ')}` : ''}, ${m.where}; from ${m.source.kind}${m.source.file ? ` ${m.source.file}` : ''}${m.source.license ? ` (${m.source.license})` : ''}${m.source.redistributable ? '' : ', NOT redistributable'}`;
+    `${m.id}${m.name && m.name !== m.id ? ` (${m.name})` : ''}: ${m.seconds} s, ${m.frames} frames at ${m.fps} fps${m.loop ? `, loops${m.seamSteps !== undefined ? ` (seam ${m.seamSteps} steps${m.seamSteps > SEAM_WARN_STEPS ? ': JUMPS, motion_edit { cycle: true }' : ''})` : ''}` : ''}${m.tags.length ? `, tags ${m.tags.join(' ')}` : ''}, ${m.where}; from ${m.source.kind}${m.source.file ? ` ${m.source.file}` : ''}${m.from ? `, made from ${m.from}` : ''}${m.source.license ? ` (${m.source.license})` : ''}${m.source.redistributable ? '' : ', NOT redistributable'}${m.notes ? `. Notes: ${m.notes}` : ''}`;
 
   server.registerTool(
     'motion_list',
     {
       title: 'List 3D motions',
       description:
-        "Free. The 3D motions this game can use: its own (art/motions/) and the library shared by every game on this machine. Each with its length, whether it loops, tags, where it came from and its licence (Mixamo's mustn't be redistributed). Use one by id as motion on animate_from_skeleton, skeleton_render_guides, export_cutout or animate_transfer_motion.",
+        "Free. The 3D motions this game can use: its own (art/motions/) and the library shared by every game on this machine. Each with its length, whether it loops and how far its seam jumps in typical steps (above 1.5 is marked JUMPS), tags, notes, what it was made from and its licence (Mixamo's mustn't be redistributed). Use one by id as motion on animate_from_skeleton, skeleton_render_guides, export_cutout or animate_transfer_motion.",
       inputSchema: {
         where: z.enum(['project', 'library']).optional(),
         tag: z.string().optional(),
@@ -1349,10 +1388,11 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     'motion_get',
     {
       title: 'Look at a 3D motion',
-      description: "Free. A motion's details (contacts, loop seam, travel) and a sheet of a mannequin playing it from four directions at the game's camera; with assetId, the mannequin has that character's body.",
+      description: "Free. A motion's details (contacts, its loop seam against a typical step, the cycle it repeats on and how much the hips drift each cycle, whether its last frame repeats the first, travel, notes, edits) and a sheet of a mannequin playing it from four directions at the game's camera; with assetId, the mannequin has that character's body. sheet: false for the details alone.",
       inputSchema: {
         id: z.string(),
         assetId: z.string().optional(),
+        sheet: z.boolean().optional().describe('default true'),
         directions: z.array(z.string()).optional().describe("default s, w, n, e"),
         frames: z.number().int().min(2).max(24).optional().describe('frames shown across the clip (default 8)'),
       },
@@ -1360,18 +1400,23 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     args =>
       run(async () => {
         const { motion, where } = getMotion(project.isInitialised() ? project : undefined, args.id);
-        const body = args.assetId ? bodyOf(project, project.asset(args.assetId), cameraPitch(project)) : undefined;
-        const sheet = await motionSheet(motion, { body, pitch: project.isInitialised() ? cameraPitch(project) : 30, directions: args.directions, count: args.frames });
+        const history = historySummary(project.isInitialised() ? project : undefined, motion.id, where);
+        const facts = motionFacts(motion);
         const lines = [
-          motionText(summarise(motion, where)),
+          motionText({ ...summarise(motion, where), ...(history.from ? { from: history.from } : {}) }),
           `Contacts: left foot ${JSON.stringify(motion.contacts.leftFoot)}, right foot ${JSON.stringify(motion.contacts.rightFoot)}`,
-          motion.loop ? `Loop seam: ${seamError(motion)}° (the largest bone turn from the last frame to the first)` : 'Not a loop (motion_edit { loop } cross-fades one)',
+          facts.seam ? `Loop seam: ${describeSeam(facts.seam)}${facts.seam.steps > SEAM_WARN_STEPS ? '. It jumps: motion_edit { cycle: true } keeps one whole cycle' : ''}` : 'Not a loop (motion_edit { cycle: true } keeps one whole cycle; { loop } cross-fades)',
+          facts.cycle
+            ? `Repeats every ${facts.cycle.period} frames (from frame ${facts.cycle.start}, within ${facts.cycle.score} steps)${facts.drift ? `; each cycle the hips drift ${facts.drift.height >= 0 ? '+' : ''}${facts.drift.height} hip heights${facts.drift.bone ? `, and ${facts.drift.bone.name} by ${facts.drift.bone.degrees}°` : ''}` : ''}${motion.loop && Math.abs(motion.frames - facts.cycle.period) > 1 && !facts.seam?.duplicate ? ` (the loop is ${motion.frames} frames)` : ''}`
+            : 'No repeating cycle found',
           motion.root.travel ? `Travel taken out: ${motion.root.travel.map(v => Math.round(v * 100) / 100).join(', ')} hip heights` : 'Not in place',
           `Bones: ${Object.keys(motion.rotations).join(', ')}`,
         ];
-        const history = historySummary(project.isInitialised() ? project : undefined, motion.id, where);
         if (history.steps.length) lines.push(`Edits since import (motion_edit { history: 'undo' } or 'revert'): ${history.steps.map((s, i) => `${i + 1}. ${s}`).join('; ')}`);
         if (history.undone.length) lines.push(`Undone (motion_edit { history: 'redo' } puts back the first): ${history.undone.join('; ')}`);
+        if (args.sheet === false) return [text(lines.join('\n'))];
+        const body = args.assetId ? bodyOf(project, project.asset(args.assetId), cameraPitch(project)) : undefined;
+        const sheet = await motionSheet(motion, { body, pitch: project.isInitialised() ? cameraPitch(project) : 30, directions: args.directions, count: args.frames });
         return [text(lines.join('\n')), image(sheet)];
       })
   );
@@ -1438,20 +1483,26 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Edit a 3D motion',
       description:
-        "Free. Change a motion where it is (the game's copy if it has one, else the library's): trim to frames, loop (cross-fade that many frames of the end into the start; the result reports the seam before and after), mirror (left ↔ right), turn (degrees, or 'front' to face +Z), speed (play faster or slower), fps (resample, keeping the length), inPlace, rename (newId), name and tags. saveAs writes the result as a new motion instead. Contacts are found again after anything that moves frames. Every edit is kept: history 'undo' and 'redo' step through them, and 'revert' returns the motion as it was imported (redo then steps forward again); motion_get lists them. Importing it again with overwrite starts a new history. Returns its sheet.",
+        "Free. Change a motion where it is (the game's copy if it has one, else the library's): trim to frames; cycle (true: find the whole cycle whose pose comes back closest, keep just it and spread what's left of the seam across it, no frames lost; or { start, period }), the way to make a walk loop; loop (cross-fade that many frames of the end into the start: only for a clip already about one cycle long; the result reports the seam in typical steps and warns otherwise); mirror (left ↔ right); turn (degrees, or 'front' to face +Z); neutralise ({ bone: keep }: take away that share of a bone's constant turn, keeping its swing, e.g. { neck: 0, head: 0.5 } for a big-headed character's walk); speed; duration (seconds it should last, a loop one cycle: e.g. about 2 s fits Ludo); frames (resample to exactly that many, keeping the length); fps (resample, keeping the length); inPlace; rename (newId), name, notes and tags. Applied in that order. saveAs writes the result as a new motion instead. Contacts are found again after anything that moves frames. Every edit is kept: history 'undo' and 'redo' step through them, and 'revert' returns the motion as it was imported (redo then steps forward again); motion_get lists them. Importing it again with overwrite starts a new history. Returns its sheet.",
       inputSchema: {
         id: z.string(),
         where: z.enum(['project', 'library']).optional(),
         trim: z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]).optional().describe('[first, last] frames, 0-based, inclusive'),
+        cycle: z.union([z.literal(true), z.object({ start: z.number().int().nonnegative(), period: z.number().int().min(2) })]).optional(),
         loop: z.union([z.number().int().nonnegative(), z.boolean()]).optional(),
         mirror: z.boolean().optional(),
         turn: z.union([z.number(), z.literal('front')]).optional(),
+        neutralise: z.record(z.string(), z.number().min(0).max(1)).optional().describe('VRM bone → how much of its constant turn to keep (0 takes it all out)'),
         speed: z.number().positive().optional(),
+        duration: z.number().positive().optional().describe('seconds'),
+        frames: z.number().int().min(2).max(1000).optional(),
         fps: z.number().positive().optional(),
         inPlace: z.boolean().optional(),
         newId: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional(),
         saveAs: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional(),
         name: z.string().optional(),
+        notes: z.string().optional().describe("what it's for, or how it differs from similar ones ('' clears)"),
+        sheet: z.boolean().optional().describe('default true'),
         tags: z.array(z.string()).optional(),
         addTags: z.array(z.string()).optional(),
         removeTags: z.array(z.string()).optional(),
@@ -1460,12 +1511,14 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     },
     args =>
       run(async () => {
-        const { history, ...edit } = args;
+        const { history, sheet: wantSheet, ...edit } = args;
         const target = project.isInitialised() ? project : undefined;
         if (history && Object.entries(edit).some(([k, v]) => v !== undefined && k !== 'id' && k !== 'where')) throw new Error('history goes on its own: undo, redo or revert, then edit.');
         const r = history ? stepHistory(target, args.id, history, args.where) : editStoredMotion(target, edit);
+        const lines = [`${r.motion.id} (${r.where}): ${r.notes.join('; ') || 'nothing changed'}.`];
+        if (wantSheet === false) return [text(lines.join('\n'))];
         const sheet = await motionSheet(r.motion, { pitch: project.isInitialised() ? cameraPitch(project) : 30 });
-        return [text([`${r.motion.id} (${r.where}): ${r.notes.join('; ') || 'nothing changed'}.`].join('\n')), image(sheet)];
+        return [text(lines.join('\n')), image(sheet)];
       })
   );
 
@@ -1719,10 +1772,12 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Normalise frames',
       description:
-        "raw/ → frames/: downscale by the style guide's workingScale, align to the asset's pivot and baseline, pad to the canvas. align 'set' (default) keeps the provider's motion and shifts the whole set; 'frame' centres every frame individually. Mirror targets are flipped about the pivot. Returns a drift report and a contact sheet with pivot (blue) and baseline (red).",
+        "raw/ → frames/: downscale by the style guide's workingScale, align to the asset's pivot and baseline, pad to the canvas. align 'set' (default) keeps the provider's motion and shifts the whole set; 'frame' centres every frame individually. Mirror targets are flipped about the pivot. directions normalises only those (and their flips), leaving the others as they are. Returns a drift report and a contact sheet with pivot (blue) and baseline (red) of the directions it normalised.",
       inputSchema: {
         assetId: z.string(),
         animation: z.string().optional(),
+        directions: z.array(z.string()).optional().describe('only these directions (e.g. the ones just redrawn)'),
+        sheet: sheetArg,
         align: z.enum(['set', 'frame']).optional(),
         tolerance: z.number().nonnegative().optional().describe('px of baseline drift before a frame is flagged (default 1)'),
       },
@@ -1730,7 +1785,8 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     },
     args =>
       run(async () => {
-        const results = await normaliseAsset(project, args);
+        const { sheet, ...rest } = args;
+        const results = await normaliseAsset(project, rest);
         const summary = results.map(r =>
           (r.derived
             ? `${r.animation}/${r.direction}: ${r.frames} frame(s), variant "${r.derived.variant}" of ${r.derived.from}`
@@ -1744,7 +1800,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
                 ...r.report!.frames.filter(f => f.flags.length).map(f => `  frame ${f.index + 1}: ${f.flags.join('; ')}`),
               ].join('\n')) + (r.effects?.length ? '\n' + r.effects.map(e => `  ! ${e}`).join('\n') : '')
         );
-        return framesView([text(summary.join('\n')), ...(await sheetFor(args.assetId, 'frames', args.animation))], { assetId: args.assetId, stage: 'frames', animation: args.animation });
+        return framesView([text(summary.join('\n')), ...(await sheetChoice(sheet, args.assetId, 'frames', args.animation, args.directions))], { assetId: args.assetId, stage: 'frames', animation: args.animation });
       })
   );
 
@@ -2117,21 +2173,21 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Walk-cycle QA',
       description:
-        "Check a cycle's normalised frames: foot height on contact frames (animations.<name>.contacts, 0-based; suggests them if unset), the loop seam (last → first vs a typical step), and silhouette-area / centre wobble. Mirrored directions are covered by their source.",
-      inputSchema: { assetId: z.string(), animation: z.string(), direction: z.string().optional(), tolerance: z.number().nonnegative().optional() },
+        "Check a cycle's normalised frames: foot height on contact frames (animations.<name>.contacts, 0-based; suggests them if unset), the loop seam (last → first vs a typical step), silhouette-area / centre wobble, and for characters the head width and height against the same direction's stand (flagged below 0.88× the stand's head, back views 0.83×: a transfer that drew it taller and thinner). Mirrored directions are covered by their source.",
+      inputSchema: { assetId: z.string(), animation: z.string(), direction: z.string().optional(), tolerance: z.number().nonnegative().optional(), sheet: sheetArg },
     },
     args =>
       run(async () => {
         const reports = await qaWalkCycle(project, args);
         const lines = reports.map(r =>
           [
-            `${r.animation}/${r.direction}: ${r.frames} frames, seam ${r.seamRatio}×, area wobble ${Math.round(r.areaWobble * 100)}%, contacts ${r.contacts?.join(',') ?? `unset (suggest ${r.suggestedContacts.join(',')})`}`,
+            `${r.animation}/${r.direction}: ${r.frames} frames, seam ${r.seamRatio}×, area wobble ${Math.round(r.areaWobble * 100)}%, contacts ${r.contacts?.join(',') ?? `unset (suggest ${r.suggestedContacts.join(',')})`}${r.proportions ? `, head ${r.proportions.head}× and height ${r.proportions.height}× the stand's` : ''}`,
             formatIssues(r.issues),
           ]
             .filter(Boolean)
             .join('\n')
         );
-        return [text(lines.join('\n\n')), ...(await sheetFor(args.assetId, 'frames', args.animation))];
+        return [text(lines.join('\n\n')), ...(await sheetChoice(args.sheet, args.assetId, 'frames', args.animation, args.direction ? [args.direction] : undefined))];
       })
   );
 
@@ -2140,14 +2196,15 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'QA report',
       description:
-        'Every deterministic check for an asset: missing/empty/mis-sized frames, content touching the canvas edge, soft alpha in pixel art, off-palette colours, direction/frame-count mismatches, and walk-cycle QA for walk/run or animations with contacts. Status pass | warn | fail.',
+        "Every deterministic check for an asset: missing/empty/mis-sized frames, content touching the canvas edge, soft alpha in pixel art, off-palette colours, direction/frame-count mismatches, walk-cycle QA for walk/run or animations with contacts, each animation's head width and height against its stand (characters), and, for animations drawn from the rig through a motion that holds the hands forward (a carry), whether side views have anything drawn at the hands. Status pass | warn | fail.",
       inputSchema: { assetId: z.string() },
       _meta: uiMeta(),
     },
     ({ assetId }) =>
       run(async () => {
         const r = await qaReport(project, assetId);
-        return framesView([text(`${assetId}: ${r.status.toUpperCase()} (${r.stage})\n${formatIssues(r.issues) || 'No issues.'}`)], {
+        const heads = r.proportions.length ? `\nHead × stand: ${[...new Set(r.proportions.map(p => p.animation))].map(a => `${a} ${r.proportions.filter(p => p.animation === a).map(p => `${p.direction} ${p.head}`).join(' ')}`).join('; ')}` : '';
+        return framesView([text(`${assetId}: ${r.status.toUpperCase()} (${r.stage})\n${formatIssues(r.issues) || 'No issues.'}${heads}`)], {
           assetId,
           stage: r.stage === 'raw' ? 'raw' : 'frames',
           qa: { status: r.status, issues: r.issues },
@@ -2196,15 +2253,18 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Make a 3D model of an asset',
       description:
-        "Paid. Turn an asset's still into a 3D model (GLB in assets/<id>/models/, on asset.model), as a stand-in that renders every direction with one shape and scale. Sends the larger original behind the still, with its transparency. provider fal (default when FAL_KEY is set): model trellis-2 (about $0.30, textured, the most faithful), hunyuan3d ($0.48 textured) or sam3d ($0.02, also returns the object's pose); provider ludo: prop (4 credits; takes backImage) or hero (15). The back is invented unless backImage is given (Ludo prop). Then: model_fit_view (free) to find the view the still was drawn at, so renders keep its size and front, and generate_rotation { method: 'model' } to render directions. Waits up to timeoutSec, else job_wait. Returns the model from eight directions at the game's camera.",
+        "Paid. Turn an asset's still into a 3D model (GLB in assets/<id>/models/, on asset.model), as a stand-in that renders every direction with one shape and scale. Sends the larger original behind the still, with its transparency. provider fal (default when FAL_KEY is set): model trellis-2 (about $0.30, textured, the most faithful), hunyuan3d ($0.48 textured) or sam3d ($0.02, also returns the object's pose); provider ludo: prop (4 credits; takes backImage, but came back as a thin card) or hero (15: a round head, the back invented). Multi-view (fal, untested live): hunyuan3d-mv (front, back and left side) or trellis-multi, with backImage and sideImage, or views: 'auto' to use the asset's own stand/n and stand/w. Otherwise the back is invented. A character modelled flat from the side (a head less than half as deep as wide) is warned about. seed for a different try; Hunyuan3D gets its image flattened onto white. Then: model_fit_view (free) to find the view the still was drawn at, so renders keep its size and front, and generate_rotation { method: 'model' } to render directions. Waits up to timeoutSec, else job_wait. Returns the model from eight directions at the game's camera.",
       inputSchema: {
         assetId: z.string(),
         from: z.string().optional().describe("the direction whose raw still to model (default 's'). Generators take the image as the front"),
         animation: z.string().optional().describe("default 'stand'"),
         image: z.string().optional().describe('a frame reference or path to model instead (a larger or cleaner picture)'),
-        backImage: z.string().optional().describe('the same subject from behind, same scale (Ludo prop only)'),
+        backImage: z.string().optional().describe('the same subject from behind, same scale (Ludo prop, or a fal multi-view model)'),
+        sideImage: z.string().optional().describe("its left side (the still facing w), for a fal multi-view model"),
+        views: z.literal('auto').optional().describe("the asset's own raw stand/n as the back and stand/w as the side, for a fal multi-view model"),
+        seed: z.number().int().nonnegative().optional(),
         provider: z.enum(['fal', 'ludo']).optional(),
-        model: z.string().optional().describe("fal: trellis-2 | hunyuan3d | sam3d | an endpoint id (default providerStyle.fal.model). ludo: prop | hero"),
+        model: z.string().optional().describe("fal: trellis-2 | hunyuan3d | hunyuan3d-mv | trellis-multi | sam3d | an endpoint id (default providerStyle.fal.model). ludo: prop | hero"),
         timeoutSec: timeoutArg,
       },
     },
@@ -2223,7 +2283,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: "Fit a model to its source's view",
       description:
-        "Free. Find the yaw, pitch, scale and offset an asset's still was drawn at, by rendering its model on a grid of views and scoring each against the still's silhouette (IoU) and colours, then refining. Writes model.fit, which sets the scale frames are rendered at (so the model keeps the source's size), and turns the model's front to face s unless it was set by hand. The pitch it finds is the game's camera as drawn: with fits on a few assets agreeing, set style.view.pitch to it (style_guide_update). Returns the model from eight directions and the fit: source, render, and the two overlaid (red: only the source, blue: only the render).",
+        "Free. Find the yaw, pitch, scale and offset an asset's still was drawn at, by rendering its model on a grid of views and scoring each against the still's silhouette (IoU) and colours, then refining. Writes model.fit, which sets the scale frames are rendered at (so the model keeps the source's size), turns the model's front to face s unless it was set by hand, and, when the model's texture renders darker than the still (TRELLIS.2 bakes a de-lit albedo), sets model.colour.gamma so renders lift it. The pitch it finds is the game's camera as drawn: with fits on a few assets agreeing, set style.view.pitch to it (style_guide_update). Returns the model from eight directions and the fit: source, render, and the two overlaid (red: only the source, blue: only the render).",
       inputSchema: {
         assetId: z.string(),
         direction: z.string().optional().describe("the still to fit to (default: the last fit's, else 's')"),
@@ -2252,7 +2312,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: "Render an asset's model",
       description:
-        "Free. The asset's 3D model from any view, as images: a direction (any compass name or yNNN) or a yaw, at the style guide's camera unless pitch, mode or fov say otherwise. passes: colour (unlit albedo), lit (the style guide's light), depth (light = near), normals (green up), mask, parts (a colour per mesh). Framed on the asset's canvas as frames are (pivot, baseline, the model's scale), or a square of `size` px that fits it from every side. Nothing is written: generate_rotation { method: 'model' } writes frames.",
+        "Free. The asset's 3D model from any view, as images: a direction (any compass name or yNNN) or a yaw, at the style guide's camera unless pitch, mode or fov say otherwise. passes: colour (unlit albedo), lit (the style guide's light), depth (light = near), normals (green up), mask (white on black), parts (a colour per mesh). Framed on the asset's canvas as frames are (pivot, baseline, the model's scale), or a square of `size` px that fits it from every side. Nothing is written: generate_rotation { method: 'model' } writes frames.",
       inputSchema: {
         assetId: z.string(),
         direction: z.string().optional(),
@@ -2263,7 +2323,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         passes: z.array(z.enum(['colour', 'lit', 'depth', 'normals', 'mask', 'parts'])).optional().describe("default ['colour']"),
         size: z.number().int().min(16).max(2048).optional(),
         supersample: z.number().int().min(1).max(4).optional(),
-        motion: z.string().optional().describe('the rigged model (Phase 9) in a library motion, at `at`'),
+        motion: z.string().optional().describe("the rigged model (Phase 9) in a library motion, at `at`; it's turned by the rig's own front (model.rig.front)"),
         clip: z.string().optional().describe("the rigged model in one of its clips, at `at`"),
         at: z.number().min(0).max(1).optional().describe('how far through the motion or clip (default 0)'),
       },
@@ -2292,7 +2352,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: "Rig an asset's model",
       description:
-        "Paid. Give the asset's 3D model (generate_model) a skeleton and skin weights, so it can play motions: provider ludo (default; 1 credit) with type humanoid (its 22-joint template, named as Mixamo names them, so library motions play on it) or quadruped/other (its general rig, for any body; play Ludo's clips on it with model_clip), or fal (Meshy's rigging, humanoids only, about $0.20). The rigged GLB is kept in models/ as model.rig, with its bones mapped to VRM's. Returns the rig from four directions.",
+        "Paid. Give the asset's 3D model (generate_model) a skeleton and skin weights, so it can play motions: provider ludo (default; 1 credit) with type humanoid (its 22-joint template, named as Mixamo names them, so library motions play on it) or quadruped/other (its general rig, for any body; play Ludo's clips on it with model_clip), or fal (Meshy's rigging, humanoids only, about $0.20). The rigged GLB is kept in models/ as model.rig, with its bones mapped to VRM's, and its own front (model.rig.front): riggers hand back their own mesh, often turned differently from the model (Ludo's faces +Z), so it's measured from the skeleton (or against the model, for non-humanoids). A wrong one is set with asset_update { model: { rig: { front: { yaw, source: 'human' } } } }. Returns the rig from four directions.",
       inputSchema: {
         assetId: z.string(),
         type: z.enum(['humanoid', 'quadruped', 'other']).optional().describe('default: humanoid for a character, else other'),
@@ -2343,7 +2403,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: "Animate from the asset's rigged model",
       description:
-        "Play a library motion (motion_list) or one of the model's clips (model_clip) on the asset's rigged model (rig_model), per direction. output direct (free): the rendered frames, one scale for every direction and frame, the model's ground point on the pivot, contacts, fps and loop from the motion; right for prerendered-3d. pixel (free): the same with the asset's pixelate recipe and palette. video (paid, Ludo): the character's own model playing it, rendered at each direction's view, as Ludo's transfer-motion video onto the painted still (sent as a data URL; untested live). keypoints (paid, PixelLab): the rig's joints, projected, as animate_from_skeleton's keypoints, with the body measured from the model (humanoid motions only). directions takes a list or a preset (compass-16, yaw-32). direct and pixel are normalised straight away, and normal_map { method: 'model' } then gives every frame its own normals. Returns the frames.",
+        "Play a library motion (motion_list) or one of the model's clips (model_clip) on the asset's rigged model (rig_model), per direction. output direct (free): the rendered frames, one scale for every direction and frame, the model's ground point on the pivot, contacts, fps and loop from the motion; right for prerendered-3d. pixel (free): the same with the asset's pixelate recipe and palette. video (paid, Ludo): the character's own model playing it, rendered at each direction's view, as Ludo's transfer-motion video (an MP4 data URL) onto the painted still; Ludo is told the guide's length (one cycle), and prompt, fromAnimation, duration, model and frames go to it as in animate_transfer_motion (a carry needs a prompt saying where the arms are, or a still already in the pose: generate_rotation { method: 'model', model: { motion, at, output: 'redraw' } }); qa redraws directions whose head came back small, and a motion holding the hands forward is checked for arms drawn down. Paid outputs refuse a loop whose seam jumps more than 1.5 steps unless acceptSeam. keypoints (paid, PixelLab): the rig's joints, projected, as animate_from_skeleton's keypoints, with the body measured from the model (humanoid motions only). directions takes a list or a preset (compass-16, yaw-32). frames: 1 renders a still, at \`at\` through the motion, or with no motion or clip the rig's rest pose (animation default 'stand'). direct and pixel are normalised straight away, and normal_map { method: 'model' } then gives every frame its own normals. Returns the frames.",
       inputSchema: {
         assetId: z.string(),
         motion: z.string().optional(),
@@ -2351,26 +2411,73 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         animation: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional().describe("the name on the asset (default: the motion's or the clip's)"),
         directions: z.union([z.string(), z.array(z.string())]).optional(),
         output: z.enum(['direct', 'pixel', 'video', 'keypoints']).optional().describe('default by render: pixel → pixel, painted → video, prerendered-3d → direct'),
-        frames: z.number().int().min(2).max(64).optional().describe("default: the motion's length at fps"),
+        frames: z.number().int().min(1).max(64).optional().describe("direct, pixel: default the motion's length at fps (1: a still). video: the most frames Ludo returns (default 16)"),
+        at: z.number().min(0).max(1).optional().describe('a still (frames: 1): how far through the motion or clip'),
         fps: z.number().positive().optional().describe('default 10'),
         supersample: z.number().int().min(1).max(4).optional(),
         videoFormat: z.enum(['mp4', 'gif']).optional(),
+        prompt: z.string().optional().describe('video: extra instructions for Ludo, e.g. "both forearms held out in front at waist height as if carrying a box, hands empty"'),
+        fromAnimation: z.string().optional().describe("video: the still pose to start from (default 'stand')"),
+        duration: z.number().positive().optional().describe("video: seconds Ludo draws (default: the motion's own length)"),
+        model: z.enum(['forge', 'forge-pixel', 'hydra']).optional().describe("video: Ludo's model"),
+        acceptSeam: acceptSeamArg,
+        qa: qaArg,
+        sheet: sheetArg,
         provider: providerArg,
         timeoutSec: timeoutArg,
       },
     },
     args =>
       run(async () => {
-        const r = await animateFromModel(project, providers, args);
-        const name = args.animation ?? args.motion ?? args.clip!;
+        const { sheet, ...rest } = args;
+        const r = await animateFromModel(project, providers, rest);
+        const name = args.animation ?? args.motion ?? args.clip ?? 'stand';
         const rendered = project.asset(args.assetId).animations[name]?.rendered;
         const lines = [opSummary(r), ...r.notes];
-        if (rendered && !r.pending.length) {
-          await normaliseAsset(project, { assetId: args.assetId, animation: name });
+        const touched = Array.isArray(args.directions) ? args.directions : undefined;
+        if (rendered && !r.pending.length && (args.output === 'direct' || args.output === 'pixel' || (!args.output && project.styleGuide().render !== 'painted'))) {
+          await normaliseAsset(project, { assetId: args.assetId, animation: name, directions: touched });
           lines.push(`Rendered and normalised ${name}.`);
-          return [text(lines.join('\n')), ...(await sheetFor(args.assetId, 'frames', name))];
+          return [text(lines.join('\n')), ...(await sheetChoice(sheet, args.assetId, 'frames', name, touched))];
         }
-        return [text(lines.join('\n')), ...(r.done.length ? await sheetFor(args.assetId, 'raw', name) : [])];
+        return [text(lines.join('\n')), ...(r.done.length ? await sheetChoice(sheet, args.assetId, 'raw', name, touched) : [])];
+      })
+  );
+
+  server.registerTool(
+    'model_texture_edit',
+    {
+      title: "Recolour part of a model's texture",
+      description:
+        "Free. Recolour the texels of the model's base-colour texture that fall in a colour range (hue in degrees, wrapping past 360; saturation and value 0–1), to a colour (to) or the median of another range (sample, e.g. the skin), shaded as they were and feathered at the edge. Both the model's GLB and its rig's (which carries its own copy) get new files; the record points at them and the old model stays in modelHistory (asset_revert puts it back). For an invented back of the head: select the hair's brown, sample the face's skin. dryRun previews the texture without writing. Returns the texture before and after and the model's sheet.",
+      inputSchema: {
+        assetId: z.string(),
+        select: z.object({ hue: z.tuple([z.number(), z.number()]).optional(), saturation: z.tuple([z.number(), z.number()]).optional(), value: z.tuple([z.number(), z.number()]).optional() }),
+        to: z.string().optional().describe('#rrggbb'),
+        sample: z.object({ hue: z.tuple([z.number(), z.number()]).optional(), saturation: z.tuple([z.number(), z.number()]).optional(), value: z.tuple([z.number(), z.number()]).optional() }).optional(),
+        grow: z.number().int().min(0).max(32).optional().describe('px the selection grows by before it is feathered (default 2)'),
+        dryRun: z.boolean().optional(),
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await editModelTexture(project, args);
+        return [text(r.notes.join('\n')), image(r.sheet)];
+      })
+  );
+
+  server.registerTool(
+    'model_share',
+    {
+      title: "Give an asset another asset's model",
+      description:
+        "Free. Copy one asset's 3D model, rig and clips into another's models/ and give it the record, front and fit included, so it renders (and guides Ludo) with the same body: e.g. several characters sharing a mannequin with the right proportions. The model it had stays in its modelHistory. If the canvases differ, run model_fit_view on it after.",
+      inputSchema: { from: z.string(), to: z.string() },
+    },
+    args =>
+      run(async () => {
+        const r = shareModel(project, args);
+        return [text(r.notes.join('\n')), image(await modelSheet(project, args.to))];
       })
   );
 

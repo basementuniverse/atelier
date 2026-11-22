@@ -8,14 +8,15 @@ import type { PendingOp } from './db.js';
 import type { ProviderName } from './env.js';
 import type { AssetRecord, Body, Motion, ModelRecord } from './schema.js';
 import { applyMirror, ensureAnimation, mergeResults, runOp, saveSource, type OpResult } from './pipeline.js';
-import { assetModel, assetScale, defaultOutput, modelOf, modelsDir, targetDirections, touchesEdge } from './models.js';
-import { assetFrame, defaultSupersample, directionView, lightVector, loadModel, modelPath, passPng, type Frame } from './render.js';
-import { getMotion, plantedAt, poseAtFrame, spriteContacts, spriteFrameTime, useMotion } from './motions.js';
+import { archiveModel, assetModel, assetScale, defaultOutput, modelOf, modelsDir, targetDirections, touchesEdge } from './models.js';
+import { assetFrame, defaultSupersample, directionView, lightVector, loadModel, modelPath, passPng, renderView, shownPng, texturesWithGamma, type Frame } from './render.js';
+import { checkSeam, getMotion, loopSpan, motionSeconds, plantedAt, poseAtFrame, spriteContacts, spriteFrameTime, useMotion } from './motions.js';
 import { mapBones, normaliseName, restAlignment, type RestAlignment, type SourceBone, type SourceClip } from './retarget.js';
 import { readGltfClip } from './importers.js';
 import { cameraPitch } from './rig.js';
 import { viewOf, type View } from './view.js';
 import { yawOf } from './directions.js';
+import { decode } from '../image/raw.js';
 import { encodeVideo } from './mannequin.js';
 import { LudoClient } from '../providers/ludo.js';
 import { FalClient, glbOf } from '../providers/fal.js';
@@ -135,10 +136,155 @@ export function requireRig(project: Project, asset: AssetRecord): { record: Mode
   return { record, rig: record.rig };
 }
 
-export async function assetRig(project: Project, asset: AssetRecord): Promise<{ record: ModelRecord; loaded: LoadedRig }> {
+export async function assetRig(project: Project, asset: AssetRecord): Promise<{ record: ModelRecord; loaded: LoadedRig; front: number; gamma?: number }> {
   const { record, rig } = requireRig(project, asset);
   const file = path.resolve(project.assetDir(asset.id), rig.file);
-  return { record, loaded: await loadRigFile(file, rig.bones) };
+  const loaded = await loadRigFile(file, rig.bones);
+  return { record, loaded, front: await rigFront(project, asset, record, loaded), gamma: record.colour?.gamma };
+}
+
+// -----------------------------------------------------------------------------
+// The rig's front (QA round, 22 Nov 2026): its own, not the model's
+// -----------------------------------------------------------------------------
+
+/**
+ * Which way a humanoid rig faces in its own file, from its skeleton: VRM's
+ * frame has the character's left on +X and its front on +Z, and the rest
+ * alignment turns the rig into it by its up and its left hip. Returns the
+ * turn that faces it s (towards +Z), snapped to a quarter-turn within 10°.
+ */
+export function skeletonFront(L: LoadedRig): number | undefined {
+  if (!L.align) return undefined;
+  const f = rotate(conj(L.align.G), [0, 0, 1]);
+  if (Math.hypot(f[0], f[2]) < 0.5) return undefined;
+  const facing = (Math.atan2(f[0], f[2]) * 180) / Math.PI;
+  let yaw = -facing;
+  const quarter = Math.round(yaw / 90) * 90;
+  if (Math.abs(yaw - quarter) <= 10) yaw = quarter;
+  yaw = ((((yaw + 180) % 360) + 360) % 360) - 180;
+  return Math.round(yaw * 10) / 10 || 0;
+}
+
+/** A pass's figure, cropped to its box and scaled into an n × n grid by its longer side: its shape and colours, whatever the scale */
+async function figureGrid(img: { width: number; height: number; data: ArrayLike<number> }, n = 48): Promise<{ alpha: Uint8Array; rgb: Float64Array } | undefined> {
+  const data = Buffer.from(img.data as Uint8ClampedArray);
+  let left = img.width, top = img.height, right = -1, bottom = -1;
+  for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
+    if (data[(y * img.width + x) * 4 + 3] <= 127) continue;
+    if (x < left) left = x;
+    if (x > right) right = x;
+    if (y < top) top = y;
+    if (y > bottom) bottom = y;
+  }
+  if (right < 0) return undefined;
+  const { data: px } = await sharp(data, { raw: { width: img.width, height: img.height, channels: 4 } })
+    .extract({ left, top, width: right - left + 1, height: bottom - top + 1 })
+    .resize(n, n, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const alpha = new Uint8Array(n * n);
+  const rgb = new Float64Array(n * n * 3);
+  for (let i = 0; i < n * n; i++) {
+    alpha[i] = px[i * 4 + 3] > 127 ? 1 : 0;
+    for (let c = 0; c < 3; c++) rgb[i * 3 + c] = px[i * 4 + c];
+  }
+  return { alpha, rgb };
+}
+
+/** How alike two figure grids are: silhouette IoU less a colour term (cells' colours relative to each figure's mean), which tells front from back */
+function gridScore(a: { alpha: Uint8Array; rgb: Float64Array }, b: { alpha: Uint8Array; rgb: Float64Array }, n = 48): number {
+  let both = 0, either = 0;
+  for (let i = 0; i < a.alpha.length; i++) {
+    both += a.alpha[i] & b.alpha[i];
+    either += a.alpha[i] | b.alpha[i];
+  }
+  const G = 4;
+  const cells = (g: typeof a) => {
+    const sums = new Float64Array(G * G * 4);
+    for (let i = 0; i < n * n; i++) {
+      if (!g.alpha[i]) continue;
+      const c = (Math.min(G - 1, Math.floor((Math.floor(i / n) / n) * G)) * G + Math.min(G - 1, Math.floor(((i % n) / n) * G))) * 4;
+      for (let k = 0; k < 3; k++) sums[c + k] += g.rgb[i * 3 + k];
+      sums[c + 3]++;
+    }
+    const mean = [0, 0, 0];
+    let m = 0;
+    for (let c = 0; c < G * G; c++) if (sums[c * 4 + 3]) {
+      for (let k = 0; k < 3; k++) mean[k] += sums[c * 4 + k] / sums[c * 4 + 3];
+      m++;
+    }
+    return { sums, mean: mean.map(v => v / (m || 1)) };
+  };
+  const ca = cells(a);
+  const cb = cells(b);
+  let total = 0, count = 0;
+  for (let c = 0; c < G * G; c++) {
+    if (!ca.sums[c * 4 + 3] || !cb.sums[c * 4 + 3]) continue;
+    for (let k = 0; k < 3; k++) total += Math.abs(ca.sums[c * 4 + k] / ca.sums[c * 4 + 3] - ca.mean[k] - (cb.sums[c * 4 + k] / cb.sums[c * 4 + 3] - cb.mean[k]));
+    count += 3;
+  }
+  const colour = count ? Math.min(1, total / count / 128) : 1;
+  return (either ? both / either : 0) - 0.3 * colour;
+}
+
+/**
+ * Which quarter-turn of the rig matches the static model at its front: both
+ * rendered from four sides at a low pitch, each pair scored by silhouette and
+ * colour. For rigs whose skeleton doesn't say (quadrupeds, other bodies).
+ * A tie keeps 0: riggers mostly hand the mesh back facing +Z.
+ */
+export async function silhouetteFront(project: Project, asset: AssetRecord, record: ModelRecord, L: LoadedRig): Promise<number | undefined> {
+  let model;
+  try {
+    model = await loadModel(modelPath(project, asset, record));
+  } catch {
+    return undefined;
+  }
+  const size = 96;
+  const yaws = [0, 90, 180, -90];
+  const view = (yaw: number) => ({ pitch: 10, mode: 'orthographic' as const, fov: 30, yaw });
+  const staticFrame = { width: size, height: size, origin: { x: size / 2, y: size * 0.85 }, scale: (size * 0.62) / Math.max(...model.size, 1e-6) };
+  const statics = [];
+  for (const yaw of yaws) statics.push(await figureGrid(renderView(model, view(yaw), staticFrame, { passes: ['colour'], frontYaw: record.front.yaw }).colour!));
+  let best: { yaw: number; score: number } | undefined;
+  let zero = -Infinity;
+  for (const front of yaws) {
+    let score = 0;
+    for (const [i, yaw] of yaws.entries()) {
+      const rig = await figureGrid(renderPosed(L, L.restWorlds, view(yaw), restFrame(L, size), { passes: ['colour'], frontYaw: front }).colour!);
+      score += rig && statics[i] ? gridScore(rig, statics[i]!) : -1;
+    }
+    if (front === 0) zero = score;
+    if (!best || score > best.score) best = { yaw: front, score };
+  }
+  return best && best.score - zero > 0.08 ? best.yaw : 0;
+}
+
+/** Measure the rig's front: from its skeleton when it's a humanoid's, else against the model */
+export async function measureRigFront(project: Project, asset: AssetRecord, record: ModelRecord, L: LoadedRig): Promise<{ yaw: number; how: 'skeleton' | 'silhouette' | 'none' }> {
+  const fromSkeleton = L.humanoid ? skeletonFront(L) : undefined;
+  if (fromSkeleton !== undefined) return { yaw: fromSkeleton, how: 'skeleton' };
+  const fromModel = await silhouetteFront(project, asset, record, L);
+  return fromModel !== undefined ? { yaw: fromModel, how: 'silhouette' } : { yaw: 0, how: 'none' };
+}
+
+/**
+ * The turn that faces the rigged mesh s. A rig records its own front, since
+ * the mesh a rigger hands back needn't face the way the model did (QA: a
+ * Ludo hero model needed −90°, and its Ludo rig 0). Rigs saved before this
+ * have none, and get it measured (and saved) the first time it's needed; a
+ * front measured against the model is measured again if the model's turns.
+ */
+export async function rigFront(project: Project, asset: AssetRecord, record: ModelRecord, L: LoadedRig): Promise<number> {
+  const front = record.rig?.front;
+  if (front && (front.source === 'human' || front.against === undefined || front.against === record.front.yaw)) return front.yaw;
+  const m = await measureRigFront(project, asset, record, L);
+  const next = { yaw: m.yaw, source: 'measured' as const, ...(m.how === 'silhouette' ? { against: record.front.yaw } : {}) };
+  if (front?.yaw !== next.yaw || front?.against !== next.against) {
+    project.updateAsset(asset.id, { model: { rig: { front: next } } });
+    project.record({ assetId: asset.id, op: 'rig_front', note: `the rig's front measured from its ${m.how === 'skeleton' ? 'skeleton' : 'silhouette against the model'}: ${m.yaw}°`, affectsExport: false });
+  }
+  return m.yaw;
 }
 
 // -----------------------------------------------------------------------------
@@ -273,9 +419,22 @@ export function loadClip(file: string): SourceClip {
 }
 
 /** What to play: a library motion, or one of the model's clips */
-export type Performance =
-  | { kind: 'motion'; id: string; motion: Motion; frames: number; loop: boolean; seconds: number; pose: (L: LoadedRig, f: number) => Float64Array[]; contacts: (frames: number) => number[] }
-  | { kind: 'clip'; id: string; clip: SourceClip; frames: number; loop: boolean; seconds: number; pose: (L: LoadedRig, f: number) => Float64Array[]; contacts: (frames: number) => number[] };
+type PerformanceBase = {
+  id: string;
+  frames: number;
+  /** the frames its time runs over: a loop's n (n − 1 when its last frame repeats its first), a one-shot's n − 1 */
+  span: number;
+  fps: number;
+  loop: boolean;
+  seconds: number;
+  pose: (L: LoadedRig, f: number) => Float64Array[];
+  contacts: (frames: number) => number[];
+};
+
+export type Performance = (PerformanceBase & { kind: 'motion'; motion: Motion }) | (PerformanceBase & { kind: 'clip'; clip: SourceClip });
+
+/** The performance's frame (fractional) at a point 0–1 through it */
+export const frameAt = (perf: Performance, t: number) => t * perf.span;
 
 export function performanceOf(project: Project, asset: AssetRecord, opts: { motion?: string; clip?: string; copy?: boolean }): Performance {
   if (!opts.motion === !opts.clip) throw new Error('Give a library motion (motion) or one of the model\'s clips (clip).');
@@ -286,8 +445,10 @@ export function performanceOf(project: Project, asset: AssetRecord, opts: { moti
       id: motion.id,
       motion,
       frames: motion.frames,
+      span: loopSpan(motion),
+      fps: motion.fps,
       loop: motion.loop,
-      seconds: (motion.loop ? motion.frames : motion.frames - 1) / motion.fps,
+      seconds: motionSeconds(motion),
       pose: (L, f) => poseRigWithMotion(L, motion, f),
       contacts: frames => spriteContacts(motion, frames),
     };
@@ -301,6 +462,8 @@ export function performanceOf(project: Project, asset: AssetRecord, opts: { moti
     id: entry.name,
     clip,
     frames: clip.frames,
+    span: entry.loop ? clip.frames : Math.max(1, clip.frames - 1),
+    fps: clip.fps,
     loop: entry.loop,
     seconds: (entry.loop ? clip.frames : clip.frames - 1) / clip.fps,
     pose: (L, f) => poseRigWithClip(L, clip, f, entry.loop),
@@ -314,13 +477,13 @@ export function renderPosed(
   worlds: Float64Array[],
   view: View & { yaw: number },
   frame: Frame,
-  opts: { passes?: Pass[]; frontYaw?: number; supersample?: number; light?: number[] } = {}
+  opts: { passes?: Pass[]; frontYaw?: number; supersample?: number; light?: number[]; gamma?: number } = {}
 ): RenderResult {
   const meshes = posedMeshes(L.rig, worlds).map(m => ({ ...m, node: m.node }));
   const camera = viewCamera({ ...view, width: frame.width, height: frame.height, scale: frame.scale, origin: frame.origin, radius: L.radius * 1.5 });
   return render({ meshes }, camera, {
     passes: opts.passes ?? ['colour'],
-    textures: L.textures,
+    textures: texturesWithGamma(L.textures, opts.gamma),
     model: multiply(frontMatrix(opts.frontYaw ?? 0), translation(L.ground[0], L.ground[1], L.ground[2])),
     supersample: opts.supersample,
     light: opts.light ? { direction: opts.light } : undefined,
@@ -463,15 +626,30 @@ export async function importRig(project: Project, provider: Provider, assetId: s
   const asset = project.asset(assetId);
   const record = modelOf(project, asset)!;
   const bones = Object.fromEntries(Object.entries(L.map).map(([b, n]) => [b, L.rig.nodes[n].name]));
+  // the rigged mesh faces its own way: measured now, so its sheet and every render face s
+  const front = await measureRigFront(project, asset, record, L);
+  if (front.yaw !== record.front.yaw) warnings.push(`${op.id}: the rigged mesh faces another way from the model (its front ${front.yaw}°, measured from its ${front.how === 'skeleton' ? 'skeleton' : 'silhouette'}; the model's ${record.front.yaw}°): each is turned by its own front. If the rig sheet faces the wrong way, set model.rig.front { yaw, source: 'human' } with asset_update.`);
   project.saveAsset({
     ...asset,
     model: {
       ...record,
-      rig: { file: rel, source: `${provider.name}:${provider instanceof FalClient ? 'meshy' : type === 'humanoid' ? 'humanoid_template' : 'general'}`, type, genId: op.id, humanoid: L.humanoid, bones, joints: jointNodes(L.rig).length, clips: [] },
+      rig: {
+        file: rel,
+        source: `${provider.name}:${provider instanceof FalClient ? 'meshy' : type === 'humanoid' ? 'humanoid_template' : 'general'}`,
+        type,
+        genId: op.id,
+        humanoid: L.humanoid,
+        bones,
+        joints: jointNodes(L.rig).length,
+        front: { yaw: front.yaw, source: 'measured', ...(front.how === 'silhouette' ? { against: record.front.yaw } : {}) },
+        clips: [],
+      },
     },
+    ...(record.rig ? { modelHistory: archiveModel(asset, record) } : {}),
   });
   return warnings;
 }
+
 
 // -----------------------------------------------------------------------------
 // model_clip: Ludo's presets and prompted motions, on the rigged model
@@ -564,22 +742,37 @@ export type ModelAnimateOptions = {
   motion?: string;
   /** or one of the model's clips */
   clip?: string;
-  /** the name on the asset (default: the motion's or the clip's) */
+  /** the name on the asset (default: the motion's or the clip's; 'stand' for a rest-pose still) */
   animation?: string;
   directions?: string[] | string;
   /** direct and pixel: rendered (free); video: the render as Ludo's transfer-motion guide; keypoints: PixelLab from the rig's joints */
   output?: 'direct' | 'pixel' | 'video' | 'keypoints';
+  /** direct and pixel: frames to render (1: a still, at `at`; with no motion or clip, the rest pose). video: the most frames Ludo may return */
   frames?: number;
+  /** a still's point through the motion or clip, 0–1 (frames: 1) */
+  at?: number;
   fps?: number;
   supersample?: number;
   provider?: ProviderName;
   timeoutSec?: number;
   videoFormat?: 'mp4' | 'gif';
+  /** video: extra instructions for Ludo (QA: "both forearms held out in front at waist height" kept a carry's arms forward) */
+  prompt?: string;
+  /** video: the still pose to start from (default 'stand') */
+  fromAnimation?: string;
+  /** video: seconds Ludo draws (default: the performance's own length, so one cycle comes back) */
+  duration?: number;
+  /** video: Ludo's model (forge, forge-pixel, hydra) */
+  model?: 'forge' | 'forge-pixel' | 'hydra';
+  /** paid outputs refuse a loop whose seam jumps more than 1.5 steps unless this is set */
+  acceptSeam?: boolean;
+  /** video: after import, compare each direction's figure with its stand and redraw the ones whose head came back small */
+  qa?: { minHeadRatio?: number; retries?: number };
 };
 
 /** The model's own render through a performance, lit, as video frames for one direction */
-export async function performanceFrames(project: Project, asset: AssetRecord, perf: Performance, direction: string, opts: { size?: number; fps?: number; maxSeconds?: number } = {}): Promise<{ frames: Buffer[]; fps: number }> {
-  const { record, loaded: L } = await assetRig(project, asset);
+export async function performanceFrames(project: Project, asset: AssetRecord, perf: Performance, direction: string, opts: { size?: number; fps?: number; maxSeconds?: number } = {}): Promise<{ frames: Buffer[]; fps: number; seconds: number }> {
+  const { loaded: L, front, gamma } = await assetRig(project, asset);
   const size = opts.size ?? 384;
   const fps = opts.fps ?? 12;
   const seconds = Math.min(opts.maxSeconds ?? 4, perf.seconds);
@@ -589,12 +782,13 @@ export async function performanceFrames(project: Project, asset: AssetRecord, pe
   const scale = (size * 0.7) / Math.max(L.size[1], 1e-6);
   const frames: Buffer[] = [];
   for (let i = 0; i < count; i++) {
-    const f = (i / count) * (perf.kind === 'motion' ? perf.motion.fps : perf.clip.fps) * seconds;
-    const r = renderPosed(L, perf.pose(L, f), view, { width: size, height: size, scale, origin }, { passes: ['lit'], frontYaw: record.front.yaw, supersample: 2, light: lightVector(project.styleGuide().light.direction) });
+    const f = (i / count) * perf.fps * seconds;
+    const r = renderPosed(L, perf.pose(L, f), view, { width: size, height: size, scale, origin }, { passes: ['lit'], frontYaw: front, gamma, supersample: 2, light: lightVector(project.styleGuide().light.direction) });
     // on white: a video has no alpha
-    frames.push(await sharp(await passPng(r.lit!)).flatten({ background: '#ffffff' }).png().toBuffer());
+    frames.push(await passPng(r.lit!));
   }
-  return { frames, fps };
+  const flat = await Promise.all(frames.map(f => sharp(f).flatten({ background: '#ffffff' }).png().toBuffer()));
+  return { frames: flat, fps, seconds };
 }
 
 export async function animateFromModel(project: Project, providers: Providers, opts: ModelAnimateOptions): Promise<OpResult & { notes: string[] }> {
@@ -603,12 +797,18 @@ export async function animateFromModel(project: Project, providers: Providers, o
     const d = defaultOutput(project);
     return d === 'redraw' ? 'video' : d;
   })();
-  const perf = performanceOf(project, project.asset(opts.assetId), { motion: opts.motion, clip: opts.clip });
-  const name = opts.animation ?? perf.id;
   const notes: string[] = [];
+  const still = !opts.motion && !opts.clip;
+  if (still && (output === 'video' || output === 'keypoints')) throw new Error(`A ${output} needs a motion or a clip; a still of the rig (frames: 1, its rest pose or a pose at \`at\`) renders with output direct or pixel.`);
+  if (still && (opts.frames ?? 1) !== 1) throw new Error('Without a motion or a clip there is only the rest pose: pass frames: 1 (or leave it out), or give a motion.');
+  const perf = still ? undefined : performanceOf(project, project.asset(opts.assetId), { motion: opts.motion, clip: opts.clip });
+  const name = opts.animation ?? perf?.id ?? 'stand';
+  // a loop that jumps at its seam: paid outputs refuse it before anything is sent, free ones warn
+  const seam = perf?.kind === 'motion' ? checkSeam(perf.motion, { paid: output === 'video' || output === 'keypoints', accept: opts.acceptSeam }) : undefined;
+  if (seam) notes.push(seam);
 
   if (output === 'keypoints') {
-    if (perf.kind !== 'motion') throw new Error("PixelLab's keypoints are a humanoid's: give a library motion, not a clip.");
+    if (perf!.kind !== 'motion') throw new Error("PixelLab's keypoints are a humanoid's: give a library motion, not a clip.");
     if (!loaded.loaded.humanoid) throw new Error("The rig isn't a humanoid's, so it has no PixelLab keypoints.");
     // the body comes from the rigged model, so the keypoints move as it does
     const asset = project.asset(opts.assetId);
@@ -622,13 +822,14 @@ export async function animateFromModel(project: Project, providers: Providers, o
     const { animateFromSkeleton } = await import('./rig.js');
     const r = await animateFromSkeleton(project, providers, {
       assetId: opts.assetId,
-      motion: perf.id,
+      motion: perf!.id,
       as: name,
       directions: typeof opts.directions === 'string' ? undefined : opts.directions,
       frames: opts.frames,
       fps: opts.fps,
       provider: opts.provider,
       timeoutSec: opts.timeoutSec,
+      acceptSeam: true,
     });
     return { ...r, notes };
   }
@@ -636,6 +837,7 @@ export async function animateFromModel(project: Project, providers: Providers, o
   if (output === 'video') {
     const { animateTransferMotion } = await import('./ops.js');
     const asset = project.asset(opts.assetId);
+    const p = perf!;
     const r = await animateTransferMotion(project, providers, {
       assetId: opts.assetId,
       animation: name,
@@ -643,29 +845,46 @@ export async function animateFromModel(project: Project, providers: Providers, o
       fps: opts.fps,
       timeoutSec: opts.timeoutSec,
       videoFormat: opts.videoFormat,
-      framesFor: direction => performanceFrames(project, asset, perf, direction),
-      label: `model:${perf.kind}:${perf.id}`,
+      framesFor: direction => performanceFrames(project, asset, p, direction),
+      cycleSeconds: p.loop ? p.seconds : undefined,
+      label: `model:${p.kind}:${p.id}`,
+      prompt: opts.prompt,
+      fromAnimation: opts.fromAnimation,
+      duration: opts.duration,
+      model: opts.model,
+      frames: opts.frames,
+      qa: opts.qa,
     });
+    if (r.done.length && !r.pending.length) {
+      const hands = await qaHands(project, project.asset(asset.id), name);
+      notes.push(...hands.flatMap(h => h.issues.map(i => `${i.where}: ${i.message}`)));
+    }
     return { ...r, notes };
   }
 
   // direct and pixel: rendered frames, one scale for every direction and frame
   const { asset, directions } = targetDirections(project, project.asset(opts.assetId), opts.directions);
   if (!directions.length) throw new Error('Nothing to render: every direction asked for is a flip of another.');
-  const { record, loaded: L } = await assetRig(project, asset);
+  const { record, loaded: L, front, gamma } = await assetRig(project, asset);
   const fps = opts.fps ?? 10;
-  const frames = Math.max(2, Math.min(64, opts.frames ?? (Math.round(perf.seconds * fps) || 2)));
+  const frames = still ? 1 : Math.max(1, Math.min(64, opts.frames ?? (Math.round(perf!.seconds * fps) || 2)));
+  const at = frames === 1 ? (opts.at ?? 0) : undefined;
   const scale = await rigScale(project, asset, L);
   const frame = assetFrame(project, asset, scale);
   const supersample = opts.supersample ?? (output === 'pixel' ? 3 : defaultSupersample(project));
   const warnings: string[] = [];
   const clipped = new Set<string>();
+  const poseAt = (i: number) => {
+    if (!perf) return L.restWorlds;
+    if (at !== undefined) return perf.pose(L, frameAt(perf, at));
+    const f = perf.kind === 'motion' ? spriteFrameTime(perf.motion, i, frames) : (perf.loop ? i / frames : i / Math.max(1, frames - 1)) * perf.span;
+    return perf.pose(L, f);
+  };
   for (const d of directions) {
     const view = directionView(project, d);
     const out: Buffer[] = [];
     for (let i = 0; i < frames; i++) {
-      const f = perf.kind === 'motion' ? spriteFrameTime(perf.motion, i, frames) : (perf.loop ? i / frames : i / Math.max(1, frames - 1)) * (perf.loop ? perf.clip.frames : perf.clip.frames - 1);
-      const r = renderPosed(L, perf.pose(L, f), view, frame, { passes: ['colour'], frontYaw: record.front.yaw, supersample });
+      const r = renderPosed(L, poseAt(i), view, frame, { passes: ['colour'], frontYaw: front, gamma, supersample });
       if (touchesEdge(r.colour!)) clipped.add(d);
       out.push(await passPng(r.colour!));
     }
@@ -673,17 +892,18 @@ export async function animateFromModel(project: Project, providers: Providers, o
   }
   if (clipped.size) warnings.push(`${[...clipped].join(', ')}: the character reaches the edge of the canvas in some frames and is cut off. Make the canvas bigger, or move the pivot.`);
   ensureAnimation(project, asset.id, name, frames);
-  const contacts = perf.contacts(frames);
+  const contacts = perf && frames > 1 ? perf.contacts(frames) : [];
   const spec = project.asset(asset.id).animations[name];
+  const label = perf ? `model:${perf.kind}:${perf.id}` : 'model:rest';
   project.updateAsset(asset.id, {
     animations: {
       [name]: {
         frames,
-        fps,
-        mode: perf.loop ? 'repeat' : 'play-once-and-stop',
-        action: `model:${perf.kind}:${perf.id}`,
+        fps: frames === 1 ? 1 : fps,
+        mode: perf?.loop && frames > 1 ? 'repeat' : frames === 1 ? 'repeat' : 'play-once-and-stop',
+        action: label,
         ...(contacts.length ? { contacts } : spec?.contacts ? { contacts: null } : {}),
-        rendered: { directions, output, scale, model: record.rig!.file, [perf.kind]: perf.id },
+        rendered: { directions, output, scale, model: record.rig!.file, rig: true, ...(perf ? { [perf.kind]: perf.id } : {}), ...(at !== undefined && perf ? { at } : {}) },
       },
     },
   });
@@ -696,22 +916,134 @@ export async function animateFromModel(project: Project, providers: Providers, o
   project.record({
     assetId: asset.id,
     op: 'animate_from_model',
-    note: `${name}: ${perf.kind} ${perf.id} on ${record.rig!.file}, ${directions.join(', ')} × ${frames} frames (${output})`,
+    note: `${name}: ${perf ? `${perf.kind} ${perf.id}` : 'rest pose'}${at !== undefined && perf ? ` at ${at}` : ''} on ${record.rig!.file}, ${directions.join(', ')} × ${frames} frame${frames === 1 ? '' : 's'} (${output})`,
     outputs: directions.map(d => project.rel(project.stageDir(asset.id, 'raw', name, d))),
   });
   return { ...mergeResults(asset.id, [{ assetId: asset.id, done: [], pending: [], warnings }]), notes };
+}
+
+// -----------------------------------------------------------------------------
+// Hands check (QA round, 22 Nov 2026): a carry drawn with the arms down
+// -----------------------------------------------------------------------------
+
+/** Where the rig's hands and figure land in a render: hand points, and the figure's box and thigh line, in px */
+function rigLandmarks(L: LoadedRig, worlds: Float64Array[], view: View & { yaw: number }, frame: Frame, front: number) {
+  const camera = viewCamera({ ...view, width: frame.width, height: frame.height, scale: frame.scale, origin: frame.origin, radius: L.radius * 1.5 });
+  const model = multiply(frontMatrix(front), translation(L.ground[0], L.ground[1], L.ground[2]));
+  const toClip = multiply(camera.viewProjection, model);
+  const project2d = (w: Float64Array) => {
+    const [x, y, , q] = transformPoint(toClip, [w[12], w[13], w[14]]);
+    const iw = q > 1e-9 ? 1 / q : 1;
+    return { x: ((x * iw + 1) / 2) * frame.width, y: ((1 - y * iw) / 2) * frame.height };
+  };
+  const hands = (['leftHand', 'rightHand'] as const).filter(h => L.map[h] !== undefined).map(h => project2d(worlds[L.map[h]]));
+  const mask = renderPosed(L, worlds, view, frame, { passes: ['mask'], frontYaw: front }).mask!;
+  return { hands, figure: figureOf(mask) };
+}
+
+/** A figure's box and the centre of its thighs (rows 55–75% down), which a drawing's arms don't move */
+function figureOf(img: { width: number; height: number; data: ArrayLike<number> }) {
+  let top = img.height, bottom = -1;
+  for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
+    if (img.data[(y * img.width + x) * 4 + 3] <= 64) continue;
+    if (y < top) top = y;
+    if (y > bottom) bottom = y;
+  }
+  if (bottom < 0) return undefined;
+  const h = bottom - top + 1;
+  let sum = 0, n = 0;
+  for (let y = Math.round(top + 0.55 * h); y <= Math.round(top + 0.75 * h); y++) for (let x = 0; x < img.width; x++) {
+    if (img.data[(y * img.width + x) * 4 + 3] > 64) {
+      sum += x;
+      n++;
+    }
+  }
+  return { top, bottom, height: h, cx: n ? sum / n : img.width / 2 };
+}
+
+export type HandsReport = { animation: string; direction: string; frames: number; held: number; issues: { level: 'warn'; where: string; message: string }[] };
+
+/**
+ * When the motion holds the hands forward (on average a fifth of a hip height
+ * ahead of the hips, both hands), each side-on drawn frame should have
+ * something where the rig's hands project. Seen live: a carry-walk drawn with
+ * the arms at the sides passed every other check. Free.
+ */
+export async function qaHands(project: Project, asset: AssetRecord, animation: string): Promise<HandsReport[]> {
+  const spec = asset.animations[animation];
+  const m = spec?.action?.match(/^model:motion:(.+)$/);
+  if (!m || !asset.model?.rig?.humanoid) return [];
+  let rig;
+  try {
+    rig = await assetRig(project, asset);
+  } catch {
+    return [];
+  }
+  const L = rig.loaded;
+  if (!L.align || L.map.leftHand === undefined || L.map.rightHand === undefined) return [];
+  let perf: Performance;
+  try {
+    perf = performanceOf(project, asset, { motion: m[1], copy: false });
+  } catch {
+    return [];
+  }
+  const A = L.align;
+  const samples = 8;
+  const ahead: number[] = [];
+  for (let i = 0; i < samples; i++) {
+    const w = perf.pose(L, frameAt(perf, i / samples));
+    const hips = A.g([w[L.map.hips][12], w[L.map.hips][13], w[L.map.hips][14]]);
+    for (const h of ['leftHand', 'rightHand'] as const) ahead.push((A.g([w[L.map[h]][12], w[L.map[h]][13], w[L.map[h]][14]])[2] - hips[2]) / A.hipHeight);
+  }
+  const forward = ahead.reduce((a, b) => a + b, 0) / ahead.length;
+  if (forward < 0.2) return [];
+  const reports: HandsReport[] = [];
+  const size = 160;
+  const frame = { width: size, height: size, origin: { x: size / 2, y: size * 0.85 }, scale: (size * 0.7) / Math.max(L.size[1], 1e-6) };
+  for (const direction of asset.directions.filter(d => !(d in asset.mirror))) {
+    const yaw = yawOf(direction);
+    // facing the camera (or away), forward hands lie over the body either way
+    if (yaw === undefined || Math.abs(Math.sin((yaw * Math.PI) / 180)) < 0.5) continue;
+    const files = project.listFrameFiles(asset.id, 'raw', animation, direction);
+    if (!files.length) continue;
+    const view = directionView(project, direction);
+    let held = 0;
+    for (const [i, file] of files.entries()) {
+      const img = await decode(file);
+      const drawn = figureOf(img);
+      const marks = rigLandmarks(L, perf.pose(L, frameAt(perf, i / files.length)), view, frame, rig.front);
+      if (!drawn || !marks.figure) continue;
+      const k = drawn.height / marks.figure.height;
+      const r = Math.max(1, Math.round(drawn.height * 0.025));
+      const hit = marks.hands.some(p => {
+        const x = Math.round(drawn.cx + (p.x - marks.figure!.cx) * k);
+        const y = Math.round(drawn.bottom - (marks.figure!.bottom - p.y) * k);
+        for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+          const px = x + dx, py = y + dy;
+          if (px >= 0 && py >= 0 && px < img.width && py < img.height && img.data[(py * img.width + px) * 4 + 3] > 64) return true;
+        }
+        return false;
+      });
+      if (hit) held++;
+    }
+    const issues: HandsReport['issues'] = held < files.length / 2
+      ? [{ level: 'warn', where: `${animation}/${direction}`, message: `the motion holds the hands forward, but only ${held} of ${files.length} frames have anything drawn there: the arms may be down. Redraw with a prompt saying where the arms are (animate_from_model { prompt }), or from a still already in the pose (fromAnimation).` }]
+      : [];
+    reports.push({ animation, direction, frames: files.length, held, issues });
+  }
+  return reports;
 }
 
 /** One rendered frame of an animation drawn from the rigged model: for normal maps, a pass at its view and pose */
 export async function renderAnimatedFrame(project: Project, asset: AssetRecord, animation: string, direction: string, index: number, pass: Pass): Promise<PassImageOf | undefined> {
   const rendered = asset.animations[animation]?.rendered;
   if (!rendered || (!rendered.motion && !rendered.clip)) return undefined;
-  const { record, loaded: L } = await assetRig(project, asset);
+  const { record, loaded: L, front } = await assetRig(project, asset);
   if (record.rig?.file !== rendered.model) return undefined;
   const perf = performanceOf(project, asset, rendered.motion ? { motion: rendered.motion, copy: false } : { clip: rendered.clip });
   const frames = asset.animations[animation].frames;
-  const f = perf.kind === 'motion' ? spriteFrameTime(perf.motion, index, frames) : (perf.loop ? index / frames : index / Math.max(1, frames - 1)) * (perf.loop ? perf.clip.frames : perf.clip.frames - 1);
-  const r = renderPosed(L, perf.pose(L, f), directionView(project, direction), assetFrame(project, asset, rendered.scale), { passes: [pass], frontYaw: record.front.yaw, supersample: 2 });
+  const f = rendered.at !== undefined ? frameAt(perf, rendered.at) : perf.kind === 'motion' ? spriteFrameTime(perf.motion, index, frames) : (perf.loop ? index / frames : index / Math.max(1, frames - 1)) * perf.span;
+  const r = renderPosed(L, perf.pose(L, f), directionView(project, direction), assetFrame(project, asset, rendered.scale), { passes: [pass], frontYaw: front, supersample: 2 });
   return r[pass];
 }
 
@@ -722,7 +1054,7 @@ export { cameraPitch, encodeVideo };
 /** The rigged model through a motion or clip from several directions: a row each, `count` frames across it */
 export async function performanceSheet(project: Project, assetId: string, opts: { motion?: string; clip?: string; directions?: string[]; count?: number; size?: number }): Promise<Buffer> {
   const asset = project.asset(assetId);
-  const { record, loaded: L } = await assetRig(project, asset);
+  const { record, loaded: L, front, gamma } = await assetRig(project, asset);
   const { contactSheet } = await import('../image/sheet.js');
   const directions = opts.directions ?? ['s', 'w', 'n', 'e'];
   const count = opts.count ?? 8;
@@ -731,16 +1063,15 @@ export async function performanceSheet(project: Project, assetId: string, opts: 
   if (!opts.motion && !opts.clip) {
     // the rest pose, from each direction
     const frames = [];
-    for (const d of directions) frames.push(await passPng(renderPosed(L, L.restWorlds, directionView(project, d), restFrame(L, size), { passes: ['lit'], frontYaw: record.front.yaw, supersample: 2, light: lightVector(project.styleGuide().light.direction) }).lit!));
-    rows.push({ label: 'rest', note: `${record.rig!.source}, ${record.rig!.joints} joints${record.rig!.humanoid ? ', humanoid' : ''}`, frames, captions: directions });
+    for (const d of directions) frames.push(await passPng(renderPosed(L, L.restWorlds, directionView(project, d), restFrame(L, size), { passes: ['lit'], frontYaw: front, gamma, supersample: 2, light: lightVector(project.styleGuide().light.direction) }).lit!));
+    rows.push({ label: 'rest', note: `${record.rig!.source}, ${record.rig!.joints} joints${record.rig!.humanoid ? ', humanoid' : ''}, front ${front}°`, frames, captions: directions });
   } else {
     const perf = performanceOf(project, asset, { motion: opts.motion, clip: opts.clip, copy: false });
-    const total = perf.kind === 'motion' ? perf.motion.frames : perf.clip.frames;
     for (const d of directions) {
       const frames = [];
       for (let i = 0; i < count; i++) {
-        const f = (perf.loop ? i / count : i / Math.max(1, count - 1)) * (perf.loop ? total : total - 1);
-        frames.push(await passPng(renderPosed(L, perf.pose(L, f), directionView(project, d), restFrame(L, size), { passes: ['lit'], frontYaw: record.front.yaw, supersample: 2, light: lightVector(project.styleGuide().light.direction) }).lit!));
+        const f = frameAt(perf, perf.loop ? i / count : i / Math.max(1, count - 1));
+        frames.push(await passPng(renderPosed(L, perf.pose(L, f), directionView(project, d), restFrame(L, size), { passes: ['lit'], frontYaw: front, gamma, supersample: 2, light: lightVector(project.styleGuide().light.direction) }).lit!));
       }
       rows.push({ label: d, frames, captions: frames.map((_, i) => `${i + 1}`) });
     }
@@ -756,18 +1087,17 @@ function restFrame(L: LoadedRig, size: number): Frame {
 /** render_model on the rigged model: a pose at a point through a motion or clip (0–1) */
 export async function renderRigImages(project: Project, opts: { assetId: string; motion?: string; clip?: string; at?: number; direction?: string; yaw?: number; pitch?: number; passes?: Pass[]; size?: number; supersample?: number }): Promise<{ pass: Pass; png: Buffer }[]> {
   const asset = project.asset(opts.assetId);
-  const { record, loaded: L } = await assetRig(project, asset);
+  const { loaded: L, front, gamma } = await assetRig(project, asset);
   const perf = opts.motion || opts.clip ? performanceOf(project, asset, { motion: opts.motion, clip: opts.clip, copy: false }) : undefined;
-  const total = perf ? (perf.kind === 'motion' ? perf.motion.frames : perf.clip.frames) : 1;
-  const worlds = perf ? perf.pose(L, (opts.at ?? 0) * (perf.loop ? total : total - 1)) : L.restWorlds;
+  const worlds = perf ? perf.pose(L, frameAt(perf, opts.at ?? 0)) : L.restWorlds;
   const base = viewOf(project.styleGuide());
   const yaw = opts.yaw ?? (opts.direction ? yawOf(opts.direction) : 0);
   if (yaw === undefined) throw new Error(`Direction "${opts.direction}" has no yaw: pass yaw.`);
   const view = { ...base, ...(opts.pitch !== undefined ? { pitch: opts.pitch } : {}), yaw };
   const frame = opts.size ? restFrame(L, opts.size) : assetFrame(project, asset, await rigScale(project, asset, L));
   const passes = opts.passes ?? ['colour'];
-  const r = renderPosed(L, worlds, view, frame, { passes, frontYaw: record.front.yaw, supersample: opts.supersample ?? defaultSupersample(project), light: lightVector(project.styleGuide().light.direction) });
+  const r = renderPosed(L, worlds, view, frame, { passes, frontYaw: front, gamma, supersample: opts.supersample ?? defaultSupersample(project), light: lightVector(project.styleGuide().light.direction) });
   const out: { pass: Pass; png: Buffer }[] = [];
-  for (const pass of passes) out.push({ pass, png: await passPng(r[pass]!) });
+  for (const pass of passes) out.push({ pass, png: await shownPng(pass, r[pass]!) });
   return out;
 }

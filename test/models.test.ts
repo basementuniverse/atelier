@@ -10,9 +10,9 @@ import { normaliseAsset } from '../src/core/ops.js';
 import { setNormalMap } from '../src/core/normals.js';
 import { createModelRequest, submitRequest } from '../src/core/human.js';
 import { generateRotation } from '../src/core/generate.js';
-import { decode } from '../src/image/raw.js';
+import { blank, decode, encode } from '../src/image/raw.js';
 import { fakeOpenAI } from './fakes.js';
-import { tempDir } from './helpers.js';
+import { fillRect, tempDir } from './helpers.js';
 import { houseGlb } from './render3d.test.js';
 
 type Call = { method: string; url: string; body?: unknown };
@@ -73,10 +73,17 @@ describe('the fal adapter', () => {
   it('keys a request by the owner/app part of its endpoint, with the endpoint after #', async () => {
     expect(falJobId('fal-ai/hunyuan3d/v2', 'abc')).toBe('fal-ai/hunyuan3d/requests/abc');
     const { client, calls } = fakeFal();
-    const sub = await client.imageTo3d({ image: Buffer.from('png'), model: 'hunyuan3d' });
+    const rgba = blank(8, 8);
+    fillRect(rgba, 2, 2, 4, 4, [200, 40, 40]);
+    const sub = await client.imageTo3d({ image: await encode(rgba), model: 'hunyuan3d', seed: 7 });
     expect(calls[0].url).toBe('https://queue.fal.run/fal-ai/hunyuan3d/v2');
-    expect(calls[0].body).toMatchObject({ textured_mesh: true });
-    expect((calls[0].body as Record<string, string>).input_image_url).toMatch(/^data:image\/png;base64,/);
+    expect(calls[0].body).toMatchObject({ textured_mesh: true, seed: 7 });
+    const sent = (calls[0].body as Record<string, string>).input_image_url;
+    expect(sent).toMatch(/^data:image\/png;base64,/);
+    // Hunyuan3D refused an RGBA still (QA round): it goes flattened onto white
+    const flat = await decode(Buffer.from(sent.split(',')[1], 'base64'));
+    expect(flat.data[3]).toBe(255);
+    expect([...flat.data.subarray(0, 3)]).toEqual([255, 255, 255]);
     expect(sub.jobs[0].jobId).toBe('fal-ai/hunyuan3d/requests/req1#fal-ai/hunyuan3d/v2');
     expect((await client.getJob(sub.jobs[0].jobId)).status).toBe('pending');
     const done = await client.getJob(sub.jobs[0].jobId);

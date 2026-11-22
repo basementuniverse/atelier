@@ -508,7 +508,7 @@ describe('the mannequin', () => {
     const videos = posts.map(c => (c.body as { video: string }).video);
     expect(videos.every(v => v.startsWith('data:image/gif;base64,'))).toBe(true);
     expect(videos[0]).not.toBe(videos[1]);
-    expect(r.warnings.join(' ')).toMatch(/untested/);
+    expect(r.warnings.join(' ')).not.toMatch(/untested/);
     expect(p.asset('hero').animations.swing.action).toBe('motion:swing');
     const gen = r.done[0] ?? r.pending[0]?.id;
     expect(fs.readdirSync(p.sourcesDir('hero', gen)).filter(f => f.startsWith('video-'))).toEqual(['video-s.gif', 'video-w.gif']);

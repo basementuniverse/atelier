@@ -116,6 +116,8 @@ describe('MCP server', () => {
         // Phase 7
         'generate_model',
         'model_fit_view',
+        'model_share',
+        'model_texture_edit',
         'render_model',
         'human_model',
         // Phase 8

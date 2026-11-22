@@ -13,6 +13,7 @@ import {
   type ResultImage,
   type Submitted,
 } from './provider.js';
+import sharp from 'sharp';
 import type { Usage } from '../core/costs.js';
 
 /**
@@ -37,30 +38,54 @@ export const FAL_QUEUE_URL = 'https://queue.fal.run';
 export type FalModelSpec = {
   /** the endpoint id */
   endpoint: string;
-  /** the request body for an image (a data URL) */
-  input: (image: string, req: ModelRequest) => Record<string, unknown>;
+  /** the request body for an image (a data URL) and any other views (data URLs) */
+  input: (image: string, req: ModelRequest, views: { back?: string; left?: string; right?: string }) => Record<string, unknown>;
   /** USD list price per call */
   usd: number;
   note: string;
+  /** flatten transparency onto this colour first (QA: Hunyuan3D refused an RGBA still with an IndexError) */
+  flatten?: string;
+  /** takes views besides the front */
+  multiView?: boolean;
 };
+
+const dataUrl = (png: Buffer) => `data:image/png;base64,${png.toString('base64')}`;
 
 /**
  * Image → 3D models by short name (providerStyle.fal.model). Prices are the
  * feasibility study's list prices (15 Nov 2026), not yet checked against a bill.
+ * The multi-view endpoints (22 Nov 2026) are untested live.
  */
 export const FAL_MODELS: Record<string, FalModelSpec> = {
   'trellis-2': {
     endpoint: 'fal-ai/trellis-2',
-    input: image => ({ image_url: image }),
+    input: (image, req) => stripUndefined({ image_url: image, seed: req.seed }),
     usd: 0.3,
     note: 'TRELLIS.2: textured (PBR), the most faithful in the study',
   },
   hunyuan3d: {
     endpoint: 'fal-ai/hunyuan3d/v2',
     // a white mesh is a third of the price, but there would be nothing to render
-    input: image => ({ input_image_url: image, textured_mesh: true }),
+    input: (image, req) => stripUndefined({ input_image_url: image, textured_mesh: true, seed: req.seed }),
     usd: 0.48,
     note: 'Hunyuan3D v2, textured ($0.16 untextured × 3)',
+    flatten: '#ffffff',
+  },
+  'hunyuan3d-mv': {
+    endpoint: 'fal-ai/hunyuan3d/v2/multi-view',
+    // front, back and left: a head seen from three sides can't come back as a disc
+    input: (image, req, views) => stripUndefined({ front_image_url: image, back_image_url: views.back, left_image_url: views.left, textured_mesh: true, seed: req.seed }),
+    usd: 0.48,
+    note: 'Hunyuan3D v2 multi-view (front, back, left), textured',
+    flatten: '#ffffff',
+    multiView: true,
+  },
+  'trellis-multi': {
+    endpoint: 'fal-ai/trellis/multi',
+    input: (image, req, views) => stripUndefined({ image_urls: [image, views.back, views.left, views.right].filter(Boolean), seed: req.seed }),
+    usd: 0.02,
+    note: 'TRELLIS (v1) from several views of the same subject',
+    multiView: true,
   },
   sam3d: {
     endpoint: 'fal-ai/sam-3/3d-objects',
@@ -68,7 +93,7 @@ export const FAL_MODELS: Record<string, FalModelSpec> = {
     input: (image, req) =>
       stripUndefined({
         image_url: image,
-        mask_urls: req.mask ? [`data:image/png;base64,${req.mask.toString('base64')}`] : undefined,
+        mask_urls: req.mask ? [dataUrl(req.mask)] : undefined,
         prompt: req.mask ? undefined : req.prompt,
         export_textured_glb: true,
         seed: req.seed,
@@ -83,7 +108,7 @@ const HINTS: Record<number, string> = {
   403: 'the key may not use this endpoint, or the account is out of credit (fal.ai/dashboard/billing)',
   404: 'unknown endpoint or request (check providerStyle.fal.endpoints)',
   405: 'wrong URL for the request: status and results use only the owner/app part of the endpoint',
-  422: 'input rejected by the model (see its API page on fal.ai)',
+  422: 'input rejected by the model (see its API page on fal.ai); another generator (model: trellis-2, or provider ludo) or a seed may take it',
   429: 'too many requests',
 };
 
@@ -193,9 +218,11 @@ export class FalClient implements Provider {
     return {
       name: key,
       endpoint,
-      input: known?.input ?? (image => ({ image_url: image })),
+      input: known?.input ?? ((image, req) => stripUndefined({ image_url: image, seed: req.seed })),
       usd: known?.usd ?? 0,
       note: known?.note ?? endpoint,
+      flatten: known?.flatten,
+      multiView: known?.multiView,
     };
   }
 
@@ -207,8 +234,11 @@ export class FalClient implements Provider {
 
   async imageTo3d(req: ModelRequest): Promise<Submitted> {
     const spec = this.modelSpec(req.model);
-    const image = `data:image/png;base64,${req.image.toString('base64')}`;
-    return this.run(spec.endpoint, spec.input(image, req));
+    const prep = async (png?: Buffer) => (png ? dataUrl(spec.flatten ? await sharp(png).flatten({ background: spec.flatten }).png().toBuffer() : png) : undefined);
+    const image = (await prep(req.image))!;
+    const views = { back: await prep(req.backImage), left: await prep(req.leftImage), right: await prep(req.rightImage) };
+    if (spec.multiView && !views.back && !views.left && !views.right) throw new Error(`${spec.name} takes several views: pass backImage or sideImage (or views: 'auto' to use the asset's own stills).`);
+    return this.run(spec.endpoint, spec.input(image, req, views));
   }
 
   async resultModel(payload: unknown): Promise<ModelResult> {

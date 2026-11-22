@@ -109,16 +109,47 @@ export function cameraFor(model: LoadedModel, view: View & { yaw: number }, fram
   return viewCamera({ ...view, width: frame.width, height: frame.height, scale: frame.scale, origin: frame.origin, radius: model.radius });
 }
 
-/** Render passes of a model at a view and frame. `frontYaw` turns the model to face s first. */
+const lifted = new WeakMap<Texture, Map<number, Texture>>();
+
+/**
+ * Textures with their colours raised to a power (below 1 lifts them). Some
+ * generators bake a de-lit albedo that reads far darker than the painting it
+ * came from (QA: TRELLIS.2's skin came out dark brown against a light tan
+ * still; the renderer itself does no colour conversion), so model_fit_view
+ * measures a gamma that brings the render's colours to the still's.
+ */
+export function texturesWithGamma(textures: (Texture | null)[], gamma?: number): (Texture | null)[] {
+  if (!gamma || Math.abs(gamma - 1) < 1e-3) return textures;
+  const lut = Uint8Array.from({ length: 256 }, (_, v) => Math.round(255 * Math.pow(v / 255, gamma)));
+  return textures.map(t => {
+    if (!t) return t;
+    let byGamma = lifted.get(t);
+    if (!byGamma) lifted.set(t, (byGamma = new Map()));
+    const hit = byGamma.get(gamma);
+    if (hit) return hit;
+    const data = Buffer.alloc(t.data.length);
+    for (let i = 0; i < t.data.length; i += 4) {
+      data[i] = lut[t.data[i]];
+      data[i + 1] = lut[t.data[i + 1]];
+      data[i + 2] = lut[t.data[i + 2]];
+      data[i + 3] = t.data[i + 3];
+    }
+    const out = { width: t.width, height: t.height, data };
+    byGamma.set(gamma, out);
+    return out;
+  });
+}
+
+/** Render passes of a model at a view and frame. `frontYaw` turns the model to face s first; `gamma` lifts its textures (model.colour). */
 export function renderView(
   model: LoadedModel,
   view: View & { yaw: number },
   frame: Frame,
-  opts: { passes?: Pass[]; frontYaw?: number; supersample?: number; light?: number[]; ambient?: number } = {}
+  opts: { passes?: Pass[]; frontYaw?: number; supersample?: number; light?: number[]; ambient?: number; gamma?: number } = {}
 ): RenderResult {
   return render(model.scene, cameraFor(model, view, frame), {
     passes: opts.passes ?? ['colour'],
-    textures: model.textures,
+    textures: texturesWithGamma(model.textures, opts.gamma),
     model: frontMatrix(opts.frontYaw ?? 0),
     supersample: opts.supersample,
     light: opts.light ? { direction: opts.light, ambient: opts.ambient } : undefined,
@@ -140,6 +171,12 @@ export async function passPng(img: PassImage): Promise<Buffer> {
 }
 
 /** The view to render a direction at, from the style guide, with the direction's yaw */
+/** A pass as a PNG to show: the mask white on black (as a transparent white figure it looks blank on a white page) */
+export async function shownPng(pass: Pass, img: PassImage): Promise<Buffer> {
+  const png = await passPng(img);
+  return pass === 'mask' ? sharp(png).flatten({ background: '#000000' }).png().toBuffer() : png;
+}
+
 export function directionView(project: Project, direction: string, override: Partial<View> = {}): View & { yaw: number } {
   const yaw = yawOf(direction);
   if (yaw === undefined) throw new Error(`Direction "${direction}" has no yaw: name it by the compass (s, sw, w …), as yNNN, or pass yaw.`);

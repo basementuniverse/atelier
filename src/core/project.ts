@@ -74,7 +74,7 @@ export function resolveMirror(m: boolean | 'flip' | 'generate' | Record<string, 
 }
 
 /** Asset fields whose changes leave the export as it was */
-const NO_EXPORT_EFFECT = /^(status|reviewNotes|description|kind|history|provider|rig|references|reference|model)(\.|$)|^animations\.[^.]+\.(contacts|action|skeleton)$/;
+const NO_EXPORT_EFFECT = /^(status|reviewNotes|description|kind|history|provider|rig|references|reference|model|modelHistory)(\.|$)|^animations\.[^.]+\.(contacts|action|skeleton)$/;
 
 /** Whether changes at these asset paths (from changedPaths) alter the exported output */
 export function affectsExport(paths: string[]): boolean {

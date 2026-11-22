@@ -22,6 +22,8 @@ A model of a character ([page 11](11-models.md)) can do more than turn: rigged, 
 
 The model needs to be a whole figure standing apart: rig it after `generate_model` (and `model_fit_view`, so frames keep the sprite's size).
 
+**The rig has its own front.** A rigger hands back its own copy of the mesh, and it needn't face the way the model did: seen live, a Ludo hero model needed turning −90°, and its Ludo rig 0°, so one shared front left every rig render facing west. Atelier measures the rig's front from its skeleton (its left hip says which way it faces), or for other bodies against the model, and keeps it as `model.rig.front`. If the rig sheet still faces the wrong way, set it by hand: on the Model page's Rig card, or `asset_update { model: { rig: { front: { yaw: 90, source: 'human' } } } }`. (`source: 'human'` is a front set by hand, for the model's front too.)
+
 ## Recipe: render a library motion
 
 > Using Atelier, render `**<walk-8>**` on `**<knight>**`'s rig in 8 directions, normalise it and give it normal maps.
@@ -32,6 +34,7 @@ The model needs to be a whole figure standing apart: rig it after `generate_mode
 - **Any number of directions:** `directions: 'yaw-32'` renders 32.
 - **Normal maps:** `normal_map { method: 'model' }` renders each frame's normals in its own pose.
 - **Leave room:** a jump rises and a lunge reaches; if a frame touches the canvas edge, the warning says so. Make the canvas bigger, or move the pivot.
+- **A still from the rig:** `frames: 1` renders one frame: the rest pose with no motion (into `stand` unless `animation` says otherwise), or a pose `at` (0–1) through a motion. `generate_rotation { method: 'model', model: { rig: true } }` (or `{ motion, at }`) does the same with every output, redraws included.
 
 ## Recipe: animals and other bodies
 
@@ -47,12 +50,17 @@ Humanoids can have clips too: a prompted motion is quick when the library has no
 
 Rendered frames look 3D. To keep a painted or pixel-art look, the motion can guide a provider instead:
 
-- **`output: 'video'`** (Ludo, painted styles): the character's own model playing the motion, rendered at each direction's view, becomes the video for Ludo's transfer motion onto the painted still. It's a better guide than Phase 8's mannequin because it has the character's own shape. Whether Ludo accepts the video as sent hasn't been tried live yet.
+- **`output: 'video'`** (Ludo, painted styles): the character's own model playing the motion, rendered at each direction's view, becomes the video (an MP4 data URL) for Ludo's transfer motion onto the painted still. It's a better guide than Phase 8's mannequin because it has the character's own shape: seen live, it fixed walks Ludo had drawn tall and thin. Ludo is told to draw for the motion's own length, so one cycle comes back. It takes animate_transfer_motion's options:
+  - **`prompt`**: Ludo keeps the still's pose unless told: a carry-walk from an arms-down still came back walking with the arms at the sides, in every direction. Say where the arms are: "both forearms held out in front at waist height as if carrying a box, hands empty".
+  - **`fromAnimation`**: a still already in the motion's pose to start from. `generate_rotation { method: 'model', animation: 'carry-pose', model: { motion: 'carry-walk', at: 0, output: 'redraw' } }` repaints the rig's posed render in the still's style for that.
+  - **`duration`**, **`model`** (`forge`, `forge-pixel`, `hydra`) and **`frames`** (the most Ludo returns).
+  - **`qa: { retries: 1 }`**: each direction's head is compared with its still's when the frames come back, and the small ones are drawn again. Ludo pulls figures towards its own proportions unpredictably (0.77 of the still's head width in one run, 0.93 in the next, from the same inputs).
+  - When the motion holds the hands forward (a carry), the side views are checked for anything drawn at the hands, which catches arms drawn down.
 - **`output: 'keypoints'`** (PixelLab, humanoid motions): the rig's joints become the poses `animate_from_skeleton` sends PixelLab, with the character's body measured from the rig.
 
 ## The Model page
 
-The **Rig** card shows the rig (who rigged it, how many joints, whether it's a humanoid) and plays any of its clips, or any library motion on a humanoid rig, in the direction you choose.
+The **Rig** card shows the rig (who rigged it, how many joints, whether it's a humanoid) and plays any of its clips, or any library motion on a humanoid rig, in the direction you choose. **Rig front** shows the rig's own front, measured or set by hand, and saves a new one.
 
 ## Troubleshooting
 
@@ -62,4 +70,7 @@ The **Rig** card shows the rig (who rigged it, how many joints, whether it's a h
 | "can't play on it" | The rig isn't a humanoid's (or its bones weren't recognised): add clips with `model_clip`, or rig again with `type: 'humanoid'`. |
 | A frame is cut off | The motion reaches past the canvas: a bigger canvas, or the pivot moved. |
 | The character is the wrong size | Frames use the model's fitted scale: run `model_fit_view` on the original model, then render again. |
+| The rig faces the wrong way (the face in the e row) | Its front is its own: set `model.rig.front` by hand (Rig card, or `asset_update`). |
+| A carry came back with the arms down | Pass `prompt` saying where the arms are, or start from a still in the pose (`fromAnimation`). `qa_report` flags it. |
+| A direction came back with a small head | Redraw just it (`directions: ['w']`), or pass `qa: { retries: 1 }`; `qa_walk_cycle` and `qa_report` give each direction's head against its stand. |
 | A clip moves the wrong joints | Clips play by joint name: one made for an older rig won't fit a new one. Add it again. |

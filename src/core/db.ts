@@ -67,6 +67,8 @@ export type PendingOp = {
   meshy?: { actionIds: number[]; into: 'project' | 'library' };
   /** body (Phase 8): the still SAM 3D Body measured, and the sizes to scale its keypoints by */
   body?: { direction: string; width: number; stillWidth: number };
+  /** edit: the frame it was made from and its mask are in sources/<id>/ (input-frame.png, input-mask.png), so the result is put back on the frame */
+  edit?: { masked: boolean };
   /** redraw (Phase 7): a model render repainted in the asset's style, laid back on the render (sources/<id>/render.png) */
   redraw?: { animation: string; direction: string; width: number; height: number };
   /**

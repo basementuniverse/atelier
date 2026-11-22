@@ -117,8 +117,11 @@ export type DepthRequest = { image: Buffer };
 export type ModelRequest = {
   /** the front view, background removed */
   image: Buffer;
-  /** the same subject from behind (Ludo prop only) */
+  /** the same subject from behind (Ludo prop; fal's multi-view models) */
   backImage?: Buffer;
+  /** the subject's left side (seen facing w) and right side (facing e): fal's multi-view models */
+  leftImage?: Buffer;
+  rightImage?: Buffer;
   /** the provider's model name (fal: trellis-2, hunyuan3d, sam3d; Ludo: prop, hero) */
   model?: string;
   /** white = the object, for models that segment (SAM 3D) */

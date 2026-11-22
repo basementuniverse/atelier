@@ -52,7 +52,7 @@ import type { AssetRecord, Task } from '../core/schema.js';
 import { isReferenceKind, referenceImages, resolveRef } from '../core/references.js';
 import { createReference, extractReference, slugLabel } from '../core/refsheets.js';
 import { editModel, fitModelView, modelOf, rotateFromModel } from '../core/models.js';
-import { MotionExistsError, deleteMotion, editStoredMotion, getMotion, historySummary, libraryDir, listMotions, seamError, stepHistory } from '../core/motions.js';
+import { MotionExistsError, deleteMotion, editStoredMotion, getMotion, historySummary, motionSeconds, libraryDir, listMotions, describeSeam, seamReport, stepHistory } from '../core/motions.js';
 import { importMotionFile } from '../core/motionImport.js';
 import { renderRigImages } from '../core/rigmodel.js';
 import { bodyOf, motionJoints3d } from '../core/motion3d.js';
@@ -176,11 +176,16 @@ const MotionEditBody = z
   .object({
     where: z.enum(['project', 'library']).optional(),
     trim: z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]).optional(),
+    cycle: z.union([z.literal(true), z.object({ start: z.number().int().nonnegative(), period: z.number().int().min(2) })]).optional(),
     loop: z.union([z.number().int().nonnegative(), z.boolean()]).optional(),
     mirror: z.boolean().optional(),
     turn: z.union([z.number(), z.literal('front')]).optional(),
+    neutralise: z.record(z.string(), z.number().min(0).max(1)).optional(),
     speed: z.number().positive().optional(),
+    duration: z.number().positive().optional(),
+    frames: z.number().int().min(2).max(1000).optional(),
     fps: z.number().positive().optional(),
+    notes: z.string().optional(),
     inPlace: z.boolean().optional(),
     newId: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional(),
     saveAs: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional(),
@@ -193,6 +198,7 @@ const MotionEditBody = z
 const ModelEditBody = z
   .object({
     front: z.object({ yaw: z.number() }).strict().optional(),
+    rigFront: z.object({ yaw: z.number() }).strict().optional(),
     fit: ModelFit.omit({ source: true }).partial().nullable().optional(),
     primitives: z
       .object({
@@ -573,17 +579,17 @@ export async function startWebServer(
         }
         if (method === 'GET' && id && !sub) {
           const { motion, where } = getMotion(project, id);
-          return { motion, where, seam: motion.loop ? seamError(motion) : null, history: historySummary(project, id, where) };
+          return { motion, where, seam: motion.loop ? describeSeam(seamReport(motion)) : null, history: historySummary(project, id, where) };
         }
         if (method === 'POST' && id && sub === 'edit') {
           const r = editStoredMotion(project, { ...MotionEditBody.parse(body), id });
-          return { motion: r.motion, where: r.where, notes: r.notes, seam: r.motion.loop ? seamError(r.motion) : null, history: historySummary(project, r.motion.id, r.where) };
+          return { motion: r.motion, where: r.where, notes: r.notes, seam: r.motion.loop ? describeSeam(seamReport(r.motion)) : null, history: historySummary(project, r.motion.id, r.where) };
         }
         if (method === 'POST' && id && sub === 'history') {
           // undo, redo, or back to the motion as imported
           const b = z.object({ action: z.enum(['undo', 'redo', 'revert']), where: z.enum(['project', 'library']).optional() }).strict().parse(body);
           const r = stepHistory(project, id, b.action, b.where);
-          return { motion: r.motion, where: r.where, notes: r.notes, seam: r.motion.loop ? seamError(r.motion) : null, history: historySummary(project, id, r.where) };
+          return { motion: r.motion, where: r.where, notes: r.notes, seam: r.motion.loop ? describeSeam(seamReport(r.motion)) : null, history: historySummary(project, id, r.where) };
         }
         if (method === 'DELETE' && id && !sub) {
           const b = z.object({ where: z.enum(['project', 'library']).optional() }).strict().parse(body);
@@ -827,7 +833,7 @@ export async function startWebServer(
             }
             const asset = project.asset(id);
             const clip = b.clip ? asset.model?.rig?.clips.find(c => c.name === b.clip) : undefined;
-            const seconds = b.motion ? (() => { const m = getMotion(project, b.motion!).motion; return (m.loop ? m.frames : m.frames - 1) / m.fps; })() : clip ? clip.frames / clip.fps : 1;
+            const seconds = b.motion ? motionSeconds(getMotion(project, b.motion!).motion) : clip ? clip.frames / clip.fps : 1;
             return { frames, fps: count / Math.max(seconds, 1e-6) };
           }
           if (method === 'POST' && parts[3] === 'render') {

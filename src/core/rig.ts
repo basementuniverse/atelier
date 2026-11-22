@@ -7,7 +7,7 @@ import type { PendingOp } from './db.js';
 import { directionsToGenerate, nearestCompass, toProviderDirection } from './directions.js';
 import { collectPending, mergeResults, runOp, type OpResult } from './pipeline.js';
 import { pitchOf } from './view.js';
-import { getMotion, spriteContacts, spriteFrames, useMotion } from './motions.js';
+import { checkSeam, getMotion, loopSpan, spriteContacts, spriteFrames, useMotion } from './motions.js';
 import { bodyFromRest, jointsAtFrame, motionJoints3d } from './motion3d.js';
 import type { Body, Motion } from './schema.js';
 import type { Project } from './project.js';
@@ -121,7 +121,7 @@ export function resolveMotion(project: Project, asset: AssetRecord | undefined, 
       if (asset?.rig && Object.keys(asset.rig.rest).length) return (cached ??= bodyFromRest(asset.rig.rest, pitch));
       return bodyFromRest({ here: { animation: 'stand', size: { width: 1, height: 1 }, joints: rest, source: 'fit' } }, pitch);
     };
-    const span = motion.loop ? motion.frames : Math.max(1, motion.frames - 1);
+    const span = loopSpan(motion);
     return {
       kind: '3d',
       id: motion.id,
@@ -488,6 +488,8 @@ export type SkeletonAnimateOptions = {
   seed?: number;
   timeoutSec?: number;
   provider?: ProviderName;
+  /** a looping 3D motion whose seam jumps more than 1.5 steps is refused unless this is set */
+  acceptSeam?: boolean;
 };
 
 /** How far the joints reach past a frame, keeping them MARGIN px inside it */
@@ -532,6 +534,8 @@ export async function animateFromSkeleton(project: Project, providers: Providers
   const skeleton = motion.skeleton;
   const provider = providers.choose(project, 'skeleton', opts.provider ?? 'pixellab');
   const client = provider as PixelLabClient;
+  // before anything is paid for: a 3D loop that jumps at its seam
+  const seam = motion.motion ? checkSeam(motion.motion, { paid: true, accept: opts.acceptSeam }) : undefined;
 
   const name = opts.as ?? motion.id;
   const frames = Math.min(FRAME_LIMITS.max, opts.frames ?? motion.frames);
@@ -558,7 +562,7 @@ export async function animateFromSkeleton(project: Project, providers: Providers
     })
   );
 
-  const warnings: string[] = [];
+  const warnings: string[] = seam ? [seam] : [];
   // the same margin in every direction, so frames stay comparable; redrawing some
   // directions keeps the margin of the ones already drawn, which `pad` also describes
   const earlier = asset.animations[name];

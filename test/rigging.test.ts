@@ -214,7 +214,9 @@ describe('animate_from_model', () => {
     const posts = calls.filter(c => c.url.endsWith('/assets/sprite/transfer-motion'));
     expect(posts).toHaveLength(2);
     expect((posts[0].body as { video: string }).video).toMatch(/^data:image\/gif;base64,/);
-    expect(r.warnings.join(' ')).toMatch(/own model/);
+    // Ludo is told how long to draw: the guide's own length, so one cycle comes back
+    expect((posts[0].body as { duration?: number }).duration).toBe(1);
+    expect(r.warnings.join(' ')).toMatch(/1\.25 cycles/);
     expect(p.asset('knight').animations.walk3d.action).toBe('model:motion:walk3d');
   });
 

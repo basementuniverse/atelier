@@ -10,6 +10,7 @@ import { visibleStrays } from '../image/strays.js';
 import { DEFAULT_STAND_ANIMATION } from './pipeline.js';
 import { cameraPitch, drawnFrom } from './rig.js';
 import { swayOf, type Joints } from './skeleton.js';
+import { yawOf } from './directions.js';
 
 /**
  * Deterministic checks on normalised frames. Nothing here calls a provider:
@@ -86,6 +87,97 @@ const median = (xs: number[]) => {
 const range = (xs: number[]) => (xs.length ? Math.max(...xs) - Math.min(...xs) : 0);
 const round = (n: number, d = 3) => Math.round(n * 10 ** d) / 10 ** d;
 
+// -----------------------------------------------------------------------------
+// Proportions against the stand (QA round, 22 Nov 2026)
+// -----------------------------------------------------------------------------
+
+export type FigureMeasure = {
+  /** rows from the figure's top to its bottom */
+  height: number;
+  /** the widest row (opaque pixels counted) in the top 35%: the head, on a chibi */
+  head: number;
+  /** the widest row in the top 12%: the crown of the head on any build */
+  crown: number;
+};
+
+/** A figure's height and head width, from its silhouette (alpha above 40) */
+export function measureFigure(img: Rgba): FigureMeasure | undefined {
+  const rows: number[] = [];
+  let top = -1;
+  let bottom = -1;
+  for (let y = 0; y < img.height; y++) {
+    let n = 0;
+    for (let x = 0; x < img.width; x++) if (img.data[(y * img.width + x) * 4 + 3] > 40) n++;
+    rows.push(n);
+    if (n) {
+      if (top < 0) top = y;
+      bottom = y;
+    }
+  }
+  if (top < 0) return undefined;
+  const height = bottom - top + 1;
+  const widest = (share: number) => Math.max(...rows.slice(top, top + Math.max(1, Math.round(height * share))));
+  return { height, head: widest(0.35), crown: widest(0.12) };
+}
+
+/** Below this share of its stand's head width, a frame was drawn with a smaller head (0.85–0.9 worked live) */
+export const HEAD_RATIO_WARN = 0.88;
+
+/** The head ratio a direction should reach: back views read about 0.05 lower (the hair or the back of the head is narrower) */
+export function headThreshold(direction: string, min = HEAD_RATIO_WARN): number {
+  const yaw = yawOf(direction);
+  return yaw !== undefined && Math.abs(yaw) > 112.5 ? min - 0.05 : min;
+}
+
+export type ProportionReport = {
+  animation: string;
+  direction: string;
+  /** mean head width over the frames ÷ the stand's */
+  head: number;
+  /** mean figure height ÷ the stand's */
+  height: number;
+  issues: QaIssue[];
+};
+
+/**
+ * Each direction of an animation against the same direction's stand: head
+ * width and height. Ludo's transfer motion pulls figures towards its own
+ * prior (long legs, small head), unpredictably: the same still and guide gave
+ * 0.77 in one run and 0.93 in the next, so every animation needs measuring.
+ */
+export async function qaProportions(
+  project: Project,
+  asset: AssetRecord,
+  animation: string,
+  opts: { stage?: FrameStage; against?: string; directions?: string[]; minHeadRatio?: number } = {}
+): Promise<ProportionReport[]> {
+  const stage = opts.stage ?? 'frames';
+  const against = opts.against ?? DEFAULT_STAND_ANIMATION;
+  if (asset.kind !== 'character' || animation === against) return [];
+  const onDisk = project.framesOnDisk(asset.id, stage);
+  const frames = onDisk[animation];
+  const stand = onDisk[against];
+  if (!frames || !stand) return [];
+  const dirs = (opts.directions ?? asset.directions.filter(d => !(d in asset.mirror))).filter(d => frames[d]?.length && stand[d]?.length);
+  const reports: ProportionReport[] = [];
+  for (const direction of dirs) {
+    const base = measureFigure(await decode(stand[direction][0]));
+    if (!base) continue;
+    const measures = (await Promise.all(frames[direction].map(async f => measureFigure(await decode(f))))).filter((m): m is FigureMeasure => !!m);
+    if (!measures.length) continue;
+    const mean = (k: keyof FigureMeasure) => measures.reduce((t, m) => t + m[k], 0) / measures.length;
+    const head = round(mean('head') / Math.max(1, base.head), 2);
+    const height = round(mean('height') / Math.max(1, base.height), 2);
+    const where = `${animation}/${direction}`;
+    const limit = headThreshold(direction, opts.minHeadRatio);
+    const issues: QaIssue[] = [];
+    if (head < limit) issues.push({ level: 'warn', where, message: `the head is ${head}× its ${against}'s width (below ${round(limit, 2)}): drawn with other proportions (taller and thinner, a smaller head). Redraw this direction` });
+    if (height > 1.15 || height < 0.8) issues.push({ level: 'info', where, message: `the figure is ${height}× its ${against}'s height` });
+    reports.push({ animation, direction, head, height, issues });
+  }
+  return reports;
+}
+
 export type WalkCycleReport = {
   animation: string;
   direction: string;
@@ -101,6 +193,8 @@ export type WalkCycleReport = {
   areaWobble: number;
   heightRange: number;
   centreXRange: number;
+  /** head width and height against the stand's, when there is one */
+  proportions?: { head: number; height: number };
   issues: QaIssue[];
 };
 
@@ -232,6 +326,12 @@ export async function qaWalkCycle(
       issues,
     });
   }
+  for (const p of await qaProportions(project, asset, opts.animation, { stage, directions: dirs })) {
+    const r = reports.find(x => x.direction === p.direction);
+    if (!r) continue;
+    r.proportions = { head: p.head, height: p.height };
+    r.issues.push(...p.issues);
+  }
   if (opts.recordContacts !== false && !opts.direction) {
     const recorded = recordSuggestedContacts(project, asset.id, opts.animation, reports);
     if (recorded) {
@@ -319,6 +419,8 @@ export type QaReport = {
   issues: QaIssue[];
   walk: WalkCycleReport[];
   skeleton: SkeletonFollowReport[];
+  /** head width and height against the stand, per animation and direction */
+  proportions: ProportionReport[];
 };
 
 function stylePalette(project: Project): RGB[] | undefined {
@@ -342,7 +444,7 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
     issues.push({ level: 'error', where: asset.id, message: 'no normalised frames: run normalise_frames (checking raw frames instead)' });
   }
   if (!Object.keys(onDisk).length) {
-    return { assetId, status: 'fail', stage, issues: [{ level: 'error', where: asset.id, message: 'no frames at all' }], walk: [], skeleton: [] };
+    return { assetId, status: 'fail', stage, issues: [{ level: 'error', where: asset.id, message: 'no frames at all' }], walk: [], skeleton: [], proportions: [] };
   }
 
   const palette = style.palette.enforce !== 'off' ? stylePalette(project) : undefined;
@@ -430,6 +532,20 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
     }
   }
 
+  // proportions against the stand, for what walk QA didn't cover; and hands where a motion holds them
+  const proportions: ProportionReport[] = walk.flatMap(w => (w.proportions ? [{ animation: w.animation, direction: w.direction, ...w.proportions, issues: [] }] : []));
+  for (const [anim, spec] of Object.entries(asset.animations)) {
+    if (!onDisk[anim] || spec.derived || walk.some(w => w.animation === anim)) continue;
+    for (const r of await qaProportions(project, asset, anim, { stage })) {
+      proportions.push(r);
+      issues.push(...r.issues.filter(i => i.level !== 'info'));
+    }
+  }
+  const { qaHands } = await import('./rigmodel.js');
+  for (const anim of Object.keys(asset.animations)) {
+    for (const r of await qaHands(project, asset, anim)) issues.push(...r.issues);
+  }
+
   if (Object.keys(asset.mirror).length && !tileset) {
     const pose = project.framesOnDisk(asset.id, 'raw')[DEFAULT_STAND_ANIMATION] ? DEFAULT_STAND_ANIMATION : asset.defaultAnimation;
     for (const c of pose ? await mirrorChecks(project, asset, pose) : []) {
@@ -446,7 +562,7 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
   }
 
   const status = issues.some(i => i.level === 'error') ? 'fail' : issues.some(i => i.level === 'warn') ? 'warn' : 'pass';
-  return { assetId, status, stage, issues, walk, skeleton };
+  return { assetId, status, stage, issues, walk, skeleton, proportions };
 }
 
 export function formatIssues(issues: QaIssue[]): string {

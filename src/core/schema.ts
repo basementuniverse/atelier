@@ -327,6 +327,10 @@ export const AnimationSpec = z.object({
       /** animate_from_model (Phase 9): the library motion or the model's clip it played */
       motion: z.string().optional(),
       clip: z.string().optional(),
+      /** a single frame posed this far through the motion or clip (0–1); a rig still with neither is its rest pose */
+      at: z.number().min(0).max(1).optional(),
+      /** rendered from the rigged model rather than the static one */
+      rig: z.boolean().optional(),
     })
     .optional(),
   /**
@@ -717,9 +721,11 @@ export const ModelRecord = z.object({
   fromHash: z.string().optional(),
   /** the generation that made it */
   genId: z.string().optional(),
-  /** degrees the model is turned so its front faces s */
-  front: z.object({ yaw: z.number().default(0), source: z.enum(['default', 'fit', 'human']).default('default') }).prefault({}),
+  /** degrees the model is turned so its front faces s; source 'human' is a front set by hand ('manual' is read as 'human') */
+  front: z.object({ yaw: z.number().default(0), source: z.preprocess(v => (v === 'manual' ? 'human' : v), z.enum(['default', 'fit', 'human'])).default('default') }).prefault({}),
   fit: ModelFit.optional(),
+  /** texture colours raised to `gamma` when rendering (below 1 lifts a texture baked darker than its still): measured by model_fit_view, or set by hand */
+  colour: z.object({ gamma: z.number().min(0.2).max(3), source: z.enum(['fit', 'human']).default('fit') }).optional(),
   /** built from these on the Model page; the GLB is rebuilt from them */
   primitives: z
     .object({
@@ -744,6 +750,16 @@ export const ModelRecord = z.object({
       /** VRM bone → the rig's joint node name */
       bones: z.record(z.string(), z.string()).default({}),
       joints: z.number().int().nonnegative().default(0),
+      /**
+       * degrees the rigged mesh is turned so its front faces s. Riggers hand
+       * back their own mesh, often already turned (Ludo's faces +Z), so this
+       * is the rig's own, not model.front: measured against the model at its
+       * front ('measured', with the model's front it was measured against),
+       * or set by hand ('human'). Left out, it's measured when first needed.
+       */
+      front: z
+        .object({ yaw: z.number(), source: z.preprocess(v => (v === 'manual' ? 'human' : v), z.enum(['measured', 'human'])).default('measured'), against: z.number().optional() })
+        .optional(),
       /** animation-only GLBs made for this rig (Ludo's presets and prompted motions), played by joint name */
       clips: z
         .array(
@@ -794,6 +810,8 @@ export const AssetRecord = z.object({
   proxy: ProxyModel.optional(),
   /** a 3D model of the asset (Phase 7): generate_model, the Model page's box editor, or a proxy's GLB */
   model: ModelRecord.optional(),
+  /** earlier models (newest last), rigs included, kept when a new one replaced them: asset_revert puts one back */
+  modelHistory: z.array(ModelRecord).optional(),
   /** kind 'tileset': its tiles' metadata */
   tileset: TilesetInfo.optional(),
   /** palette_swap copies: the asset this one's raw frames come from */
@@ -873,6 +891,8 @@ export const Motion = z
       })
       .prefault({ kind: 'other' }),
     tags: z.array(z.string()).default([]),
+    /** what it's for, or how it differs from its neighbours (motion_edit { notes }) */
+    notes: z.string().optional(),
   })
   .superRefine((m, ctx) => {
     if (m.root.translation.length !== m.frames) ctx.addIssue({ code: 'custom', message: `root.translation has ${m.root.translation.length} frames, not ${m.frames}` });
@@ -886,13 +906,18 @@ export type Motion = z.infer<typeof Motion>;
 export const MotionEditStep = z
   .object({
     trim: z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]).optional(),
+    cycle: z.union([z.literal(true), z.object({ start: z.number().int().nonnegative(), period: z.number().int().min(2) })]).optional(),
     loop: z.union([z.number().int().nonnegative(), z.boolean()]).optional(),
     mirror: z.boolean().optional(),
     turn: z.union([z.number(), z.literal('front')]).optional(),
+    neutralise: z.record(z.string(), z.number().min(0).max(1)).optional(),
     speed: z.number().positive().optional(),
+    duration: z.number().positive().optional(),
+    frames: z.number().int().min(2).optional(),
     fps: z.number().positive().optional(),
     inPlace: z.boolean().optional(),
     name: z.string().optional(),
+    notes: z.string().optional(),
     tags: z.array(z.string()).optional(),
     addTags: z.array(z.string()).optional(),
     removeTags: z.array(z.string()).optional(),
@@ -911,6 +936,8 @@ export const MotionHistory = z.object({
   version: z.literal(1).default(1),
   /** the motion as imported (or as it was when first edited) */
   original: Motion,
+  /** made by motion_edit { saveAs } from this motion (its edits are the steps) */
+  from: z.string().optional(),
   /** applied edits, oldest first */
   steps: z.array(MotionHistoryEntry).default([]),
   /** undone edits, the next to redo last; a new edit clears them */

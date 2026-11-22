@@ -60,7 +60,8 @@ function savedImages(files: string[]) {
 
 function imagesPlan(project: Project, asset: AssetRecord, op: PendingOp, files: string[]): Plan {
   const animation = op.target?.animation ?? DEFAULT_STAND_ANIMATION;
-  const images = savedImages(files);
+  // an edit's frame and mask went with the request: they're inputs, not results
+  const images = savedImages(files.filter(f => !path.basename(f).startsWith('input-')));
   const frame = op.target?.frame;
   const what =
     op.kind === 'rotation'
@@ -153,9 +154,48 @@ function framesPlan(project: Project, asset: AssetRecord, op: PendingOp, files: 
   };
 }
 
+/**
+ * A 3D model or a rig (QA round, 22 Nov 2026): a new generate_model used to
+ * replace the model, rig and all, and getting back meant pasting the record
+ * by hand. Replaced records are kept in asset.modelHistory; this puts one back,
+ * rig included, and keeps the current one there.
+ */
+function modelPlan(project: Project, asset: AssetRecord, op: PendingOp): Plan | undefined {
+  const file = op.kind === 'model' ? `models/${op.id}.glb` : `models/rig-${op.id}.glb`;
+  if (!fs.existsSync(path.join(project.assetDir(asset.id), file))) return undefined;
+  const records = [...(asset.modelHistory ?? [])].reverse();
+  if (asset.model) records.unshift(asset.model);
+  // the newest record that used it: the model as it was last (its rig, front and fit), or the model a rig was made for
+  let record = records.find(r => (op.kind === 'model' ? r.file === file : r.rig?.file === file));
+  // a model from before history was kept: its file, as it was first saved
+  if (!record && op.kind === 'model') record = { file, source: `${op.provider}:${op.model3d?.name ?? 'model'}`, fromHash: op.model3d?.fromHash, genId: op.id, front: { yaw: 0, source: 'default' } };
+  if (!record) return undefined;
+  const chosen = structuredClone(record);
+  const what = `3D model ${chosen.file}${chosen.rig ? ` with its rig ${chosen.rig.file}` : ''}`;
+  return {
+    what: [what],
+    animations: [],
+    restore: async () => {
+      const key = (m: NonNullable<AssetRecord['model']>) => `${m.file}|${m.rig?.file ?? ''}`;
+      project.replaceAsset(
+        asset.id,
+        a => {
+          const history = (a.modelHistory ?? []).filter(m => key(m) !== key(chosen));
+          if (a.model && key(a.model) !== key(chosen)) history.push(a.model);
+          a.modelHistory = history.slice(-10);
+          a.model = chosen;
+        },
+        'asset_revert'
+      );
+      return chosen.fit ? [] : ['It has no fit: run model_fit_view before rendering frames from it.'];
+    },
+  };
+}
+
 /** What this generation can restore; undefined when it left nothing in raw/ to go back to */
 function planFor(project: Project, asset: AssetRecord, op: PendingOp): Plan | undefined {
   if (op.target?.stage === 'candidates') return candidatesPlan(project, asset, op);
+  if (op.kind === 'model' || op.kind === 'rig') return modelPlan(project, asset, op);
   const files = pngsOf(project, asset.id, op.id);
   if (!files.length) return undefined;
   switch (op.kind) {
@@ -206,7 +246,7 @@ function planFor(project: Project, asset: AssetRecord, op: PendingOp): Plan | un
       };
     }
     default:
-      return undefined; // layers, depth, joints and 3D models aren't frames
+      return undefined; // layers, depth and joints aren't frames
   }
 }
 

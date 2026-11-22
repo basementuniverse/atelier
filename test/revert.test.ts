@@ -12,6 +12,7 @@ import { exportAsset } from '../src/export/export.js';
 import { blank, encode } from '../src/image/raw.js';
 import { fillRect, tempDir } from './helpers.js';
 import { fakeLudo } from './fakes.js';
+import { figurePng } from './helpers.js';
 import type { PendingOp } from '../src/core/db.js';
 
 function setup() {
@@ -129,10 +130,14 @@ describe('asset_revert', () => {
 
   it('restores one edited frame without touching the others', async () => {
     const { project, providers } = setup();
-    project.writeFrames('hero', 'raw', 'walk', 's', [await square(64, [10, 10, 200]), await square(64, [10, 200, 10])]);
+    // framed as the fake edits come back (a figure half the canvas), so the edit is put back on the frame
+    project.writeFrames('hero', 'raw', 'walk', 's', [await figurePng({ size: 32, canvas: 64, colour: [10, 10, 200] }), await figurePng({ size: 32, canvas: 64, colour: [10, 200, 10] })]);
     project.updateAsset('hero', { animations: { walk: { frames: 2, fps: 8 } } });
+    const before = rawOf(project, 'walk', 's');
     const edit = await editImage(project, providers, { assetId: 'hero', animation: 'walk', direction: 's', frame: 2, prompt: 'hat', timeoutSec: 5 });
+    expect(edit.warnings.join()).not.toMatch(/redrew the figure/);
     const edited = rawOf(project, 'walk', 's');
+    expect(edited[1].equals(before[1])).toBe(false);
     project.writeFrames('hero', 'raw', 'walk', 's', [await square(64, [200, 0, 0]), await square(64, [200, 200, 0])]);
     const r = await revertAsset(project, { assetId: 'hero', genId: edit.done[0] });
     expect(r.restored).toEqual(['walk/s frame 2']);

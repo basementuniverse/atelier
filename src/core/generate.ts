@@ -12,6 +12,7 @@ import {
   ensureAnimation,
   mergeResults,
   runOp,
+  saveSource,
   submitEach,
   workingSize,
   type OpResult,
@@ -177,8 +178,19 @@ export async function selectCandidate(
   const animation = opts.animation ?? set.target.animation ?? DEFAULT_STAND_ANIMATION;
   const direction = opts.direction ?? set.target.direction ?? primaryDirection(asset);
   if (!asset.directions.includes(direction)) throw new Error(`"${direction}" is not one of this asset's directions`);
-  const [written] = project.writeFrames(asset.id, 'raw', animation, direction, [fs.readFileSync(file)]);
-  ensureAnimation(project, asset.id, animation, 1);
+  // an edit's candidates replace the one frame it was made from, not the whole direction
+  const frame = (set.target as { frame?: number }).frame;
+  const existing = project.listFrameFiles(asset.id, 'raw', animation, direction);
+  let written: string;
+  if (frame !== undefined && existing.length > 1 && !opts.animation && !opts.direction) {
+    const frames = existing.map(f => fs.readFileSync(f));
+    frames[Math.min(frame, frames.length)] = fs.readFileSync(file);
+    written = project.writeFrames(asset.id, 'raw', animation, direction, frames)[Math.min(frame, frames.length - 1)];
+    ensureAnimation(project, asset.id, animation, frames.length);
+  } else {
+    [written] = project.writeFrames(asset.id, 'raw', animation, direction, [fs.readFileSync(file)]);
+    ensureAnimation(project, asset.id, animation, 1);
+  }
   await applyMirror(project, project.asset(asset.id), 'raw', animation);
   project.record({
     assetId: asset.id,
@@ -325,8 +337,10 @@ export async function editImage(
     painted = ` (paint-over, mask ${Math.round(p.coverage * 100)}%, grown ${p.grow}px)`;
     prompt = `${opts.prompt}\nThe image has rough paint strokes laid over the sprite in the editable area. Redraw that area cleanly in the sprite's own style, line work and shading, keeping the shapes, placement and colours the paint shows. Leave the rest of the sprite exactly as it is.`;
   }
+  const ourMask = mask;
   if (mask && provider instanceof OpenAIClient) mask = await openaiMask(image, mask);
   const n = Math.max(1, Math.min(4, opts.n ?? 1));
+  const original = fs.readFileSync(file);
   return runOp(project, providers, {
     asset,
     provider,
@@ -334,11 +348,17 @@ export async function editImage(
     kind: 'edit',
     target:
       n > 1
-        ? { stage: 'candidates', animation: opts.animation, direction: opts.direction }
+        ? { stage: 'candidates', animation: opts.animation, direction: opts.direction, frame: frame - 1 }
         : { stage: 'raw', animation: opts.animation, direction: opts.direction, frame: frame - 1 },
     timeoutSec: opts.timeoutSec ?? 180,
     estimate: provider instanceof OpenAIClient ? provider.estimate(n) : undefined,
     note: `${opts.animation}/${opts.direction}#${frame}${painted}: ${opts.prompt}`,
+    // the frame and mask go with the request, so the result can be put back on the frame (and reverted the same way)
+    extra: { edit: { masked: !!ourMask } },
+    onSubmitted: (_sub, genId) => {
+      saveSource(project, asset.id, genId, 'input-frame.png', original);
+      if (ourMask) saveSource(project, asset.id, genId, 'input-mask.png', ourMask);
+    },
     submit: () =>
       provider.editImage!({
         image,

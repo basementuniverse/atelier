@@ -774,6 +774,22 @@ function RigCard({ d }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState();
   const [tick, setTick] = useState(0);
+  const [front, setFront] = useState(rig.front?.yaw ?? 0);
+  const [saved, setSaved] = useState(rig.front);
+  const [rev, setRev] = useState(0);
+  const saveFront = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const r = await api(`assets/${encodeURIComponent(d.asset.id)}/model`, { method: 'POST', body: { rigFront: { yaw: front } } });
+      setSaved(r.model?.rig?.front ?? { yaw: front, source: 'human' });
+      setRev(x => x + 1);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
   useEffect(() => {
     if (!rig.humanoid) return;
     api('motions').then(r => {
@@ -796,7 +812,7 @@ function RigCard({ d }) {
     return () => {
       live = false;
     };
-  }, [what, dir]);
+  }, [what, dir, rev]);
   useEffect(() => {
     if (!shots) return;
     const t = setInterval(() => setTick(x => x + 1), 1000 / Math.min(24, shots.fps || 10));
@@ -805,6 +821,11 @@ function RigCard({ d }) {
   return html`<div class="card stack">
     <strong>Rig</strong>
     <span class="muted">${rig.source}, ${rig.joints} joints, ${rig.type}${rig.humanoid ? ': library motions play on it' : ': play its clips'}</span>
+    <div class="row" title="The rigged mesh is turned by its own front, not the model's: riggers hand back their own mesh">
+      Rig front <input type="number" style="width:70px" step="90" value=${front} onInput=${e => setFront(Number(e.target.value))} />°
+      <span class="muted">${saved ? (saved.source === 'human' ? 'set by hand' : 'measured') : 'measured when first shown'}</span>
+      <button disabled=${busy || front === (saved?.yaw ?? 0)} onClick=${saveFront}>Save</button>
+    </div>
     <div class="row">
       <select value=${what} onChange=${e => setWhat(e.target.value)}>
         ${rig.clips.length > 0 && html`<optgroup label="Its clips">${rig.clips.map(c => html`<option value=${`clip:${c.name}`}>${c.name}</option>`)}</optgroup>`}

@@ -167,7 +167,7 @@ Use `directions: "side"` (`left`, `right`, with `right` flipped by default). Eve
 | --- | --- |
 | Small specks or a sliver under the feet | "clean the strays on `hero`" (`clean_strays`; `dryRun` first if the character has sparkles or thrown objects) |
 | One frame is wrong | "edit `walk` facing `w`, frame 3: **<what to change>**" (`edit_image`) |
-| Only part of a frame should change | "let me paint a mask on `hero` `stand` `s`, then edit only that area: **<change>**" (`human_mask` → `edit_image { mask }`, OpenAI or Ludo) |
+| Only part of a frame should change | "let me paint a mask on `hero` `stand` `s`, then edit only that area: **<change>**" (`human_mask` → `edit_image { mask }`, OpenAI or Ludo). Only the masked area is taken from the result, so the rest stays exactly as it was. If the provider redrew the whole figure (OpenAI treats a mask as a hint: seen live, a taller, thinner figure with a smaller head), the frame isn't changed and the edit is kept as a candidate to look at |
 | Easier to paint than to say | Paint roughly over the frame in the web app (Paint, on the asset page) and queue it: Claude redraws it cleanly with `edit_image { paintover }`. See [the task queue](9-tasks.md#recipe-show-what-you-mean-on-the-frames) |
 | Hard to say which part | "ask me to point at what's wrong on `hero`" (`human_annotate`) |
 | Wrong design | Regenerate with `extraPrompt`, or a new `seed` |

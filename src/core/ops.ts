@@ -4,7 +4,7 @@ import { Project, type FrameStage } from './project.js';
 import { refreshNormals } from './normals.js';
 import { pixelateFrames, pixelatePalette } from './pixelate.js';
 import type { AnimationSpec, AssetRecord, Body, Motion, PixelLabProportions } from './schema.js';
-import { useMotion } from './motions.js';
+import { checkSeam, motionSeconds, useMotion } from './motions.js';
 import { bodyOf } from './motion3d.js';
 import { encodeVideo, mannequinFrames } from './mannequin.js';
 import { cameraPitch } from './rig.js';
@@ -215,16 +215,18 @@ export type TransferMotionOptions = {
   preset?: string;
   /** or the URL of a clip to copy */
   video?: string;
-  /** or a 3D motion (Phase 8): played by a mannequin with the character's body, at each direction's view, as that direction's video */
+  /** or a 3D motion (Phase 8): the character's rigged model plays it if it has one, else a mannequin with the character's body, at each direction's view, as that direction's video */
   motion?: string;
-  /** the mannequin video's format: mp4 (needs ffmpeg) or gif; default mp4 when ffmpeg is installed */
+  /** the guide video's format: mp4 (needs ffmpeg) or gif; default mp4 when ffmpeg is installed */
   videoFormat?: 'mp4' | 'gif';
   /** Phase 9: a direction's video frames from elsewhere (the character's own rigged model), and the action to record */
-  framesFor?: (direction: string) => Promise<{ frames: Buffer[]; fps: number }>;
+  framesFor?: (direction: string) => Promise<{ frames: Buffer[]; fps: number; seconds?: number }>;
+  /** one cycle of the guide, seconds, when it loops: to check that the frames hold a whole number of cycles */
+  cycleSeconds?: number;
   label?: string;
   directions?: string[];
   frames?: number;
-  /** seconds; default the preset's own length, so its timing is kept */
+  /** seconds; default the preset's own length, or the guide video's, so its timing is kept */
   duration?: number;
   /** the still pose to start from (default 'stand') */
   fromAnimation?: string;
@@ -234,6 +236,12 @@ export type TransferMotionOptions = {
   model?: string;
   perspective?: LudoViewPerspective;
   timeoutSec?: number;
+  /** a mannequin with a typical (adult) body for a character drawn otherwise: refused unless confirmed */
+  confirmTypicalBody?: boolean;
+  /** a 3D loop whose seam jumps more than 1.5 steps is refused unless this is set */
+  acceptSeam?: boolean;
+  /** after import, compare each direction's figure with its still, and redraw the ones whose head came back small (within the budget) */
+  qa?: { minHeadRatio?: number; retries?: number };
 };
 
 /** Ludo's durations go in half seconds from 1 to 5 */
@@ -262,9 +270,28 @@ export async function animateTransferMotion(project: Project, providers: Provide
     const close = presets.filter(p => p.id.includes(opts.preset!.split('_')[0])).slice(0, 8).map(p => p.id);
     throw new Error(`No preset "${opts.preset}".${close.length ? ` Close: ${close.join(', ')}.` : ''} motion_presets lists them.`);
   }
+  const warnings: string[] = [];
+  let framesFor = opts.framesFor;
+  let cycleSeconds = opts.cycleSeconds;
+  let label = opts.label;
+  let motion3d: Motion | undefined;
+  if (opts.motion) {
+    motion3d = useMotion(project, opts.motion);
+    // before anything is paid for: a loop that jumps at its seam
+    const seam = checkSeam(motion3d, { paid: true, accept: opts.acceptSeam });
+    if (seam) warnings.push(seam);
+    if (asset.model?.rig?.humanoid) {
+      // the character's own rigged model is a far better guide than a mannequin (QA: a typical body made a chibi walk tall and thin)
+      const { performanceOf, performanceFrames } = await import('./rigmodel.js');
+      const perf = performanceOf(project, asset, { motion: opts.motion });
+      framesFor = direction => performanceFrames(project, asset, perf, direction);
+      cycleSeconds = perf.loop ? perf.seconds : undefined;
+      label ??= `model:motion:${perf.id}`;
+      warnings.push(`Guided by ${asset.id}'s own rigged model playing ${opts.motion} (as animate_from_model { output: 'video' } does), not a mannequin.`);
+    } else if (motion3d.loop) cycleSeconds = motionSeconds(motion3d);
+  }
   const from = opts.fromAnimation ?? DEFAULT_STAND_ANIMATION;
   const dirs = directionsToGenerate(asset, opts.directions);
-  const warnings: string[] = [];
   const sources: { dir: string; providerDir: string; view: string; image: Buffer }[] = [];
   for (const d of dirs) {
     const file = project.listFrameFiles(asset.id, 'raw', from, d)[0];
@@ -275,42 +302,56 @@ export async function animateTransferMotion(project: Project, providers: Provide
     sources.push({ dir: d, providerDir, view: LUDO_VIEW[providerDir], image });
   }
   const style = project.styleGuide();
-  // a 3D motion: a mannequin video per direction, with the character's body
-  const videos = new Map<string, { url: string; data: Buffer; ext: string }>();
-  let motion3d: Motion | undefined;
-  if (opts.framesFor) {
+  // a 3D motion: a guide video per direction, of the character's own model or of a mannequin with its body
+  const videos = new Map<string, { url: string; data: Buffer; ext: string; seconds: number }>();
+  if (framesFor) {
     for (const s of sources) {
-      const { frames: shots, fps } = await opts.framesFor(s.dir);
+      const { frames: shots, fps } = await framesFor(s.dir);
       const video = await encodeVideo(shots, fps, { format: opts.videoFormat });
-      videos.set(s.dir, { url: `data:${video.mime};base64,${video.data.toString('base64')}`, data: video.data, ext: video.ext });
+      videos.set(s.dir, { url: `data:${video.mime};base64,${video.data.toString('base64')}`, data: video.data, ext: video.ext, seconds: shots.length / fps });
     }
-    warnings.push(`Sent ${[...videos.values()][0]?.ext.toUpperCase()} videos of the character's own model as data URLs: whether Ludo takes that (format, size, length) is untested.`);
-  }
-  if (opts.motion) {
-    motion3d = useMotion(project, opts.motion);
+  } else if (motion3d) {
     let body: Body | undefined;
     try {
       body = bodyOf(project, asset, cameraPitch(project));
     } catch {
+      // QA: a chibi walked with an adult's limbs, and this used to be a warning in a long result
+      const still = project.listFrameFiles(asset.id, 'raw', from, dirs.includes('s') ? 's' : dirs[0])[0];
+      const { measureFigure } = await import('./qa.js');
+      const m = still ? measureFigure(await decode(still)) : undefined;
+      const crown = m ? m.crown / m.height : 0;
+      if (crown > TYPICAL_CROWN_SHARE && !opts.confirmTypicalBody) {
+        throw new Error(
+          `${asset.id} has no rest poses or body, so the mannequin would have a typical adult's, and its head is far bigger than one's (the top of its head is ${Math.round(crown * 100)}% of its height across; an adult's is about 8%): Ludo would draw it with adult proportions, tall and thin. Give it a rigged model (generate_model, rig_model, then animate_from_model { output: 'video' }), or rest poses (skeleton_estimate, or body_estimate), or pass confirmTypicalBody: true. For a big head, motion_edit { neutralise: { neck: 0, head: 0.5 } } also takes out the walk's constant nod.`
+        );
+      }
       warnings.push('No rest poses, so the mannequin has a typical body. skeleton_estimate (or body_estimate) first fits it to the character.');
     }
     for (const s of sources) {
       const { frames: shots, fps } = await mannequinFrames(motion3d, body, s.dir, { pitch: cameraPitch(project) });
       const video = await encodeVideo(shots, fps, { format: opts.videoFormat });
-      videos.set(s.dir, { url: `data:${video.mime};base64,${video.data.toString('base64')}`, data: video.data, ext: video.ext });
+      videos.set(s.dir, { url: `data:${video.mime};base64,${video.data.toString('base64')}`, data: video.data, ext: video.ext, seconds: shots.length / fps });
     }
-    warnings.push(`Sent ${[...videos.values()][0]?.ext.toUpperCase()} videos of a mannequin as data URLs: whether Ludo takes that (format, size, length) is untested. If it refuses, host the video and pass its URL as video.`);
   }
   const mode = opts.mode ?? asset.animations[opts.animation]?.mode ?? (motion3d ? (motion3d.loop ? 'repeat' : 'play-once-and-stop') : 'repeat');
-  const duration = opts.duration ?? (preset ? ludoDuration(preset.duration) : motion3d ? ludoDuration((motion3d.frames - (motion3d.loop ? 0 : 1)) / motion3d.fps) : undefined);
+  // Ludo draws its own default (about 2 s) unless told, looping a shorter guide: one 1 s cycle came back as two (QA round)
+  const guideSeconds = videos.size ? [...videos.values()][0].seconds : undefined;
+  const duration = opts.duration ?? (preset ? ludoDuration(preset.duration) : guideSeconds !== undefined ? ludoDuration(guideSeconds) : undefined);
   const frames = opts.frames ?? 16;
+  if (cycleSeconds && duration) {
+    const cycles = duration / cycleSeconds;
+    const whole = Math.max(1, Math.round(cycles));
+    if (Math.abs(cycles - whole) > 0.12) {
+      warnings.push(`Ludo draws ${duration} s (its lengths go in half seconds from 1 to 5), which is ${Math.round(cycles * 100) / 100} cycles of a ${Math.round(cycleSeconds * 100) / 100} s loop, so the ${frames} frames won't loop cleanly. motion_edit { duration: ${ludoDuration(cycleSeconds * whole) / whole} } makes one cycle fit, or pass duration.`);
+    } else if (whole > 1) warnings.push(`${duration} s holds ${whole} cycles of the loop, so the ${frames} frames hold ${whole} cycles too. For one cycle per sprite loop, motion_edit { duration: ${duration} } stretches one cycle to fill it.`);
+  }
   project.updateAsset(asset.id, {
     animations: {
       [opts.animation]: {
         frames: asset.animations[opts.animation]?.frames ?? frames,
         fps: opts.fps ?? asset.animations[opts.animation]?.fps ?? 12,
         mode,
-        action: opts.label ?? (opts.preset ? `preset:${opts.preset}` : opts.motion ? `motion:${opts.motion}` : `video:${opts.video}`),
+        action: label ?? (opts.preset ? `preset:${opts.preset}` : opts.motion ? `motion:${opts.motion}` : `video:${opts.video}`),
       },
     },
   });
@@ -320,7 +361,7 @@ export async function animateTransferMotion(project: Project, providers: Provide
     op: 'animate_transfer_motion',
     kind: 'animation',
     timeoutSec: opts.timeoutSec ?? 300,
-    note: `${opts.animation}: ${opts.label ?? opts.preset ?? (opts.motion ? `motion ${opts.motion}` : opts.video)} (${dirs.join(', ')})`,
+    note: `${opts.animation}: ${label ?? opts.preset ?? (opts.motion ? `motion ${opts.motion}` : opts.video)} (${dirs.join(', ')})${duration ? `, ${duration} s` : ''}`,
     onSubmitted: (_sub, genId) => {
       for (const [dir, v] of videos) saveSource(project, asset.id, genId, `video-${dir}.${v.ext}`, v.data);
     },
@@ -349,7 +390,59 @@ export async function animateTransferMotion(project: Project, providers: Provide
         s => s.dir
       ),
   });
-  return { ...r, warnings: [...warnings, ...r.warnings] };
+  const result = { ...r, warnings: [...warnings, ...r.warnings] };
+  if (!opts.qa || !r.done.length || r.pending.length) return result;
+  return redrawSmallHeads(project, providers, { ...opts, framesFor, cycleSeconds, label, motion: framesFor ? undefined : opts.motion }, dirs, from, result);
+}
+
+/** Above this, the top 12% of a figure is far wider than an adult's (about 8% of its height): a big-headed build */
+const TYPICAL_CROWN_SHARE = 0.16;
+
+/**
+ * animate_* { qa }: measure each direction's raw frames against its still,
+ * and send the ones whose head came back small again, keeping whichever of
+ * the two drawings is closer to the still. Paid redraws go through the budget
+ * like any other.
+ */
+async function redrawSmallHeads(project: Project, providers: Providers, opts: TransferMotionOptions, dirs: string[], from: string, result: OpResult): Promise<OpResult> {
+  const { qaProportions, headThreshold } = await import('./qa.js');
+  const min = opts.qa?.minHeadRatio;
+  const retries = opts.qa?.retries ?? 1;
+  const measure = async () => new Map((await qaProportions(project, project.asset(opts.assetId), opts.animation, { stage: 'raw', against: from, directions: dirs, minHeadRatio: min })).map(p => [p.direction, p]));
+  const before = await measure();
+  const small = dirs.filter(d => before.has(d) && before.get(d)!.head < headThreshold(d, min));
+  const lines = [...before.values()].map(p => `${p.direction} ${p.head}`);
+  const warnings = [...result.warnings];
+  if (lines.length) warnings.push(`Head width against the still: ${lines.join(', ')}${small.length ? ` (small: ${small.join(', ')})` : ''}.`);
+  if (!small.length || retries <= 0) {
+    if (small.length) warnings.push(`${small.join(', ')} came back with a small head and no retries are left: redraw ${small.length > 1 ? 'them' : 'it'} (directions: [${small.map(d => `"${d}"`).join(', ')}]).`);
+    return { ...result, warnings };
+  }
+  const kept = new Map(small.map(d => [d, project.listFrameFiles(opts.assetId, 'raw', opts.animation, d).map(f => fs.readFileSync(f))]));
+  let again: OpResult;
+  try {
+    again = await animateTransferMotion(project, providers, { ...opts, directions: small, qa: undefined });
+  } catch (e) {
+    warnings.push(`Redrawing ${small.join(', ')} failed: ${e instanceof Error ? e.message : e}`);
+    return { ...result, warnings };
+  }
+  if (again.pending.length) {
+    warnings.push(`The redraw of ${small.join(', ')} is still running: job_wait collects it, then qa_report compares the heads again.`);
+    return mergeResults(result.assetId, [{ ...result, warnings }, again]);
+  }
+  const after = await measure();
+  const restored: string[] = [];
+  for (const d of small) {
+    if ((after.get(d)?.head ?? 0) >= (before.get(d)?.head ?? 0)) continue;
+    project.writeFrames(opts.assetId, 'raw', opts.animation, d, kept.get(d)!);
+    restored.push(d);
+  }
+  if (restored.length) await applyMirror(project, project.asset(opts.assetId), 'raw', opts.animation);
+  warnings.push(`Redrew ${small.join(', ')}: head now ${small.map(d => `${d} ${after.get(d)?.head ?? '?'}`).join(', ')}${restored.length ? `; kept the first drawing of ${restored.join(', ')}, which was closer` : ''}.`);
+  const next = mergeResults(result.assetId, [{ ...result, warnings }, again]);
+  const still = small.filter(d => Math.max(after.get(d)?.head ?? 0, before.get(d)?.head ?? 0) < headThreshold(d, min));
+  if (still.length && retries > 1) return redrawSmallHeads(project, providers, { ...opts, qa: { ...opts.qa, retries: retries - 1 } }, still, from, next);
+  return next;
 }
 
 async function animatePixelLab(project: Project, providers: Providers, asset: AssetRecord, opts: AnimateOptions): Promise<OpResult> {
@@ -681,7 +774,7 @@ export const depthWarning = (missing: number) =>
 
 export async function normaliseAsset(
   project: Project,
-  opts: { assetId: string; animation?: string; align?: 'set' | 'frame'; tolerance?: number }
+  opts: { assetId: string; animation?: string; align?: 'set' | 'frame'; tolerance?: number; directions?: string[] }
 ): Promise<NormaliseResult[]> {
   const asset = project.asset(opts.assetId);
   const style = project.styleGuide();
@@ -697,10 +790,13 @@ export async function normaliseAsset(
     const derived = asset.animations[anim]?.derived;
     if (!dirs && derived) throw new Error(`"${anim}" is variant "${derived.variant}" of "${derived.from}": normalise "${derived.from}" instead`);
     if (!dirs) throw new Error(`No raw frames for animation "${anim}"`);
+    // only these (and the directions flipped from them), when asked: the rest keep their normalised frames
+    const only = opts.directions ? new Set(opts.directions.map(d => asset.mirror[d] ?? d)) : undefined;
     for (const dir of asset.directions) {
       const files = dirs[dir];
       const mirrorSource = asset.mirror[dir];
       if (mirrorSource && dirs[mirrorSource]) continue; // produced by mirroring below
+      if (only && !only.has(dir)) continue;
       if (!files) continue;
       const { frames, report } = await normaliseFrames(
         files.map(f => fs.readFileSync(f)),
@@ -733,6 +829,7 @@ export async function normaliseAsset(
       results.push({ animation: anim, direction: dir, frames: frames.length, report, palette: paletteResult });
     }
     for (const target of await applyMirror(project, asset, 'frames', anim)) {
+      if (only && !only.has(asset.mirror[target])) continue;
       results.push({
         animation: anim,
         direction: target,
@@ -805,7 +902,7 @@ export async function cleanStrays(
 
 export async function assetContactSheet(
   project: Project,
-  opts: { assetId: string; stage?: FrameStage; animation?: string; maxWidth?: number }
+  opts: { assetId: string; stage?: FrameStage; animation?: string; maxWidth?: number; directions?: string[] }
 ): Promise<Buffer> {
   const asset = project.asset(opts.assetId);
   const stage = opts.stage ?? 'frames';
@@ -823,7 +920,8 @@ export async function assetContactSheet(
   }
   for (const anim of asset.kind === 'tileset' ? [] : Object.keys(onDisk)) {
     if (opts.animation && anim !== opts.animation) continue;
-    const dirs = asset.directions.filter(d => onDisk[anim][d]);
+    const dirs = asset.directions.filter(d => onDisk[anim][d] && (!opts.directions || opts.directions.includes(d)));
+    if (!dirs.length) continue;
     if (dirs.every(d => onDisk[anim][d].length === 1)) {
       // single-frame poses: all directions on one row
       rows.push({

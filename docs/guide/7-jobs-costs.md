@@ -92,7 +92,7 @@ The full troubleshooting table is in [SETUP.md](../SETUP.md#troubleshooting).
 
 `asset_revert` without a `genId` lists what can be restored. With one, it puts those images back in `raw/`, for free, with no call to a provider, and normalises them again. The ids are also on the web app's History page.
 
-- **It restores what that generation made,** not the whole asset: a still, a set of rotations, one animation, one edited frame or a tileset. An asset drawn on Ludo or OpenAI has separate generations for its first still and its rotations.
+- **It restores what that generation made,** not the whole asset: a still, a set of rotations, one animation, one edited frame, a tileset, or a 3D model (with the rig, front and fit it had) or a rig. A new model or rig keeps the one it replaced in the asset's `modelHistory`, so either can come back. An asset drawn on Ludo or OpenAI has separate generations for its first still and its rotations.
 - **Candidates need a number:** say which one of the set you want (`index`).
 - **Your current recipes still apply.** Effects, pixelate and the palette go on what comes back, and the frames are fitted to the asset's canvas as it is now.
 - **Local work on those frames goes.** `import_frames`, `clean_strays` and `animate_retime` aren't generations, so `sources/` doesn't hold their results. The result says when it undid one, and you can run it again.
