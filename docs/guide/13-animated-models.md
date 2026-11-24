@@ -54,8 +54,10 @@ Rendered frames look 3D. To keep a painted or pixel-art look, the motion can gui
   - **`prompt`**: Ludo keeps the still's pose unless told: a carry-walk from an arms-down still came back walking with the arms at the sides, in every direction. Say where the arms are: "both forearms held out in front at waist height as if carrying a box, hands empty".
   - **`fromAnimation`**: a still already in the motion's pose to start from. `generate_rotation { method: 'model', animation: 'carry-pose', model: { motion: 'carry-walk', at: 0, output: 'redraw' } }` repaints the rig's posed render in the still's style for that.
   - **`duration`**, **`model`** (`forge`, `forge-pixel`, `hydra`) and **`frames`** (the most Ludo returns).
-  - **`qa: { retries: 1 }`**: each direction's head is compared with its still's when the frames come back, and the small ones are drawn again. Ludo pulls figures towards its own proportions unpredictably (0.77 of the still's head width in one run, 0.93 in the next, from the same inputs).
-  - When the motion holds the hands forward (a carry), the side views are checked for anything drawn at the hands, which catches arms drawn down.
+  - **`fitDuration: true`**: each of Ludo's models draws only some lengths. `hydra`, the one for videos, takes 3–5 s in half seconds; `forge` 1–5 s. A walk cycle is often shorter than 3 s, and a length the model would refuse is stopped before anything is sent, naming both fixes: stretch the motion (`motion_edit { duration: 3, saveAs }`), or pass `fitDuration`, which plays the guide slowed to the nearest length the model takes, for this call only. The motion itself isn't changed.
+  - **`qa: { minHeadRatio, maxSeam, retries }`**: when the frames come back, each direction's head is compared with its still's, and its loop's seam with its steps (as `qa_walk_cycle` measures it; `maxSeam` defaults to 1.75 typical steps). Failures are drawn again in the same call, with a prompt saying what to keep: the head size and proportions, the facing for directions seen from behind, a seamless loop. Whichever drawing is closer is kept. Ludo pulls figures towards its own proportions unpredictably (0.77 of the still's head width in one run, 0.93 in the next, from the same inputs); the proportion clause took back views from 0.77 to 0.87–0.89 by hand.
+  - The animation's **contacts** come from the motion, on the frames Ludo returned.
+  - When the motion holds the hands forward (a carry), the side views are checked for anything drawn at the hands, which catches arms drawn down, and the front and back views for a figure reaching out further on one side at the hands' height, which catches one arm held out sideways.
 - **`output: 'keypoints'`** (PixelLab, humanoid motions): the rig's joints become the poses `animate_from_skeleton` sends PixelLab, with the character's body measured from the rig.
 
 ## The Model page
@@ -73,4 +75,7 @@ The **Rig** card shows the rig (who rigged it, how many joints, whether it's a h
 | The rig faces the wrong way (the face in the e row) | Its front is its own: set `model.rig.front` by hand (Rig card, or `asset_update`). |
 | A carry came back with the arms down | Pass `prompt` saying where the arms are, or start from a still in the pose (`fromAnimation`). `qa_report` flags it. |
 | A direction came back with a small head | Redraw just it (`directions: ['w']`), or pass `qa: { retries: 1 }`; `qa_walk_cycle` and `qa_report` give each direction's head against its stand. |
+| "hydra draws 3–5 s … would be refused" | The loop is shorter than the model takes: `fitDuration: true`, or `motion_edit { duration: 3, saveAs }`. Nothing was sent. |
+| A loop jumps at its seam | Pass `qa: { maxSeam: 1.75, retries: 1 }` to redraw it in the same call; `qa_walk_cycle` reports each direction's seam. |
+| One arm held out sideways in a front view | Say where both hands are: `prompt: "BOTH hands together in front of the tummy; neither arm reaches out to the side"`. |
 | A clip moves the wrong joints | Clips play by joint name: one made for an older rig won't fit a new one. Add it again. |

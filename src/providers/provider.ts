@@ -217,6 +217,8 @@ export interface Provider {
   transferMotion?(req: TransferMotionRequest): Promise<Submitted>;
   /** the named motions transferMotion takes; free */
   motionPresets?(): Promise<MotionPreset[]>;
+  /** the model a transferMotion request would use and the lengths (s) it takes, when the provider limits them */
+  transferDurations?(req: Pick<TransferMotionRequest, 'model' | 'pixel' | 'video' | 'preset'>): { model: string; durations: number[] } | undefined;
   /** one result image per layer, in the model's own order, which isn't background first */
   decomposeLayers?(req: LayersRequest): Promise<Submitted>;
   estimateDepth?(req: DepthRequest): Promise<Submitted>;

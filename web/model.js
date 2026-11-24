@@ -658,7 +658,7 @@ export function ModelPage({ assetId, request, onSubmitted }) {
       <span class="muted">${rec ? `${rec.source} · ${rec.file}` : 'no model yet'}</span>
     </div>`}
     <p class="muted" style="margin-top:0">
-      The game's camera looks down ${d.view.pitch}° (${d.view.mode}). Everything here is free and saved at once; renders and fits are the same pixels the tools make.
+      ${assetId}'s camera looks down ${d.view.pitch}° (${d.view.mode}), from ${d.camera?.source === 'asset' ? 'its own camera (asset.view)' : d.camera?.source === 'kind' ? `the camera for ${d.camera.kind} assets (style.views.byKind.${d.camera.kind})` : "the game's default camera (style.views.default)"}${d.camera?.pitchFrom === 'projection' ? ', its pitch from the projection' : ''}. Everything here is free and saved at once; renders and fits are the same pixels the tools make.
     </p>
     ${message && html`<div class="notice">${message}</div>`}
     ${error && html`<p class="error-box">${error}</p>`}

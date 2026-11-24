@@ -14,6 +14,8 @@ import { blank, decode, encode } from '../src/image/raw.js';
 import { fakeOpenAI } from './fakes.js';
 import { fillRect, tempDir } from './helpers.js';
 import { houseGlb } from './render3d.test.js';
+import { writeGlb } from '../web/render/gltf.js';
+import { primitiveMeshes } from '../web/render/primitives.js';
 
 type Call = { method: string; url: string; body?: unknown };
 
@@ -53,7 +55,7 @@ function fakeFal(opts: { glb?: Uint8Array; fail?: boolean } = {}) {
 }
 
 /** A project with a 'house' asset whose s still is the house model drawn at a known view */
-async function setup(opts: { render?: 'pixel' | 'painted' | 'prerendered-3d'; pitch?: number; yaw?: number; scale?: number; mirror?: 'flip' | 'generate' } = {}) {
+async function setup(opts: { render?: 'pixel' | 'painted' | 'prerendered-3d'; pitch?: number; yaw?: number; scale?: number; mirror?: 'flip' | 'generate'; glb?: Uint8Array } = {}) {
   const root = tempDir();
   const project = new Project(root);
   project.init({ name: 'models', render: opts.render ?? 'prerendered-3d', mirror: opts.mirror });
@@ -61,7 +63,7 @@ async function setup(opts: { render?: 'pixel' | 'painted' | 'prerendered-3d'; pi
   project.createAsset({ id: 'house', description: 'a small grey house', kind: 'prop', canvas: { width: 64, height: 64 }, pivot: { x: 32, y: 44 }, baselineY: 44, directions: '8' });
   const asset = project.asset('house');
   const file = path.join(root, 'house.glb');
-  fs.writeFileSync(file, houseGlb());
+  fs.writeFileSync(file, opts.glb ?? houseGlb());
   const model = await loadModel(file);
   const r = renderView(model, { pitch: opts.pitch ?? 35, yaw: opts.yaw ?? 15, mode: 'orthographic', fov: 30 }, assetFrame(project, asset, opts.scale ?? 18), { passes: ['colour'], supersample: 2 });
   project.writeFrames('house', 'raw', 'stand', 's', [await passPng(r.colour!)]);
@@ -155,6 +157,49 @@ describe('model_fit_view', () => {
     expect(r.front.yaw).toBe(90);
     expect(Math.abs(r.fit.yaw - 5)).toBeLessThanOrEqual(2.5);
     expect(r.fit.pitch).toBe(30);
+  });
+});
+
+describe('a camera per kind of asset (Phase 11)', () => {
+  it("renders a prop at its kind's pitch, and an asset's own view over that", async () => {
+    const { project } = await setup({ pitch: 55, yaw: 0 });
+    const { client } = fakeFal();
+    await generateModel(project, Providers.of({ fal: client }), { assetId: 'house', timeoutSec: 5 });
+    expect((await renderModelImages(project, { assetId: 'house', direction: 's', size: 32 })).view.pitch).toBe(30);
+    project.updateStyleGuide({ views: { byKind: { prop: { pitch: 55 } } } });
+    expect((await renderModelImages(project, { assetId: 'house', direction: 's', size: 32 })).view.pitch).toBe(55);
+    project.updateAsset('house', { view: { pitch: 40 } });
+    expect((await renderModelImages(project, { assetId: 'house', direction: 's', size: 32 })).view.pitch).toBe(40);
+  });
+
+  it('says when a fitted pitch is far from the camera, and proposes the kind whose camera it matches', async () => {
+    const { project } = await setup({ pitch: 55, yaw: 0, scale: 16 });
+    const { client } = fakeFal();
+    await generateModel(project, Providers.of({ fal: client }), { assetId: 'house', timeoutSec: 5 });
+    let r = await fitModelView(project, { assetId: 'house' });
+    expect(Math.abs(r.fit.pitch - 55)).toBeLessThanOrEqual(2.5);
+    expect(r.warnings.join(' ')).toMatch(/game's default camera.*byKind: \{ prop: \{ pitch: 5\d \} \}/);
+    project.updateStyleGuide({ views: { byKind: { object: { pitch: 55 } } } });
+    r = await fitModelView(project, { assetId: 'house' });
+    expect(r.warnings.join(' ')).toMatch(/camera for object assets \(55°\).*asset_update \{ kind: 'object' \}/);
+    project.updateAsset('house', { kind: 'object' });
+    r = await fitModelView(project, { assetId: 'house' });
+    expect(r.warnings.join(' ')).not.toMatch(/drawn from/);
+  });
+
+  it('searches the whole turn when the ±30° round a hand-set front overlaps under half', async () => {
+    // a long low car, drawn side-on, with its front set by hand as if it faced the camera (the review's car)
+    // two posts, a tall one and a short one, far apart along the car's length: side-on they're two shapes, end-on one
+    const car = writeGlb({ meshes: primitiveMeshes([{ type: 'box', position: [0, 0.75, 1.6], size: [0.5, 1.5, 0.5], colour: '#c03030' }, { type: 'box', position: [0, 0.3, -1.6], size: [0.5, 0.6, 0.5], colour: '#3050c0' }, { type: 'box', position: [0, 0.05, 0], size: [0.1, 0.1, 3.7], colour: '#303030' }]) });
+    const { project } = await setup({ pitch: 10, yaw: 90, scale: 12, glb: car });
+    const { client } = fakeFal({ glb: car });
+    await generateModel(project, Providers.of({ fal: client }), { assetId: 'house', timeoutSec: 5 });
+    project.updateAsset('house', { model: { front: { yaw: 0, source: 'human' } } });
+    const r = await fitModelView(project, { assetId: 'house', pitch: 10 });
+    expect(r.warnings.join(' ')).toMatch(/±30° round the front only reached \d+% overlap, so the whole turn was searched too/);
+    expect(r.front).toMatchObject({ yaw: 0, source: 'human' });
+    expect(r.fit.iou).toBeGreaterThan(0.85);
+    expect(Math.abs(Math.abs(r.fit.yaw) - 90)).toBeLessThanOrEqual(12);
   });
 });
 

@@ -151,6 +151,29 @@ const KIND_TO_IMAGE_TYPE: Record<NonNullable<ImageRequest['kind']>, string> = {
 /** Frame counts Ludo's animate endpoints accept (square grids) */
 const LUDO_FRAMES = [4, 9, 16, 25, 36, 49, 64];
 
+const halfSeconds = (from: number, to: number) => Array.from({ length: Math.round((to - from) * 2) + 1 }, (_, i) => from + i / 2);
+
+/**
+ * The lengths (s) each of Ludo's animation models draws. Seen live (QA 7.1):
+ * hydra refuses 2 with "Valid durations: 3, 3.5, 4, 4.5, 5"; forge takes 1–5.
+ */
+export const LUDO_DURATIONS: Record<string, number[]> = {
+  forge: halfSeconds(1, 5),
+  'forge-pixel': halfSeconds(1, 5),
+  hydra: halfSeconds(3, 5),
+};
+
+/** The model a transfer-motion request goes to: forge for presets, hydra for a video of your own, forge-pixel for pixel art */
+export function ludoTransferModel(req: Pick<TransferMotionRequest, 'model' | 'pixel' | 'video'>): string {
+  // forge is the model tuned for presets; it often fails to follow a video of your own
+  return req.model ?? (req.pixel ? 'forge-pixel' : req.video ? 'hydra' : 'forge');
+}
+
+/** The valid length nearest to `seconds` for a model (half seconds 1–5 for one not in the table) */
+export function nearestDuration(durations: number[], seconds: number): number {
+  return durations.reduce((best, d) => (Math.abs(d - seconds) < Math.abs(best - seconds) - 1e-9 ? d : best), durations[0]);
+}
+
 /**
  * GET /assets/account: credits { available, plan_credits, used, extra, resets_at (unix s) }.
  * available = plan_credits − used + extra, so the total is available + used.
@@ -550,11 +573,15 @@ export class LudoClient implements Provider {
       frame_size: 0,
       crop: false,
       loop: req.loop ?? true,
-      // forge is the model tuned for presets; it often fails to follow a video of your own
-      model: req.model ?? (req.pixel ? 'forge-pixel' : req.video ? 'hydra' : 'forge'),
+      model: ludoTransferModel(req),
       duration: req.duration,
       prompt: req.prompt,
     });
+  }
+
+  transferDurations(req: Pick<TransferMotionRequest, 'model' | 'pixel' | 'video'>): { model: string; durations: number[] } {
+    const model = ludoTransferModel(req);
+    return { model, durations: LUDO_DURATIONS[model] ?? halfSeconds(1, 5) };
   }
 
   transferMotion(req: TransferMotionRequest): Promise<Submitted> {

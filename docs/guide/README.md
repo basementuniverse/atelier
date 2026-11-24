@@ -79,7 +79,7 @@ Effects, mirroring and the palette are reapplied every time you normalise, so yo
 | **Markup** | Numbered pins, boxes and arrows with notes, a mask and a paint-over, drawn on frames to show what you mean. |
 | **Paint-over** | Rough paint over a raw frame showing the change you want; `edit_image` redraws it cleanly in the sprite's style. |
 | **Reference** | An asset of kind `reference`: images to work from (a cut-out, variations, a turnaround), never exported. Tools point at it as `ref:<id>` or `ref:<id>/<label>`. |
-| **View** | The game's camera as numbers, in the style guide: `view.pitch` (how far it looks down), orthographic or perspective. |
+| **View** | The game's camera as numbers, in the style guide: `views.default.pitch` (how far it looks down), orthographic or perspective, and a camera per kind of asset (`views.byKind`), which an asset's own `view` can change again. |
 | **Yaw** | How far a direction is turned from facing the camera: `s` 0, `e` 90, `n` 180, `w` −90. |
 | **3D motion** | Bone rotations over time for any humanoid (`art/motions/<id>.json`, or the library every game shares), drawn on a character in any direction. |
 | **Rig** | A model with a skeleton and skin weights (`rig_model`), so it can play motions and clips. |
@@ -100,7 +100,7 @@ The prompts in these pages use `<angle brackets>` for the parts you fill in.
 
 ## What's coming
 
-Every planned phase (0–10) is built. Still to come, so don't expect these to work:
+Phases 0–11 are built. Phases 12–15 are planned next: asset stages and next steps, with recipes as buttons and slash commands (12); Character Studio, with kits and a locked head (13); a direction audit and a tournament of models (14); and an assistant in the web app (15). Still to come, so don't expect these to work:
 
 - **Painting and posing in the conversation:** the mask painter, skeleton editor and markup tools as side-panel widgets. For now they're in the web app.
 - **Smaller gaps:** chained tilesets that share a terrain; editing per-frame attachment points by dragging on the asset page (they're set through Claude for now); writing motions out as VRMA files; a picker for Meshy's motion catalogue; painting the area of a model's texture to recolour on the Model page, or having it redrawn from the still (`model_texture_edit` picks by colour for now); warping a still's arms along the rig's bones into a motion's pose (a posed still is redrawn from the rig's render for now).

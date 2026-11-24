@@ -37,10 +37,13 @@ export function fakeLudo(
     /** rigModel returns this GLB; animate3DModel(Preset) these clips */
     rigGlb?: Buffer;
     clipGlbs?: Buffer[];
+    /** the first N transfer-motion results end on a frame far from their first: a loop that jumps at its seam */
+    seamJumps?: number;
   } = {}
 ) {
   let rateLimited = 0;
   let animated = 0;
+  let transfers = 0;
   const jobs = new Map<string, { polls: number; result: unknown; credits: number; task: string; fail?: boolean }>();
   const files = new Map<string, Buffer>();
   const calls: Call[] = [];
@@ -155,6 +158,7 @@ export function fakeLudo(
     if (path === '/assets/sprite/transfer-motion') {
       if (body?.video === undefined && !body?.preset_id) return json(400, { message: 'video or preset_id required' });
       const count = opts.frames ?? 6;
+      const jumps = transfers++ < (opts.seamJumps ?? 0);
       // what the real endpoint does: frames bigger than any canvas, the figure small in each, in the same place
       const cell = 128;
       const frames: Buffer[] = [];
@@ -162,7 +166,9 @@ export function fakeLudo(
         const img = blank(cell, cell);
         const bob = i % 2 ? 0 : 4;
         const shade = opts.blackMotion ? 2 : 120;
-        for (let y = 40 + bob; y < 100 + bob; y++) for (let x = 54; x < 74; x++) img.data.set([shade, shade / 2, shade / 2, 255], (y * cell + x) * 4);
+        // drifting a little every frame, so the jump is all at the seam
+        const shift = jumps ? i * 5 : 0;
+        for (let y = 40 + bob; y < 100 + bob; y++) for (let x = 54 + shift; x < 74 + shift; x++) img.data.set([shade, shade / 2, shade / 2, 255], (y * cell + x) * 4);
         frames.push(await encode(img));
       }
       const cols = Math.ceil(Math.sqrt(count));

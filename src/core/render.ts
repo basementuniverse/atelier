@@ -3,7 +3,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import type { Project } from './project.js';
 import type { AssetRecord, ModelRecord } from './schema.js';
-import { viewOf, type View } from './view.js';
+import { viewOf, type View, type ViewSubject } from './view.js';
 import { yawOf } from './directions.js';
 import { loadScene, type Scene } from '../../web/render/gltf.js';
 import { fitScale, viewCamera, type Camera } from '../../web/render/camera.js';
@@ -170,17 +170,17 @@ export async function passPng(img: PassImage): Promise<Buffer> {
     .toBuffer();
 }
 
-/** The view to render a direction at, from the style guide, with the direction's yaw */
 /** A pass as a PNG to show: the mask white on black (as a transparent white figure it looks blank on a white page) */
 export async function shownPng(pass: Pass, img: PassImage): Promise<Buffer> {
   const png = await passPng(img);
   return pass === 'mask' ? sharp(png).flatten({ background: '#000000' }).png().toBuffer() : png;
 }
 
-export function directionView(project: Project, direction: string, override: Partial<View> = {}): View & { yaw: number } {
+/** The view to render one of an asset's directions at: its camera (style.views, by kind and asset) with the direction's yaw */
+export function directionView(project: Project, asset: ViewSubject | undefined, direction: string, override: Partial<View> = {}): View & { yaw: number } {
   const yaw = yawOf(direction);
   if (yaw === undefined) throw new Error(`Direction "${direction}" has no yaw: name it by the compass (s, sw, w …), as yNNN, or pass yaw.`);
-  return { ...viewOf(project.styleGuide()), ...override, yaw };
+  return { ...viewOf(project.styleGuide(), asset), ...override, yaw };
 }
 
 /** Whether supersampling suits the style: pixel art keeps hard edges */

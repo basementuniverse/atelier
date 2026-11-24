@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -59,6 +60,7 @@ import { setCutout } from '../core/cutout.js';
 import { attachmentSheet, setAttachmentKeyframes } from '../core/attachments.js';
 import { setNormalMap } from '../core/normals.js';
 import { DEFAULT_MAX_COLOURS, deriveStyle } from '../core/style.js';
+import { describeViewSource, viewSourceOf } from '../core/view.js';
 import { DEFAULT_COLOURS, setPixelate } from '../core/pixelate.js';
 import { listGenerations, revertAsset } from '../core/revert.js';
 import { claimLive, claimTask, completeTask, createTask, hasTask, listTasks, modeOf, OPEN_STATUSES, readTask, updateTask } from '../core/tasks.js';
@@ -75,6 +77,28 @@ import { contactSheet } from '../image/sheet.js';
 import { assetVersion, clientHasWidgets, registerApps, uiMeta } from './apps.js';
 
 const VERSION = '0.2.0';
+
+/**
+ * Watch tool registrations, so the version the server reports changes with
+ * any tool's schema (QA 7.6: a client kept showing animate_from_model's old
+ * schema after an update). Returns the hash of what was registered so far.
+ */
+function watchSchemas(server: McpServer): () => string {
+  const seen: string[] = [];
+  const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
+  (server as unknown as { registerTool: (...args: unknown[]) => unknown }).registerTool = (...args: unknown[]) => {
+    const [name, config] = args as [string, { title?: string; description?: string; inputSchema?: z.ZodRawShape }];
+    let schema: unknown;
+    try {
+      schema = config.inputSchema ? z.toJSONSchema(z.object(config.inputSchema), { unrepresentable: 'any' }) : null;
+    } catch {
+      schema = Object.keys(config.inputSchema ?? {});
+    }
+    seen.push(JSON.stringify([name, config.title, config.description, schema]));
+    return register(...args);
+  };
+  return () => crypto.createHash('sha256').update([...seen].sort().join('\n')).digest('hex').slice(0, 10);
+}
 
 type Content = CallToolResult['content'][number];
 
@@ -129,9 +153,17 @@ const timeoutArg = z.number().int().nonnegative().max(900).optional();
 const sheetArg = z.enum(['touched', 'all', 'none']).optional().describe("the contact sheet returned: 'touched' (default) only the directions this call drew (and their flips), 'all', or 'none'");
 const acceptSeamArg = z.boolean().optional().describe('use a looping motion whose seam jumps more than 1.5 typical steps anyway (paid calls refuse it otherwise, before anything is sent)');
 const qaArg = z
-  .object({ minHeadRatio: z.number().min(0.5).max(1).optional().describe('default 0.88 (back views 0.05 lower)'), retries: z.number().int().min(0).max(3).optional().describe('default 1') })
+  .object({
+    minHeadRatio: z.number().min(0.5).max(1).optional().describe('default 0.88 (back views 0.05 lower)'),
+    maxSeam: z.number().min(1).max(5).optional().describe("a loop's last → first change, in typical steps, above which it's redrawn (default 1.75, as qa_walk_cycle)"),
+    retries: z.number().int().min(0).max(3).optional().describe('default 1'),
+  })
   .optional()
-  .describe("after import, compare each direction's head width with its still's and redraw the ones that came back small (paid, within the budget), keeping the closer drawing");
+  .describe("after import, compare each direction's head width with its still's and its loop's seam with its steps, and redraw the ones that failed (paid, within the budget) with a prompt saying what to keep (the head and proportions, the facing for back views, a seamless loop), keeping the closer drawing");
+const fitDurationArg = z
+  .boolean()
+  .optional()
+  .describe("play the guide video slowed to the nearest length Ludo's model takes (hydra 3–5 s, forge 1–5 s, in half seconds), for this call only; without it, a guide whose length the model refuses is stopped before anything is sent");
 const motionTemplateArg = z.enum(MOTION_TEMPLATE_NAMES as [MotionTemplate, ...MotionTemplate[]]);
 const skeletonIdArg = z.string().optional().describe("Default: the asset's skeleton, or the project's only one");
 
@@ -160,7 +192,7 @@ export const INSTRUCTIONS = `Atelier makes 2D game art for one game project: a s
 
 Reference images are assets of kind 'reference' (art direction, never exported): reference_create from images, reference_extract to cut props or a character out of a mockup (boxes, a mask, or a task's marks), reference_generate for variations, a turnaround or poses. Other assets draw from them with references: ["ref:<id>"] or ["ref:<id>/<label>"], per call or standing on the asset (asset_create / asset_update { references }).
 
-3D models (Phase 7): generate_model (paid) makes a GLB of an asset from its still; model_fit_view (free) finds the view the still was drawn at; generate_rotation { method: 'model' } renders any number of directions (directionPreset compass-16 or yaw-32) at the game's camera (style.view) with one scale; human_model opens the Model page.
+3D models (Phase 7): generate_model (paid) makes a GLB of an asset from its still; model_fit_view (free) finds the view the still was drawn at; generate_rotation { method: 'model' } renders any number of directions (directionPreset compass-16 or yaw-32) at the asset's camera (style.views, by kind) with one scale; human_model opens the Model page.
 
 Animated 3D characters (Phase 9): rig_model rigs an asset's model (Ludo, or Meshy through fal); animate_from_model plays a library motion or a clip (model_clip: Ludo's presets and prompted motions, also for animals) on it in any direction, as rendered frames (direct, pixel), a video for Ludo, or PixelLab keypoints.
 
@@ -199,7 +231,10 @@ function queuePrompt(args: { budgetUsd?: string; assetId?: string; limit?: strin
 
 export function createServer(projectRoot: string, opts: ServerOptions = {}): McpServer {
   const project = new Project(projectRoot);
-  const server = new McpServer({ name: 'atelier', version: VERSION }, { instructions: INSTRUCTIONS });
+  // the version is filled in once every tool is registered: the server keeps this object, not a copy
+  const info = { name: 'atelier', version: VERSION };
+  const server = new McpServer(info, { instructions: INSTRUCTIONS });
+  const schemaHash = watchSchemas(server);
   const providers = opts.providers ?? new Providers();
 
   let web: Promise<WebServer> | undefined;
@@ -386,7 +421,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Update style guide',
       description:
-        'Deep-merge a patch into the style guide (null deletes a key; arrays are replaced). Fields: render (pixel|painted|prerendered-3d; picks the default provider), projection, promptPrefix, negative[], palette{file (one #rrggbb per line, in art/style/), enforce: off|warn|quantise}, light{direction}, resolution{workingScale,downscaleKernel}, references[] (style reference images in art/style/: sent with every new image to providers that take one: PixelLab stills and pro characters, Ludo, OpenAI), providerStyle.pixellab{outline,shading,detail,view,colorImage,forceColors,characterMode: standard|pro,imageModel: pixflux|pro,characterFill: 0.3-1,proportions: preset name or {headSize,armsLength,legsLength,shoulderWidth,hipWidth}}, providerStyle.ludo{artStyle,perspective,styleImage,animateModel,animateDuration}, providerStyle.openai{model,editModel,quality,background}, providerStyle.fal{model: trellis-2|hunyuan3d|sam3d, endpoints{name: endpoint id}}, view{pitch (degrees the camera looks down; default from projection: side 0, three-quarter 30, top-down 50), mode: orthographic|perspective, fov, directions (a preset for 3D work: compass-8|compass-16|yaw-32)}, notes.',
+        'Deep-merge a patch into the style guide (null deletes a key; arrays are replaced). Fields: render (pixel|painted|prerendered-3d; picks the default provider), projection, promptPrefix, negative[], palette{file (one #rrggbb per line, in art/style/), enforce: off|warn|quantise}, light{direction}, resolution{workingScale,downscaleKernel}, references[] (style reference images in art/style/: sent with every new image to providers that take one: PixelLab stills and pro characters, Ludo, OpenAI), providerStyle.pixellab{outline,shading,detail,view,colorImage,forceColors,characterMode: standard|pro,imageModel: pixflux|pro,characterFill: 0.3-1,proportions: preset name or {headSize,armsLength,legsLength,shoulderWidth,hipWidth}}, providerStyle.ludo{artStyle,perspective,styleImage,animateModel,animateDuration}, providerStyle.openai{model,editModel,quality,background}, providerStyle.fal{model: trellis-2|hunyuan3d|sam3d, endpoints{name: endpoint id}}, views{default{pitch (degrees the camera looks down; default from projection: side 0, three-quarter 30, top-down 50), mode: orthographic|perspective, fov, directions (a preset for 3D work: compass-8|compass-16|yaw-32)}, byKind{<asset kind>{pitch, mode, fov, directions}: a camera per kind, e.g. characters nearly level and props from above}} (an asset view {…} changes it again; view{…} is the same as views.default), notes.',
       inputSchema: { patch: z.record(z.string(), z.unknown()).describe('Partial style guide') },
     },
     ({ patch }) => run(() => [text(project.updateStyleGuide(patch))])
@@ -551,7 +586,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Update asset',
       description:
-        'Deep-merge a patch into an asset record (e.g. canvas, pivot, baselineY, animations.walk.fps, animations.walk.contacts, attachmentPoints, defaultAnimation, status, references (standing subject references, e.g. ["ref:knight-poses"]), reference.labels for a reference\'s images; model.front { yaw, source: \'human\' } for a front set by hand (sources are default, fit and human), model.rig.front { yaw, source: \'human\' } for the rigged mesh\'s own front, model.colour { gamma } to lift a dark texture); null deletes a key. Recorded in the asset history. Use asset_set_mirror to change mirroring. After canvas/pivot/baseline changes, run normalise_frames. Returns what changed; full: true adds the whole record.',
+        'Deep-merge a patch into an asset record (e.g. canvas, pivot, baselineY, animations.walk.fps, animations.walk.contacts, attachmentPoints, defaultAnimation, status, references (standing subject references, e.g. ["ref:knight-poses"]), reference.labels for a reference\'s images; model.front { yaw, source: \'human\' } for a front set by hand (sources are default, fit and human), model.rig.front { yaw, source: \'human\' } for the rigged mesh\'s own front, model.colour { gamma } to lift a dark texture, view { pitch, mode, fov } for a camera of the asset alone, over the one for its kind (style.views), kind); null deletes a key. Recorded in the asset history. Use asset_set_mirror to change mirroring. After canvas/pivot/baseline changes, run normalise_frames. Returns what changed; full: true adds the whole record.',
       inputSchema: { id: z.string(), patch: z.record(z.string(), z.unknown()), full: z.boolean().optional().describe('also return the whole record') },
     },
     ({ id, patch, full }) =>
@@ -725,7 +760,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Generate rotations',
       description:
-        "Turn one still (raw/<animation>/<from>) into the asset's other non-mirrored directions. method 'redraw' (default): an image model draws each direction, which keeps a painted look best (PixelLab returns 8 rotations in one job; Ludo makes one camera-rotated image per direction, 0.5 credits each, from the larger original behind the still). method 'proxy' (Ludo Directional Sprites): builds a 3D model from the front view (prop 4 credits, hero 15), then renders each direction from it (0.5 credits each), so body shape, scale and details agree between directions. It reads as a 3D render, not a painting, and the back is invented unless proxy.backImage is given; try it with the user's approval when consistency matters more than brushwork. The model is kept, so later calls only pay for stills. proxy.preview shows a style for free once a model exists. Waits up to timeoutSec, then leaves jobs pending for job_wait; after that, call this again and it carries on from the last step. method 'model' (Phase 7): renders the asset's own 3D model (generate_model, or the Model page's boxes) at the game's camera (style.view) in any directions, including directionPreset compass-16 or yaw-32, with one scale for all of them and the model's ground point on the pivot, so size and footing agree exactly; run model_fit_view first so the model keeps the source's size and front. model.rig, model.motion or model.clip render the rigged model instead (at rest, or a pose `at` through the motion), with output redraw too, for a painted still in the motion's pose. Its frames are normalised straight away. Returns a contact sheet.",
+        "Turn one still (raw/<animation>/<from>) into the asset's other non-mirrored directions. method 'redraw' (default): an image model draws each direction, which keeps a painted look best (PixelLab returns 8 rotations in one job; Ludo makes one camera-rotated image per direction, 0.5 credits each, from the larger original behind the still). method 'proxy' (Ludo Directional Sprites): builds a 3D model from the front view (prop 4 credits, hero 15), then renders each direction from it (0.5 credits each), so body shape, scale and details agree between directions. It reads as a 3D render, not a painting, and the back is invented unless proxy.backImage is given; try it with the user's approval when consistency matters more than brushwork. The model is kept, so later calls only pay for stills. proxy.preview shows a style for free once a model exists. Waits up to timeoutSec, then leaves jobs pending for job_wait; after that, call this again and it carries on from the last step. method 'model' (Phase 7): renders the asset's own 3D model (generate_model, or the Model page's boxes) at the asset's camera (style.views, by kind) in any directions, including directionPreset compass-16 or yaw-32, with one scale for all of them and the model's ground point on the pivot, so size and footing agree exactly; run model_fit_view first so the model keeps the source's size and front. model.rig, model.motion or model.clip render the rigged model instead (at rest, or a pose `at` through the motion), with output redraw too, for a painted still in the motion's pose. Its frames are normalised straight away. Returns a contact sheet.",
       inputSchema: {
         assetId: z.string(),
         from: z.string().optional().describe("source direction (default 's')"),
@@ -1126,7 +1161,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Animate from a motion preset (Ludo)',
       description:
-        "Put a named motion (motion_presets), the motion of a video, or a 3D motion (motion_list, played by a mannequin) on a character, from each direction's still: the same motion for every painted character, which is the painted route for what animate_from_skeleton does for PixelLab. One job per direction that isn't flipped, about 2 credits a second with the forge model, so 5 credits for a 2.5 s walk. Ludo chooses the frame count and length, often shorter than asked; keep the count, and fps is set from the length that comes back unless you give one. Look at the sheet: it warns about a loop Ludo flags and about a black silhouette, which a poor still can cause. Frames are fitted as one set to the size of the still, so the bob stays and normalise_frames lines them up. Ludo is told the guide's own length, so one cycle of a loop comes back, and the result warns when the frames won't hold a whole number of cycles. Writes raw/<animation>/; then normalise_frames and qa_walk_cycle (which compares heads with the stand).",
+        "Put a named motion (motion_presets), the motion of a video, or a 3D motion (motion_list, played by a mannequin) on a character, from each direction's still: the same motion for every painted character, which is the painted route for what animate_from_skeleton does for PixelLab. One job per direction that isn't flipped, about 2 credits a second with the forge model, so 5 credits for a 2.5 s walk. Ludo chooses the frame count and length, often shorter than asked; keep the count, and fps is set from the length that comes back unless you give one. Look at the sheet: it warns about a loop Ludo flags and about a black silhouette, which a poor still can cause. Frames are fitted as one set to the size of the still, so the bob stays and normalise_frames lines them up. Ludo is told the guide's own length, so one cycle of a loop comes back, and the result warns when the frames won't hold a whole number of cycles. Each Ludo model takes only some lengths (hydra, the model for videos, 3–5 s): a guide it would refuse is stopped before anything is sent, unless fitDuration plays it slowed to one it takes. qa measures each direction's head and loop seam and redraws the failures with a prompt saying what to keep. Writes raw/<animation>/; then normalise_frames and qa_walk_cycle (which compares heads with the stand).",
       inputSchema: {
         assetId: z.string(),
         animation: z.string().describe('Our name for it, e.g. "walk"'),
@@ -1140,7 +1175,8 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         videoFormat: z.enum(['mp4', 'gif']).optional().describe('the mannequin video: mp4 (needs ffmpeg; the default when it\'s installed) or gif'),
         directions: z.array(z.string()).optional().describe("Subset of the asset's directions"),
         frames: z.number().int().optional().describe('most frames wanted (default 16; about 16 a second is the most the model manages)'),
-        duration: z.number().positive().optional().describe("seconds Ludo draws (it takes half seconds from 1 to 5); default the preset's own length, or the guide video's, so one cycle comes back"),
+        duration: z.number().positive().optional().describe("seconds Ludo draws (forge and forge-pixel take half seconds from 1 to 5, hydra, the model for videos, 3 to 5); default the preset's own length, or the guide video's, so one cycle comes back"),
+        fitDuration: fitDurationArg,
         fromAnimation: z.string().optional().describe("the still pose to start from (default 'stand')"),
         fps: z.number().positive().optional(),
         mode: SpriteMode.optional(),
@@ -1415,8 +1451,9 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         if (history.steps.length) lines.push(`Edits since import (motion_edit { history: 'undo' } or 'revert'): ${history.steps.map((s, i) => `${i + 1}. ${s}`).join('; ')}`);
         if (history.undone.length) lines.push(`Undone (motion_edit { history: 'redo' } puts back the first): ${history.undone.join('; ')}`);
         if (args.sheet === false) return [text(lines.join('\n'))];
-        const body = args.assetId ? bodyOf(project, project.asset(args.assetId), cameraPitch(project)) : undefined;
-        const sheet = await motionSheet(motion, { body, pitch: project.isInitialised() ? cameraPitch(project) : 30, directions: args.directions, count: args.frames });
+        const subject = args.assetId ? project.asset(args.assetId) : undefined;
+        const body = subject ? bodyOf(project, subject, cameraPitch(project, subject)) : undefined;
+        const sheet = await motionSheet(motion, { body, pitch: project.isInitialised() ? cameraPitch(project, subject) : 30, directions: args.directions, count: args.frames });
         return [text(lines.join('\n')), image(sheet)];
       })
   );
@@ -1473,7 +1510,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
           notes.push(`Rig: ${r.rig}.`, ...r.notes);
         }
         const { motion } = getMotion(target, summary.id);
-        const sheet = await motionSheet(motion, { pitch: project.isInitialised() ? cameraPitch(project) : 30 });
+        const sheet = await motionSheet(motion, { pitch: project.isInitialised() ? cameraPitch(project, undefined) : 30 });
         return [text([`Imported ${motionText(summary)}`, ...notes].join('\n')), image(sheet)];
       })
   );
@@ -1517,7 +1554,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         const r = history ? stepHistory(target, args.id, history, args.where) : editStoredMotion(target, edit);
         const lines = [`${r.motion.id} (${r.where}): ${r.notes.join('; ') || 'nothing changed'}.`];
         if (wantSheet === false) return [text(lines.join('\n'))];
-        const sheet = await motionSheet(r.motion, { pitch: project.isInitialised() ? cameraPitch(project) : 30 });
+        const sheet = await motionSheet(r.motion, { pitch: project.isInitialised() ? cameraPitch(project, undefined) : 30 });
         return [text(lines.join('\n')), image(sheet)];
       })
   );
@@ -1568,7 +1605,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
           `Body (${body.source}, from ${body.from.join(', ')}): hips ${body.hipHeight} px up; thigh ${len('leftLowerLeg')}, shin ${len('leftFoot')}, upper arm ${len('leftLowerArm')}, forearm ${len('leftHand')}; shoulders ${Math.round((body.offsets.leftUpperArm[0] + body.offsets.leftShoulder[0]) * 20) / 10} wide, hips ${Math.round(body.offsets.leftUpperLeg[0] * 20) / 10}.`
         );
         const stand = motionFrom2D(humanoid('humanoid'), 'stand', { duration: 0.2, frames: 2, mode: 'repeat', groundLock: true, tracks: {} });
-        const sheet = await motionSheet(stand, { body, pitch: cameraPitch(project), count: 1, directions: ['s', 'w', 'se'], title: `${args.assetId}: body` });
+        const sheet = await motionSheet(stand, { body, pitch: cameraPitch(project, project.asset(args.assetId)), count: 1, directions: ['s', 'w', 'se'], title: `${args.assetId}: body` });
         return [text(lines.join('\n')), image(sheet)];
       })
   );
@@ -2283,7 +2320,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: "Fit a model to its source's view",
       description:
-        "Free. Find the yaw, pitch, scale and offset an asset's still was drawn at, by rendering its model on a grid of views and scoring each against the still's silhouette (IoU) and colours, then refining. Writes model.fit, which sets the scale frames are rendered at (so the model keeps the source's size), turns the model's front to face s unless it was set by hand, and, when the model's texture renders darker than the still (TRELLIS.2 bakes a de-lit albedo), sets model.colour.gamma so renders lift it. The pitch it finds is the game's camera as drawn: with fits on a few assets agreeing, set style.view.pitch to it (style_guide_update). Returns the model from eight directions and the fit: source, render, and the two overlaid (red: only the source, blue: only the render).",
+        "Free. Find the yaw, pitch, scale and offset an asset's still was drawn at, by rendering its model on a grid of views and scoring each against the still's silhouette (IoU) and colours, then refining. Writes model.fit, which sets the scale frames are rendered at (so the model keeps the source's size), turns the model's front to face s unless it was set by hand, and, when the model's texture renders darker than the still (TRELLIS.2 bakes a de-lit albedo), sets model.colour.gamma so renders lift it. The pitch it finds is the game's camera as drawn: with fits on a few assets of a kind agreeing, set that kind's camera to it (style_guide_update { views: { byKind: { <kind>: { pitch } } } }, or views.default for the whole game); the result says when the fit is far from the asset's camera. With a front set by hand (or keepFront), only ±30° round it is searched, then the whole turn too if that overlaps under 50%. Returns the model from eight directions and the fit: source, render, and the two overlaid (red: only the source, blue: only the render).",
       inputSchema: {
         assetId: z.string(),
         direction: z.string().optional().describe("the still to fit to (default: the last fit's, else 's')"),
@@ -2300,7 +2337,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         const lines = [
           `Fitted ${args.assetId} to raw/${f.frame}: pitch ${f.pitch}°, turned ${f.yaw}° beyond ${f.direction}, ${f.scale} canvas px per unit, offset ${f.offset.join(', ')} px, IoU ${f.iou}.`,
           `Front: ${r.front.yaw}° (${r.front.source}).`,
-          `The game's camera: style.view.pitch is ${project.styleGuide().view.pitch ?? 'unset'} (${f.pitch}° measured here).`,
+          `${args.assetId}'s camera: ${describeViewSource(viewSourceOf(project.styleGuide(), project.asset(args.assetId)))} (${f.pitch}° measured here).`,
           ...r.warnings.map(w => `Warning: ${w}`),
         ];
         return [text(lines.join('\n')), image(r.sheet)];
@@ -2403,7 +2440,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: "Animate from the asset's rigged model",
       description:
-        "Play a library motion (motion_list) or one of the model's clips (model_clip) on the asset's rigged model (rig_model), per direction. output direct (free): the rendered frames, one scale for every direction and frame, the model's ground point on the pivot, contacts, fps and loop from the motion; right for prerendered-3d. pixel (free): the same with the asset's pixelate recipe and palette. video (paid, Ludo): the character's own model playing it, rendered at each direction's view, as Ludo's transfer-motion video (an MP4 data URL) onto the painted still; Ludo is told the guide's length (one cycle), and prompt, fromAnimation, duration, model and frames go to it as in animate_transfer_motion (a carry needs a prompt saying where the arms are, or a still already in the pose: generate_rotation { method: 'model', model: { motion, at, output: 'redraw' } }); qa redraws directions whose head came back small, and a motion holding the hands forward is checked for arms drawn down. Paid outputs refuse a loop whose seam jumps more than 1.5 steps unless acceptSeam. keypoints (paid, PixelLab): the rig's joints, projected, as animate_from_skeleton's keypoints, with the body measured from the model (humanoid motions only). directions takes a list or a preset (compass-16, yaw-32). frames: 1 renders a still, at \`at\` through the motion, or with no motion or clip the rig's rest pose (animation default 'stand'). direct and pixel are normalised straight away, and normal_map { method: 'model' } then gives every frame its own normals. Returns the frames.",
+        "Play a library motion (motion_list) or one of the model's clips (model_clip) on the asset's rigged model (rig_model), per direction. output direct (free): the rendered frames, one scale for every direction and frame, the model's ground point on the pivot, contacts, fps and loop from the motion; right for prerendered-3d. pixel (free): the same with the asset's pixelate recipe and palette. video (paid, Ludo): the character's own model playing it, rendered at each direction's view, as Ludo's transfer-motion video (an MP4 data URL) onto the painted still; Ludo is told the guide's length (one cycle), and prompt, fromAnimation, duration, model and frames go to it as in animate_transfer_motion (a carry needs a prompt saying where the arms are, or a still already in the pose: generate_rotation { method: 'model', model: { motion, at, output: 'redraw' } }); a guide shorter than hydra's 3 s is refused before sending unless fitDuration (played slowed, in memory); qa redraws directions whose head came back small or whose loop jumps at its seam, with a prompt saying what to keep; contacts come from the motion; and a motion holding the hands forward is checked for arms drawn down (side views) or one arm held out (front and back). Paid outputs refuse a loop whose seam jumps more than 1.5 steps unless acceptSeam. keypoints (paid, PixelLab): the rig's joints, projected, as animate_from_skeleton's keypoints, with the body measured from the model (humanoid motions only). directions takes a list or a preset (compass-16, yaw-32). frames: 1 renders a still, at \`at\` through the motion, or with no motion or clip the rig's rest pose (animation default 'stand'). direct and pixel are normalised straight away, and normal_map { method: 'model' } then gives every frame its own normals. Returns the frames.",
       inputSchema: {
         assetId: z.string(),
         motion: z.string().optional(),
@@ -2418,7 +2455,8 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         videoFormat: z.enum(['mp4', 'gif']).optional(),
         prompt: z.string().optional().describe('video: extra instructions for Ludo, e.g. "both forearms held out in front at waist height as if carrying a box, hands empty"'),
         fromAnimation: z.string().optional().describe("video: the still pose to start from (default 'stand')"),
-        duration: z.number().positive().optional().describe("video: seconds Ludo draws (default: the motion's own length)"),
+        duration: z.number().positive().optional().describe("video: seconds Ludo draws (default: the motion's own length; hydra takes 3–5 s in half seconds)"),
+        fitDuration: fitDurationArg,
         model: z.enum(['forge', 'forge-pixel', 'hydra']).optional().describe("video: Ludo's model"),
         acceptSeam: acceptSeamArg,
         qa: qaArg,
@@ -3060,5 +3098,14 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     () => run(async () => [text((await ensureWeb()).url)])
   );
 
+  info.version = `${VERSION}-tools.${schemaHash()}`;
+  // a client that cached the tool list from an older server reads it again (QA 7.6)
+  server.server.oninitialized = () => {
+    try {
+      server.sendToolListChanged();
+    } catch (e) {
+      log(`tools/list_changed not sent: ${e instanceof Error ? e.message : e}`);
+    }
+  };
   return server;
 }

@@ -6,7 +6,8 @@
   --fg: #1d1d1b;
   --muted: #6b6b66;
   --line: #e2e2dd;
-  --accent: #3b6fd8;
+  /* the logo's purple */
+  --accent: #6b3fc6;
   --accent-fg: #ffffff;
   --ok: #2f8a4f;
   --warn: #b7791f;
@@ -22,7 +23,7 @@
     --fg: #ececea;
     --muted: #9a9a96;
     --line: #313136;
-    --accent: #6d9bff;
+    --accent: #b88cf6;
     --accent-fg: #0d0d0f;
     --ok: #57c27c;
     --warn: #e0a84a;
@@ -36,7 +37,15 @@ body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 syste
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 header.top { display: flex; align-items: center; gap: 20px; padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; flex-wrap: wrap; }
-header.top .brand { font-weight: 700; letter-spacing: 0.02em; }
+header.top .brand { font-weight: 700; letter-spacing: 0.02em; display: inline-flex; align-items: center; gap: 6px; }
+/* the icon's outline is dark purple, so on a dark page it sits on a light rounded tile */
+.logo-icon { width: 24px; height: 24px; display: block; }
+.logo-empty { display: block; width: 160px; max-width: 40%; margin: 24px auto 8px; opacity: 0.9; }
+.empty-state { text-align: center; padding: 8px 0 24px; }
+@media (prefers-color-scheme: dark) {
+  .logo-icon { background: #ecebf2; border-radius: 6px; padding: 2px; }
+  .logo-empty { background: #ecebf2; border-radius: 16px; padding: 12px; }
+}
 header.top .project { font-weight: 600; font-size: 15px; }
 header.top select.project { padding: 3px 6px; }
 header.top nav { display: flex; gap: 14px; }

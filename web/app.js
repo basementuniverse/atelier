@@ -119,7 +119,7 @@ function App() {
     html`<a href=${href} class=${(href === '#/' ? page === '' : `#/${page}` === href) ? 'active' : ''}>${label}${extra}</a>`;
   return html`
     <header class="top">
-      <span class="brand">Atelier</span>
+      <span class="brand"><img class="logo-icon" src="/atelier-icon.png" alt="" />Atelier</span>
       <${ProjectSwitcher} instances=${instances.data} name=${name} />
       <nav>
         ${nav('#/', 'Dashboard')} ${nav('#/inbox', 'Inbox', open ? html`<span class="badge">${open}</span>` : null)}
@@ -340,6 +340,7 @@ function Assets() {
       <h1>Assets</h1>
       <a class="button primary" href="#/new-asset" title="Describe a new asset: the record is made now, the drawing is queued for Claude">New asset</a>
     </div>
+    ${assets.data && !list.filter(a => !a.reference).length && html`<div class="empty-state"><img class="logo-empty" src="/atelier-logo.png" alt="Atelier" /><p class="muted">No assets yet. Describe one with New asset, or ask Claude for one.</p></div>`}
     <div class="thumbs">${list.filter(a => !a.reference).map(a => html`<${AssetThumb} a=${a} key=${a.id} />`)}</div>
     <div class="row" style="justify-content:space-between;margin-top:24px">
       <h2 style="margin:0">References and mockups</h2>
@@ -923,7 +924,7 @@ function Queue() {
     ${tasks.error && html`<p class="error-box">${tasks.error}</p>`}
     <div class="card">
       <h2>Queued for Claude</h2>
-      ${!queued.length && html`<p class="muted">Nothing queued. Write a task here or with New task on an asset, then queue it. Claude does them in a later conversation.</p>`}
+      ${!queued.length && html`<div class="empty-state"><img class="logo-empty" src="/atelier-logo.png" alt="Atelier" /><p class="muted">Nothing queued. Write a task here or with New task on an asset, then queue it. Claude does them in a later conversation.</p></div>`}
       ${queued.length > 0 &&
       html`<${TaskRows} tasks=${queued} selectable selected=${selected} onToggle=${toggle} draggable onMove=${move} />
         <div class="row run-bar">

@@ -6,12 +6,12 @@ import type { JobState, Provider } from '../providers/provider.js';
 import type { Providers } from '../providers/registry.js';
 import type { ProviderName } from './env.js';
 import type { PendingOp } from './db.js';
-import type { AssetRecord, ModelFit, ModelPrimitive, ModelRecord } from './schema.js';
+import { AssetKind, type AssetRecord, type ModelFit, type ModelPrimitive, type ModelRecord } from './schema.js';
 import { DEFAULT_STAND_ANIMATION, applyMirror, buildPrompt, ensureAnimation, mergeResults, runOp, saveSource, type OpResult } from './pipeline.js';
 import { largestSource, sha256 } from './proxy.js';
 import { readFrameRef } from './references.js';
 import { defaultMirror, directionsToGenerate, resolveDirections, wrap, yawOf } from './directions.js';
-import { viewOf, type View } from './view.js';
+import { describeViewSource, pitchOf, viewOf, viewSourceOf, type View } from './view.js';
 import {
   assetFrame,
   defaultSupersample,
@@ -307,7 +307,7 @@ function squareFrame(model: LoadedModel, view: View, frontYaw: number, size: num
 /** The model from the eight compass directions at the game's view, lit by the style guide's light */
 export async function modelSheet(project: Project, assetId: string, opts: { size?: number; pitch?: number } = {}): Promise<Buffer> {
   const { asset, record, model } = await assetModel(project, assetId);
-  const view = { ...viewOf(project.styleGuide()), ...(opts.pitch !== undefined ? { pitch: opts.pitch } : {}) };
+  const view = { ...viewOf(project.styleGuide(), asset), ...(opts.pitch !== undefined ? { pitch: opts.pitch } : {}) };
   const size = opts.size ?? 160;
   const frame = squareFrame(model, view, record.front.yaw, size);
   const light = lightVector(project.styleGuide().light.direction);
@@ -445,6 +445,12 @@ export type FitResult = { fit: ModelFit; front: ModelRecord['front']; sheet: Buf
  * refining round the best. Free. Writes model.fit, and turns the model's
  * front to match when nobody has set it by hand.
  */
+/** Below this IoU, a search round a front set by hand searches the whole turn too (Phase 11) */
+export const WHOLE_TURN_BELOW = 0.5;
+
+/** A fitted pitch this far from the asset's camera says it was drawn from elsewhere */
+export const PITCH_FAR = 15;
+
 export async function fitModelView(project: Project, opts: FitOptions): Promise<FitResult> {
   const { asset, record, model } = await assetModel(project, opts.assetId);
   const warnings: string[] = [];
@@ -485,22 +491,35 @@ export async function fitModelView(project: Project, opts: FitOptions): Promise<
 
   const prior = dirYaw + record.front.yaw;
   const keep = opts.keepFront || record.front.source === 'human';
-  const yaws = keep ? range(prior - 30, prior + 30, 10) : range(prior, prior + 345, 15);
   const pitches = opts.pitch !== undefined ? [opts.pitch] : range(0, 80, 10);
-  let best: Candidate | undefined;
-  for (const yaw of yaws) for (const pitch of pitches) {
-    const c = evaluate(small, smallBox, pitch, wrap(yaw));
-    if (!best || c.score > best.score) best = c;
-  }
-  // refine round the best
-  for (const step of [5, 2.5, 1]) {
-    const around = best!;
-    for (const dy of [-step, 0, step]) for (const dp of opts.pitch !== undefined ? [0] : [-step, 0, step]) {
-      if (!dy && !dp) continue;
-      const pitch = Math.max(0, Math.min(90, around.pitch + dp));
-      const c = evaluate(small, smallBox, pitch, wrap(around.yaw + dy));
-      if (c.score > best!.score) best = c;
+  const search = (yaws: number[]): Candidate => {
+    let best: Candidate | undefined;
+    for (const yaw of yaws) for (const pitch of pitches) {
+      const c = evaluate(small, smallBox, pitch, wrap(yaw));
+      if (!best || c.score > best.score) best = c;
     }
+    // refine round the best
+    for (const step of [5, 2.5, 1]) {
+      const around = best!;
+      for (const dy of [-step, 0, step]) for (const dp of opts.pitch !== undefined ? [0] : [-step, 0, step]) {
+        if (!dy && !dp) continue;
+        const pitch = Math.max(0, Math.min(90, around.pitch + dp));
+        const c = evaluate(small, smallBox, pitch, wrap(around.yaw + dy));
+        if (c.score > best!.score) best = c;
+      }
+    }
+    return best!;
+  };
+  let best: Candidate | undefined = search(keep ? range(prior - 30, prior + 30, 10) : range(prior, prior + 345, 15));
+  // a front set by hand, and a still that doesn't face it (the review: a car's s still drawn turned 45-60° towards w reached 6.8%)
+  if (keep && best.iou < WHOLE_TURN_BELOW) {
+    const whole = search(range(prior, prior + 345, 15));
+    if (whole.score > best.score) {
+      warnings.push(
+        `Searched ±30° round the front only reached ${Math.round(best.iou * 100)}% overlap, so the whole turn was searched too: the still matches best turned ${Math.round(wrap(whole.yaw - prior))}° from where its front says (${Math.round(whole.iou * 100)}%). The front is kept, so the fit records the turn: either the still wasn't drawn facing ${direction}, or the front set by hand is wrong (set it on the Model page).`
+      );
+      best = whole;
+    } else warnings.push(`Searched ±30° round the front only reached ${Math.round(best.iou * 100)}% overlap; the whole turn found nothing better.`);
   }
   // then scale and offset at full size, by silhouette alone
   let fine = evaluate(full, srcBox, best!.pitch, best!.yaw);
@@ -544,6 +563,8 @@ export async function fitModelView(project: Project, opts: FitOptions): Promise<
     colour = gamma ? { gamma, source: 'fit' } : undefined;
     if (gamma) warnings.push(`The model's texture renders darker than the still, so renders lift it (model.colour.gamma ${gamma}; asset_update { model: { colour: { gamma, source: 'human' } } } to change, or null to drop it).`);
   }
+  const camera = cameraNote(project, asset, fit);
+  if (camera) warnings.push(camera);
   if (fit.iou < 0.8) warnings.push(`The best fit only overlaps the source by ${Math.round(fit.iou * 100)}%: the model may not match the image (check the overlay), or the image is cropped or posed differently.`);
   if (best!.colour > 0.5) warnings.push("The colours don't agree well at the best view, so front and back may be swapped: check the sheet, and set the front on the Model page if so.");
   saveModel(project, asset.id, m => {
@@ -553,6 +574,28 @@ export async function fitModelView(project: Project, opts: FitOptions): Promise<
     return next;
   }, 'model_fit_view');
   return { fit, front, sheet: await modelSheet(project, asset.id), warnings };
+}
+
+/**
+ * When a good fit's pitch is far from the asset's camera (style.views), say so,
+ * and propose the camera it belongs under: another kind's, if one is near, else
+ * a camera for its own kind or for it alone.
+ */
+export function cameraNote(project: Project, asset: AssetRecord, fit: Pick<ModelFit, 'pitch' | 'iou'>): string | undefined {
+  if (fit.iou < 0.7) return undefined;
+  const style = project.styleGuide();
+  const v = viewSourceOf(style, asset);
+  if (Math.abs(fit.pitch - v.pitch) < PITCH_FAR) return undefined;
+  const pitch = Math.round(fit.pitch);
+  const near = AssetKind.options
+    .filter(k => k !== asset.kind && style.views.byKind[k]?.pitch !== undefined)
+    .map(k => ({ kind: k, pitch: pitchOf(style, { kind: k }) }))
+    .filter(k => Math.abs(k.pitch - fit.pitch) < PITCH_FAR / 2)
+    .sort((a, b) => Math.abs(a.pitch - fit.pitch) - Math.abs(b.pitch - fit.pitch))[0];
+  const where = `${describeViewSource(v)}`;
+  const kindFix = `style_guide_update { views: { byKind: { ${asset.kind}: { pitch: ${pitch} } } } } if every ${asset.kind} is drawn so`;
+  const ownFix = `asset_update { view: { pitch: ${pitch} } } for this asset alone`;
+  return `The still was drawn from ${fit.pitch}° up, but ${asset.id} renders at ${where}. ${near ? `That's the camera for ${near.kind} assets (${near.pitch}°): if ${asset.id} is one, asset_update { kind: '${near.kind}' }. Otherwise ` : 'Give it a camera that matches: '}${kindFix}, or ${ownFix}.`;
 }
 
 /**
@@ -653,7 +696,7 @@ export type RenderModelOptions = {
 /** Any view of the model, as images per pass. Free. */
 export async function renderModelImages(project: Project, opts: RenderModelOptions): Promise<{ images: { pass: Pass; png: Buffer }[]; view: View & { yaw: number }; scale: number }> {
   const { asset, record, model } = await assetModel(project, opts.assetId);
-  const base = viewOf(project.styleGuide());
+  const base = viewOf(project.styleGuide(), asset);
   const yaw = opts.yaw ?? (opts.direction ? yawOf(opts.direction) : 0);
   if (yaw === undefined) throw new Error(`Direction "${opts.direction}" has no yaw: pass yaw.`);
   const view = { ...base, ...(opts.pitch !== undefined ? { pitch: opts.pitch } : {}), ...(opts.mode ? { mode: opts.mode } : {}), ...(opts.fov ? { fov: opts.fov } : {}), yaw };
@@ -673,7 +716,7 @@ export function assetScale(project: Project, asset: AssetRecord, record: ModelRe
   if (record.fit) return record.fit.scale;
   const used = Object.values(asset.animations).find(a => a.rendered && a.rendered.model === record.file)?.rendered?.scale;
   if (used) return used;
-  const view = viewOf(project.styleGuide());
+  const view = viewOf(project.styleGuide(), asset);
   const ws = project.styleGuide().resolution.workingScale;
   const frame = assetFrame(project, asset, 1);
   const views = directions.map(d => yawOf(d)).filter((y): y is number => y !== undefined).map(yaw => ({ pitch: view.pitch, yaw }));
@@ -755,10 +798,10 @@ export async function rotateFromModel(project: Project, providers: Providers, op
     const perf = opts.motion || opts.clip ? rm.performanceOf(project, asset, { motion: opts.motion, clip: opts.clip }) : undefined;
     const worlds = perf ? perf.pose(r.loaded, rm.frameAt(perf, opts.at ?? 0)) : r.loaded.restWorlds;
     scale = opts.scale ?? (await rm.rigScale(project, asset, r.loaded));
-    renderAt = (d, frame) => rm.renderPosed(r.loaded, worlds, directionView(project, d), frame, { passes: ['colour'], frontYaw: r.front, gamma: r.gamma, supersample }).colour!;
+    renderAt = (d, frame) => rm.renderPosed(r.loaded, worlds, directionView(project, asset, d), frame, { passes: ['colour'], frontYaw: r.front, gamma: r.gamma, supersample }).colour!;
   } else {
     scale = opts.scale ?? assetScale(project, asset, record, model);
-    renderAt = (d, frame) => renderView(model, directionView(project, d), frame, { passes: ['colour'], frontYaw: record.front.yaw, gamma: record.colour?.gamma, supersample }).colour!;
+    renderAt = (d, frame) => renderView(model, directionView(project, asset, d), frame, { passes: ['colour'], frontYaw: record.front.yaw, gamma: record.colour?.gamma, supersample }).colour!;
   }
   const frame = assetFrame(project, asset, scale);
   const renders = new Map<string, PassImage>();
@@ -791,7 +834,7 @@ export async function rotateFromModel(project: Project, providers: Providers, op
     project.record({
       assetId: asset.id,
       op: 'render_model',
-      note: `${animation}: ${directions.join(', ')} rendered from ${source}${opts.motion || opts.clip ? ` in ${opts.motion ?? opts.clip} at ${opts.at ?? 0}` : ''} (${output}, ${round2(scale)} px a unit, pitch ${viewOf(project.styleGuide()).pitch}°)`,
+      note: `${animation}: ${directions.join(', ')} rendered from ${source}${opts.motion || opts.clip ? ` in ${opts.motion ?? opts.clip} at ${opts.at ?? 0}` : ''} (${output}, ${round2(scale)} px a unit, pitch ${viewOf(project.styleGuide(), asset).pitch}°)`,
       outputs: directions.map(d => project.rel(project.stageDir(asset.id, 'raw', animation, d))),
     });
     return { assetId: asset.id, done: [], pending: [], warnings };
@@ -930,7 +973,7 @@ export async function modelNormals(project: Project, asset: AssetRecord, animati
     if (!record || record.file !== rendered.model || !fs.existsSync(modelPath(project, asset, record))) return undefined;
     const model = await loadModel(modelPath(project, asset, record));
     const working = assetFrame(project, asset, rendered.scale);
-    pass = renderView(model, directionView(project, from), working, { passes: ['normals'], frontYaw: record.front.yaw, gamma: record.colour?.gamma, supersample: 2 }).normals;
+    pass = renderView(model, directionView(project, asset, from), working, { passes: ['normals'], frontYaw: record.front.yaw, gamma: record.colour?.gamma, supersample: 2 }).normals;
   }
   if (!pass) return undefined;
   let normals = await decode(await sharp(await passPng(pass)).resize(asset.canvas.width, asset.canvas.height, { kernel: 'lanczos3', fit: 'fill' }).png().toBuffer());
@@ -993,7 +1036,7 @@ export async function editModel(project: Project, assetId: string, edit: ModelEd
       }
       if (edit.fit === null) delete m.fit;
       else if (edit.fit) {
-        const base = m.fit ?? { direction: 's', pitch: viewOf(project.styleGuide()).pitch, yaw: 0, scale: 1, offset: [0, 0], iou: 0 };
+        const base = m.fit ?? { direction: 's', pitch: viewOf(project.styleGuide(), asset).pitch, yaw: 0, scale: 1, offset: [0, 0], iou: 0 };
         m.fit = { ...base, ...edit.fit, source: 'human' } as ModelFit;
       }
       return m;

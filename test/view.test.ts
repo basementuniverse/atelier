@@ -4,7 +4,11 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { orthographic, perspective, projectOffset, viewCamera, fitScale } from '../web/render/camera.js';
 import { COMPASS_16, YAW_32, defaultMirror, facingOfYaw, mirrorOf, nearestCompass, resolveDirections, yawOf } from '../src/core/directions.js';
-import { pitchOf, projectMove } from '../src/core/view.js';
+import { describeViewSource, pitchOf, projectMove, viewOf, viewSourceOf } from '../src/core/view.js';
+import { Project } from '../src/core/project.js';
+import { cameraPitch } from '../src/core/rig.js';
+import { directionView } from '../src/core/render.js';
+import { tempDir } from './helpers.js';
 import { StyleGuide } from '../src/core/schema.js';
 import { MOTION_TEMPLATES, humanoid, motionJoints, fitRest } from '../src/core/skeleton.js';
 
@@ -107,6 +111,46 @@ describe('directions and yaw', () => {
     expect(pitchOf(StyleGuide.parse({ name: 'x', projection: 'side' }))).toBe(0);
     expect(pitchOf(StyleGuide.parse({ name: 'x', projection: 'top-down' }))).toBe(50);
     expect(pitchOf(StyleGuide.parse({ name: 'x', view: { pitch: 41 } }))).toBe(41);
+  });
+
+  it('gives each kind of asset its own camera, and an asset its own over that (Phase 11)', () => {
+    // an old style.view reads as views.default
+    const old = StyleGuide.parse({ name: 'x', view: { pitch: 1, mode: 'perspective', fov: 40 } });
+    expect(old.views.default).toMatchObject({ pitch: 1, mode: 'perspective', fov: 40 });
+    expect('view' in old).toBe(false);
+    const style = StyleGuide.parse({ name: 'x', views: { default: { pitch: 1 }, byKind: { prop: { pitch: 55 }, object: { pitch: 55, mode: 'perspective' } } } });
+    expect(viewOf(style)).toEqual({ pitch: 1, mode: 'orthographic', fov: 30 });
+    expect(viewOf(style, { kind: 'character' }).pitch).toBe(1);
+    expect(viewOf(style, { kind: 'prop' }).pitch).toBe(55);
+    expect(viewOf(style, { kind: 'object' })).toEqual({ pitch: 55, mode: 'perspective', fov: 30 });
+    expect(pitchOf(style, { kind: 'prop', view: { pitch: 40 } })).toBe(40);
+    expect(viewSourceOf(style, { kind: 'character' })).toMatchObject({ source: 'default', pitchFrom: 'default' });
+    expect(viewSourceOf(style, { kind: 'prop' })).toMatchObject({ source: 'kind', pitchFrom: 'kind' });
+    expect(viewSourceOf(style, { kind: 'prop', view: { fov: 20 } })).toMatchObject({ source: 'asset', pitchFrom: 'kind', fov: 20 });
+    expect(describeViewSource(viewSourceOf(style, { kind: 'prop' }))).toMatch(/camera for prop assets \(style\.views\.byKind\.prop\): pitch 55°/);
+    // no camera sets a pitch: the projection's
+    expect(viewSourceOf(StyleGuide.parse({ name: 'x', projection: 'top-down' }), { kind: 'prop' })).toMatchObject({ pitch: 50, pitchFrom: 'projection' });
+    expect(() => StyleGuide.parse({ name: 'x', views: { byKind: { vehicle: { pitch: 55 } } } })).toThrow();
+  });
+
+  it('keeps style_guide_update { view } working, as a patch to views.default', () => {
+    const project = new Project(tempDir());
+    project.init({ name: 'views' });
+    project.updateStyleGuide({ views: { byKind: { prop: { pitch: 55 } } } });
+    project.updateStyleGuide({ view: { pitch: 12 } });
+    const style = project.styleGuide();
+    expect(style.views.default.pitch).toBe(12);
+    expect(style.views.byKind.prop?.pitch).toBe(55);
+    const saved = JSON.parse(fs.readFileSync(path.join(project.art, 'style', 'style-guide.json'), 'utf8'));
+    expect(saved.view).toBeUndefined();
+    expect(saved.views.default.pitch).toBe(12);
+    // the asset's camera, through cameraPitch and directionView
+    project.createAsset({ id: 'car', kind: 'prop', description: 'a car', canvas: { width: 32, height: 32 }, directions: '8' });
+    expect(cameraPitch(project, project.asset('car'))).toBe(55);
+    expect(cameraPitch(project, undefined)).toBe(12);
+    expect(directionView(project, project.asset('car'), 'w')).toMatchObject({ pitch: 55, yaw: -90 });
+    project.editAsset('car', { view: { pitch: 60 } }, 'asset_update');
+    expect(directionView(project, project.asset('car'), 'w').pitch).toBe(60);
   });
 });
 

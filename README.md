@@ -32,6 +32,8 @@ A local MCP server for producing 2D game art with AI. It owns everything that ma
 >
 > Phase 10 adds widgets (MCP Apps): in Claude Desktop's chat, frames play, variations are picked, assets reviewed, a queue run planned and an export played through the real packages, inline in the conversation with no browser. Clients without widgets get the same text and links as before. It also finished Phase 1's leftovers: an Export preview page in the web app, and attachment points that move frame by frame (following a skeleton joint, for a sword in a swinging hand).
 
+> Phase 11 fixes what the Recycling Centre's character QA found: Ludo's lengths checked per model before anything is sent (with `fitDuration` to play a short loop slowed to one it takes), QA retries that say what to keep and redraw jumpy loops in the same call, contacts from the motion, a server version that follows the tool schemas, and a check for one arm held out. It also adds a camera per kind of asset (`style.views`), so props and vehicles can be drawn from higher up than characters, a fit that searches the whole turn when a hand-set front doesn't match, and the logo.
+
 **Documentation:**
 
 - **[docs/SETUP.md](docs/SETUP.md)**: step-by-step installation, API keys (PixelLab, Ludo, OpenAI, Replicate, fal), connecting to Claude, first run.

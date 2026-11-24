@@ -5,7 +5,8 @@ import { Project } from '../src/core/project.js';
 import { Providers } from '../src/providers/registry.js';
 import { FalClient } from '../src/providers/fal.js';
 import { MOTION_TEMPLATES, fitRest, humanoid } from '../src/core/skeleton.js';
-import { motionFrom2D, poseAtFrame, saveMotion } from '../src/core/motions.js';
+import { getMotion, motionFrom2D, poseAtFrame, saveMotion, spriteContacts } from '../src/core/motions.js';
+import sharp from 'sharp';
 import { createSkeleton } from '../src/core/rig.js';
 import { normaliseAsset, animateTransferMotion } from '../src/core/ops.js';
 import { setNormalMap } from '../src/core/normals.js';
@@ -210,7 +211,13 @@ describe('animate_from_model', () => {
     const p = await knight({ rigged: true });
     saveMotion(p, motionFrom2D(humanoid('h'), 'walk3d', MOTION_TEMPLATES['walk-8']()), 'project');
     const { client, calls } = fakeLudo();
-    const r = await animateFromModel(p, Providers.of({ ludo: client }), { assetId: 'knight', motion: 'walk3d', output: 'video', directions: ['s', 'w'], videoFormat: 'gif', timeoutSec: 5 });
+    const providers = Providers.of({ ludo: client });
+    // hydra, the model for videos, takes 3-5 s: a 0.83 s guide is refused before anything is sent (QA 7.1)
+    await expect(animateFromModel(p, providers, { assetId: 'knight', motion: 'walk3d', output: 'video', directions: ['s', 'w'], videoFormat: 'gif', timeoutSec: 5 })).rejects.toThrow(/hydra draws 3–5 s.*fitDuration/);
+    expect(calls.filter(c => c.url.endsWith('/assets/sprite/transfer-motion'))).toHaveLength(0);
+    // stale contacts from an earlier drawing are replaced by the motion's (QA 7.4)
+    p.updateAsset('knight', { animations: { walk3d: { frames: 4, fps: 8, contacts: [3] } } });
+    const r = await animateFromModel(p, providers, { assetId: 'knight', motion: 'walk3d', output: 'video', directions: ['s', 'w'], videoFormat: 'gif', model: 'forge', timeoutSec: 5 });
     const posts = calls.filter(c => c.url.endsWith('/assets/sprite/transfer-motion'));
     expect(posts).toHaveLength(2);
     expect((posts[0].body as { video: string }).video).toMatch(/^data:image\/gif;base64,/);
@@ -218,6 +225,25 @@ describe('animate_from_model', () => {
     expect((posts[0].body as { duration?: number }).duration).toBe(1);
     expect(r.warnings.join(' ')).toMatch(/1\.25 cycles/);
     expect(p.asset('knight').animations.walk3d.action).toBe('model:motion:walk3d');
+    const frames = p.listFrameFiles('knight', 'raw', 'walk3d', 's').length;
+    const motion = getMotion(p, 'walk3d').motion;
+    expect(p.asset('knight').animations.walk3d.contacts ?? []).toEqual(spriteContacts(motion, frames));
+    expect(p.asset('knight').animations.walk3d.contacts).not.toEqual([3]);
+  });
+
+  it('plays a short guide slowed to a length hydra takes (fitDuration)', async () => {
+    const p = await knight({ rigged: true });
+    saveMotion(p, motionFrom2D(humanoid('h'), 'walk3d', MOTION_TEMPLATES['walk-8']()), 'project');
+    const { client, calls } = fakeLudo();
+    const r = await animateFromModel(p, Providers.of({ ludo: client }), { assetId: 'knight', motion: 'walk3d', output: 'video', directions: ['s'], videoFormat: 'gif', fitDuration: true, timeoutSec: 5 });
+    const post = calls.find(c => c.url.endsWith('/assets/sprite/transfer-motion'))!;
+    expect(post.body).toMatchObject({ model: 'hydra', duration: 3 });
+    expect(r.warnings.join(' ')).toMatch(/fitDuration: the 0\.83 s guide is played slowed to 3 s/);
+    // one cycle, stretched: no cycle-count warning, and the motion itself is unchanged
+    expect(r.warnings.join(' ')).not.toMatch(/cycles of a/);
+    expect(getMotion(p, 'walk3d').motion.frames / getMotion(p, 'walk3d').motion.fps).toBeLessThan(1);
+    const gif = await sharp(Buffer.from((post.body as { video: string }).video.split(',')[1], 'base64'), { pages: -1 }).metadata();
+    expect(gif.pages).toBe(36);
   });
 
   it('refuses a clip for keypoints, and a motion on a rig that is no humanoid', async () => {

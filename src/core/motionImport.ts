@@ -228,7 +228,7 @@ export const SAM3D_BODY_USD = 0.02;
 /** A character's body from its rest poses: free */
 export function estimateBodyFromRest(project: Project, assetId: string): Body {
   const asset = project.asset(assetId);
-  const body = bodyFromRest(asset.rig?.rest ?? {}, cameraPitch(project));
+  const body = bodyFromRest(asset.rig?.rest ?? {}, cameraPitch(project, asset));
   project.editAsset(assetId, { rig: { body: null } }, 'body_estimate');
   project.editAsset(assetId, { rig: { body } }, 'body_estimate');
   return project.asset(assetId).rig!.body!;
@@ -350,7 +350,7 @@ export async function importBodyOp(project: Project, provider: Provider, assetId
   const asset = project.asset(assetId);
   let hipHeight: number;
   const rests = asset.rig?.rest ?? {};
-  if (Object.keys(rests).length) hipHeight = bodyFromRest(rests, cameraPitch(project)).hipHeight;
+  if (Object.keys(rests).length) hipHeight = bodyFromRest(rests, cameraPitch(project, asset)).hipHeight;
   else {
     // no rest poses: the legs' length in the image, brought to the still's pixels
     const P2 = (w: string[]) => namedPoint(names, person.keypoints_2d ?? [], w);

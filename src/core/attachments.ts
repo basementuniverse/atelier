@@ -81,7 +81,7 @@ export async function setAttachmentKeyframes(project: Project, opts: AttachmentO
     const rest = asset.rig?.rest ?? {};
     const dirs = opts.directions ?? Object.keys(rest).filter(d => !flipped(d) && project.listFrameFiles(asset.id, 'raw', opts.animation, d).length);
     if (!dirs.length) throw new Error(`No direction of ${opts.animation} has rest joints and frames`);
-    const pitch = cameraPitch(project);
+    const pitch = cameraPitch(project, asset);
     const offset = opts.offset ?? { x: 0, y: 0 };
     for (const d of dirs) {
       if (!rest[d]) throw new Error(`${d} has no rest pose: skeleton_estimate it first`);

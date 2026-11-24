@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createServer, type ServerOptions } from '../src/mcp/server.js';
 import { Providers } from '../src/providers/registry.js';
 import { tempDir } from './helpers.js';
@@ -23,6 +24,24 @@ async function connect(root: string, opts: ServerOptions = {}) {
 const textOf = (r: any) => r.content.filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n');
 
 describe('MCP server', () => {
+  it('reports a version that changes with the tool schemas, and tells the client to list tools again', async () => {
+    const server = createServer(tempDir());
+    const client = new Client({ name: 'test', version: '0' });
+    let changed = 0;
+    client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+      changed++;
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const version = client.getServerVersion()!.version;
+    expect(version).toMatch(/^\d+\.\d+\.\d+-tools\.[0-9a-f]{10}$/);
+    // the same schemas, the same version
+    const again = await connect(tempDir());
+    expect(again.getServerVersion()!.version).toBe(version);
+    await new Promise(r => setTimeout(r, 20));
+    expect(changed).toBe(1);
+  });
+
   it('lists the tools', async () => {
     const client = await connect(tempDir());
     const { tools } = await client.listTools();

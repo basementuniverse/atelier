@@ -9,7 +9,7 @@ import { directionsToGenerate } from './directions.js';
 import { cameraPitch, resolveMotion, resolveSkeleton, stillOf } from './rig.js';
 import { hasMotion } from './motions.js';
 import { JOINTS, fitRest, motionJoints, type Joints } from './skeleton.js';
-import { Annotation, SkeletonAnimation, Vec2, type RestPose } from './schema.js';
+import { Annotation, SkeletonAnimation, Vec2, type AssetRecord, type RestPose } from './schema.js';
 import { alphaBBox, decode, imageSize } from '../image/raw.js';
 import { normaliseMask } from '../image/markup.js';
 export { normaliseMask } from '../image/markup.js';
@@ -151,7 +151,7 @@ export async function poseStarts(
   const skeleton = resolveSkeleton(project, asset, opts.skeletonId);
   const directions = directionsToGenerate(asset, opts.directions);
   if (!directions.length) throw new Error(`None of those directions belong to "${asset.id}" (${asset.directions.join(', ')}).`);
-  const pitch = cameraPitch(project);
+  const pitch = cameraPitch(project, asset);
   const poses: Record<string, PoseStart> = {};
   const missing: string[] = [];
   for (const direction of directions) {
@@ -208,15 +208,15 @@ const PosePreview = z.object({
 });
 
 /** A motion played on joints that haven't been saved yet: what the editor shows while dragging */
-export function previewPose(project: Project, skeletonId: string, input: unknown): { frames: Joints[]; fps: number } {
+export function previewPose(project: Project, skeletonId: string, input: unknown, asset?: AssetRecord): { frames: Joints[]; fps: number } {
   const { direction, joints, motion: name, draft } = PosePreview.parse(input);
   const skeleton = project.skeleton(skeletonId);
   const motion = draft ?? skeleton.animations[name];
-  const camera = { pitch: cameraPitch(project), direction };
+  const camera = { pitch: cameraPitch(project, asset), direction };
   if (!motion) {
     // a 3D motion (Phase 8), moved on a body fitted to these joints
     if (hasMotion(project, name)) {
-      const m = resolveMotion(project, undefined, { motion: name });
+      const m = resolveMotion(project, asset, { motion: name });
       return { frames: m.joints(joints, camera, m.frames), fps: m.frames / m.duration };
     }
     throw new Error(`Skeleton "${skeleton.id}" has no animation "${name}", and there's no 3D motion of that name`);
@@ -225,7 +225,7 @@ export function previewPose(project: Project, skeletonId: string, input: unknown
 }
 
 export function posePreview(project: Project, req: HumanRequest, input: unknown): { frames: Joints[]; fps: number } {
-  return previewPose(project, String(req.payload.skeleton), input);
+  return previewPose(project, String(req.payload.skeleton), input, req.assetId && project.hasAsset(req.assetId) ? project.asset(req.assetId) : undefined);
 }
 
 export type PoseEdit = { skeleton: string; changed: string[]; saved: string[]; redraw: string[]; note?: string };

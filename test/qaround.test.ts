@@ -15,16 +15,17 @@ import {
   motionFrom2D,
   saveMotion,
   seamReport,
+  spriteContacts,
   spriteFrameTime,
 } from '../src/core/motions.js';
 import { animateFromModel, assetRig, loadRigFile, qaHands, renderRigImages, skeletonFront } from '../src/core/rigmodel.js';
-import { animateTransferMotion, normaliseAsset } from '../src/core/ops.js';
+import { FACING_AWAY_CLAUSE, PROPORTION_CLAUSE, SEAM_CLAUSE, animateTransferMotion, normaliseAsset, retryClauses, transferDuration } from '../src/core/ops.js';
 import { editImage } from '../src/core/generate.js';
 import { generateModel, modelOf } from '../src/core/models.js';
 import { revertAsset } from '../src/core/revert.js';
 import { editModelTexture, readGlb, shareModel } from '../src/core/modeltools.js';
 import { asPng } from '../src/core/pipeline.js';
-import { qaProportions, qaReport } from '../src/core/qa.js';
+import { SEAM_MAX, measureSeam, qaProportions, qaReport, qaWalkCycle, seamJumps } from '../src/core/qa.js';
 import { checkEdit, compositeEdit } from '../src/image/composite.js';
 import { Motion } from '../src/core/schema.js';
 import { BONES, BONE_NAMES, defaultBody, fk, mannequinMeshes } from '../web/render/humanoid.js';
@@ -33,7 +34,9 @@ import { rotY, rotate } from '../web/render/quat.js';
 import { blank, decode, encode, type Rgba } from '../src/image/raw.js';
 import sharp from 'sharp';
 import { fakeLudo } from './fakes.js';
-import { fillRect, figurePng, tempDir } from './helpers.js';
+import { fillRect, figurePng, tempDir, walkFrames } from './helpers.js';
+
+const walkFramesFor = (n: number) => walkFrames(n, 96);
 
 const MIXAMO: Record<string, string> = {
   hips: 'Hips', spine: 'Spine', chest: 'Spine1', upperChest: 'Spine2', neck: 'Neck', head: 'Head',
@@ -212,6 +215,40 @@ describe('the hands check', () => {
     p.updateAsset('kid', { animations: { carry: { action: 'model:motion:carry' } } });
     expect((await qaHands(p, p.asset('kid'), 'carry')).find(r => r.direction === 'w')!.issues).toEqual([]);
   });
+
+  it('warns when a front view holds one arm out to the side, where the motion holds both hands in front', async () => {
+    const p = new Project(tempDir());
+    p.init({ name: 'carry-front', render: 'painted' });
+    character(p);
+    const base = walk();
+    saveMotion(p, Motion.parse({
+      ...base,
+      id: 'carry',
+      rotations: { ...base.rotations, leftUpperArm: base.rotations.spine.map(() => rotY(-90)), rightUpperArm: base.rotations.spine.map(() => rotY(90)), leftLowerArm: base.rotations.spine.map(() => [0, 0, 0, 1]), rightLowerArm: base.rotations.spine.map(() => [0, 0, 0, 1]) },
+    }), 'project');
+    // the rig's own render passes
+    await animateFromModel(p, new Providers(), { assetId: 'kid', motion: 'carry', animation: 'carry', output: 'direct', directions: ['s'], frames: 4 });
+    p.updateAsset('kid', { animations: { carry: { action: 'model:motion:carry' } } });
+    expect((await qaHands(p, p.asset('kid'), 'carry')).find(r => r.direction === 's')!.issues).toEqual([]);
+    // the same frames with an arm held straight out to one side, from the shoulder to the hand's height
+    const out: Buffer[] = [];
+    for (const f of p.listFrameFiles('kid', 'raw', 'carry', 's')) {
+      const img = await decode(f);
+      let top = img.height, bottom = 0, right = 0;
+      for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
+        if (img.data[(y * img.width + x) * 4 + 3] <= 64) continue;
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y);
+        right = Math.max(right, x);
+      }
+      const h = bottom - top;
+      fillRect(img, right, Math.round(top + 0.25 * h), Math.min(img.width - right - 1, Math.round(0.3 * h)), Math.round(0.2 * h), [200, 160, 120]);
+      out.push(await encode(img));
+    }
+    p.writeFrames('kid', 'raw', 'carry', 's', out);
+    const s = (await qaHands(p, p.asset('kid'), 'carry')).find(r => r.direction === 's')!;
+    expect(s.issues[0]?.message).toMatch(/one arm may be held out to the side/);
+  });
 });
 
 describe('transfer motion', () => {
@@ -226,10 +263,14 @@ describe('transfer motion', () => {
     const providers = Providers.of({ ludo: client });
     await expect(animateTransferMotion(p, providers, { assetId: 'kid', animation: 'walk', motion: 'clip', directions: ['s'], videoFormat: 'gif', timeoutSec: 5 })).rejects.toThrow(/acceptSeam/);
     expect(calls.filter(c => c.url.endsWith('/transfer-motion'))).toHaveLength(0);
-    const r = await animateTransferMotion(p, providers, { assetId: 'kid', animation: 'walk', motion: 'clip', directions: ['s'], videoFormat: 'gif', acceptSeam: true, timeoutSec: 5 });
+    // a 1.58 s guide is too short for hydra: refused before sending, naming both fixes
+    await expect(animateTransferMotion(p, providers, { assetId: 'kid', animation: 'walk', motion: 'clip', directions: ['s'], videoFormat: 'gif', acceptSeam: true, timeoutSec: 5 })).rejects.toThrow(/motion_edit \{ id: 'clip', duration: 3, saveAs \}.*fitDuration: true/);
+    await expect(animateTransferMotion(p, providers, { assetId: 'kid', animation: 'walk', motion: 'clip', directions: ['s'], videoFormat: 'gif', acceptSeam: true, duration: 2, timeoutSec: 5 })).rejects.toThrow(/hydra draws 3–5 s in half seconds, not 2 s/);
+    expect(calls.filter(c => c.url.endsWith('/transfer-motion'))).toHaveLength(0);
+    const r = await animateTransferMotion(p, providers, { assetId: 'kid', animation: 'walk', motion: 'clip', directions: ['s'], videoFormat: 'gif', acceptSeam: true, fitDuration: true, timeoutSec: 5 });
     expect(r.warnings.join(' ')).toMatch(/own rigged model/);
     const post = calls.find(c => c.url.endsWith('/transfer-motion'))!;
-    expect((post.body as { duration: number }).duration).toBeGreaterThanOrEqual(1);
+    expect((post.body as { duration: number }).duration).toBe(3);
   });
 
   it('measures each direction against its still after import (qa), and redraws small heads', async () => {
@@ -244,10 +285,15 @@ describe('transfer motion', () => {
     p.updateAsset('kid', { animations: { stand: { frames: 1, fps: 1 } } });
     saveMotion(p, walk(), 'project');
     const { client, calls } = fakeLudo();
-    const r = await animateTransferMotion(p, Providers.of({ ludo: client }), { assetId: 'kid', animation: 'walk', motion: 'clip', directions: ['s'], videoFormat: 'gif', qa: { retries: 1 }, timeoutSec: 5 });
+    const r = await animateTransferMotion(p, Providers.of({ ludo: client }), { assetId: 'kid', animation: 'walk', motion: 'clip', directions: ['s'], videoFormat: 'gif', fitDuration: true, qa: { retries: 1 }, timeoutSec: 5 });
     expect(r.warnings.join(' ')).toMatch(/Head width against the still: s 0\.\d+ \(small: s\)/);
-    expect(calls.filter(c => c.url.endsWith('/transfer-motion'))).toHaveLength(2);
+    const posts = calls.filter(c => c.url.endsWith('/transfer-motion'));
+    expect(posts).toHaveLength(2);
     expect(r.warnings.join(' ')).toMatch(/Redrew s/);
+    // the retry says what to keep (QA 7.2), where the first try had no prompt
+    expect((posts[0].body as { prompt?: string }).prompt).toBeUndefined();
+    expect((posts[1].body as { prompt: string }).prompt).toContain(PROPORTION_CLAUSE);
+    expect(r.warnings.join(' ')).toMatch(/Retried s with the prompt/);
   });
 
   it('refuses a typical adult mannequin for a big-headed character with no rest poses', async () => {
@@ -261,6 +307,82 @@ describe('transfer motion', () => {
     saveMotion(p, walk(), 'project');
     const providers = Providers.of({ ludo: fakeLudo().client });
     await expect(animateTransferMotion(p, providers, { assetId: 'chibi', animation: 'walk', motion: 'clip', directions: ['s'], videoFormat: 'gif' })).rejects.toThrow(/typical adult's/);
+  });
+});
+
+describe('Phase 11: durations, retries, seams and contacts', () => {
+  it("checks a length against Ludo's model before sending, and fits a guide to one it takes", () => {
+    const hydra = { model: 'hydra', durations: [3, 3.5, 4, 4.5, 5] };
+    const forge = { model: 'forge', durations: [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5] };
+    // the QA round's 2.09 s loop: hydra refuses it, naming both fixes
+    expect(() => transferDuration({ guide: 2.09, limits: hydra, what: "motion_edit { id: 'carry', duration: <s>, saveAs }" })).toThrow(/hydra draws 3–5 s in half seconds.*duration: 3, saveAs.*fitDuration: true/);
+    expect(transferDuration({ guide: 2.09, limits: hydra, fit: true, what: '' })).toEqual({ duration: 3, retime: 3 });
+    // slowed to the nearest length at or above, never cut
+    expect(transferDuration({ guide: 3.2, limits: hydra, fit: true, what: '' })).toEqual({ duration: 3.5, retime: 3.5 });
+    expect(transferDuration({ guide: 3.02, limits: hydra, fit: true, what: '' })).toEqual({ duration: 3 });
+    expect(transferDuration({ guide: 3.2, limits: hydra, what: '' })).toEqual({ duration: 3 });
+    expect(transferDuration({ guide: 2.09, limits: forge, what: '' })).toEqual({ duration: 2 });
+    expect(() => transferDuration({ given: 2, limits: hydra, what: '' })).toThrow(/not 2 s/);
+    expect(transferDuration({ given: 4, guide: 2.09, limits: hydra, fit: true, what: '' })).toEqual({ duration: 4, retime: 4 });
+    expect(transferDuration({ preset: 2.2, limits: forge, what: '' })).toEqual({ duration: 2 });
+  });
+
+  it('says what a retry should keep: the proportions, the facing from behind, a seamless loop', () => {
+    expect(retryClauses('s', { head: true, seam: false })).toEqual([PROPORTION_CLAUSE]);
+    expect(retryClauses('n', { head: true, seam: false })).toEqual([PROPORTION_CLAUSE, FACING_AWAY_CLAUSE]);
+    expect(retryClauses('nw', { head: true, seam: false })).toContain(FACING_AWAY_CLAUSE);
+    expect(retryClauses('w', { head: false, seam: true })).toEqual([SEAM_CLAUSE]);
+  });
+
+  it('measures a seam as qa_walk_cycle does', async () => {
+    const frames = [];
+    for (let i = 0; i < 6; i++) {
+      const img = blank(64, 64);
+      fillRect(img, 10 + i * 4, 10, 10, 40, [200, 80, 80]);
+      frames.push(img);
+    }
+    const drift = measureSeam(frames);
+    expect(drift.ratio).toBeGreaterThan(SEAM_MAX);
+    expect(seamJumps(drift)).toBe(true);
+    expect(seamJumps(drift, drift.ratio + 1)).toBe(false);
+    const steady = measureSeam([frames[0], frames[1], frames[0], frames[1]]);
+    expect(seamJumps(steady)).toBe(false);
+  });
+
+  it('redraws a direction whose loop jumps in the same call (qa.maxSeam)', async () => {
+    const p = new Project(tempDir());
+    p.init({ name: 'seam', render: 'painted' });
+    character(p);
+    p.writeFrames('kid', 'raw', 'stand', 's', [await figurePng({ size: 80, canvas: 96 })]);
+    p.updateAsset('kid', { animations: { stand: { frames: 1, fps: 1 } } });
+    saveMotion(p, walk(), 'project');
+    const { client, calls } = fakeLudo({ seamJumps: 1 });
+    const r = await animateTransferMotion(p, Providers.of({ ludo: client }), { assetId: 'kid', animation: 'walk', motion: 'clip', directions: ['s'], videoFormat: 'gif', fitDuration: true, qa: { minHeadRatio: 0.5, retries: 1 }, timeoutSec: 5 });
+    const posts = calls.filter(c => c.url.endsWith('/transfer-motion'));
+    expect(posts).toHaveLength(2);
+    expect(r.warnings.join(' ')).toMatch(/Loop seam in typical steps \(at most 1\.75\): s \d+(\.\d+)? \(jumps: s\)/);
+    expect((posts[1].body as { prompt: string }).prompt).toBe(SEAM_CLAUSE);
+    expect(r.warnings.join(' ')).toMatch(/Redrew s \(.*seam 1(\.\d+)?\)/);
+    // a loop that passes isn't sent again
+    const again = fakeLudo();
+    await animateTransferMotion(p, Providers.of({ ludo: again.client }), { assetId: 'kid', animation: 'walk', motion: 'clip', directions: ['s'], videoFormat: 'gif', fitDuration: true, qa: { minHeadRatio: 0.5 }, timeoutSec: 5 });
+    expect(again.calls.filter(c => c.url.endsWith('/transfer-motion'))).toHaveLength(1);
+  });
+
+  it("takes an animation's contacts from its 3D motion in qa_walk_cycle, for every direction", async () => {
+    const p = new Project(tempDir());
+    p.init({ name: 'contacts', render: 'painted' });
+    character(p);
+    const m = Motion.parse({ ...walk(), contacts: { leftFoot: [[0, 2]], rightFoot: [[4, 6]] } });
+    saveMotion(p, m, 'project');
+    for (const d of ['s', 'w']) p.writeFrames('kid', 'raw', 'walk', d, await walkFramesFor(8));
+    p.updateAsset('kid', { animations: { walk: { frames: 8, fps: 8, action: 'model:motion:clip' } } });
+    const reports = await qaWalkCycle(p, { assetId: 'kid', animation: 'walk', stage: 'raw' });
+    const want = spriteContacts(m, 8);
+    expect(want.length).toBeGreaterThan(0);
+    expect(p.asset('kid').animations.walk.contacts).toEqual(want);
+    for (const r of reports) expect(r.contacts).toEqual(want);
+    expect(p.provenance('kid').some(e => e.op === 'qa_contacts' && /from motion clip/.test(e.note ?? ''))).toBe(true);
   });
 });
 

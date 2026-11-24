@@ -9,8 +9,8 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `project_init` | Creates `art/` | `render`, `projection`, `mirror` |
 | `project_status` | Config, style summary, assets, pending jobs, keys, web app URL. Over 25 assets they're counted by kind | `compact` (`true` always counts, `false` always lists) |
 | `project_config_update` | Edits `art/atelier.json` | `patch`: `budgets`, `export`, `defaults.mirror`, `web` |
-| `style_guide_get` / `style_guide_update` | Reads / edits the style guide | `patch`: `promptPrefix`, `negative`, `palette`, `resolution`, `references`, `providerStyle` (incl. `fal.model`), `view` (`pitch`, `mode`, `fov`, `directions`) |
-| `style_guide_derive` | Measures reference images and applies the palette, references and scaling; Claude then writes the wording from the images. Proposes `view.pitch` from fitted models | `files`, `maxColors`, `name`, `dryRun` |
+| `style_guide_get` / `style_guide_update` | Reads / edits the style guide | `patch`: `promptPrefix`, `negative`, `palette`, `resolution`, `references`, `providerStyle` (incl. `fal.model`), `views` (`default` and `byKind.<kind>`: `pitch`, `mode`, `fov`, `directions`; `view` is the same as `views.default`) |
+| `style_guide_derive` | Measures reference images and applies the palette, references and scaling; Claude then writes the wording from the images. Proposes each kind's camera pitch from fitted models | `files`, `maxColors`, `name`, `dryRun` |
 | `palette_extract` | Builds a palette from an asset or image files | `assetId` or `files`, `maxColors`, `apply` |
 | `web_app` | Starts the web app and returns its URL | |
 
@@ -22,7 +22,7 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | --- | --- | --- |
 | `asset_create` | Creates an asset | `id`, `description`, `kind`, `canvas`, `directions` (`"8"`, `"4"`, `"side"`, `"1"` or a list), `mirror`, `references` (standing, e.g. `["ref:knight-turn"]`) |
 | `asset_list` / `asset_get` | Lists assets / shows one, with its frames and jobs | |
-| `asset_update` | Edits the record and says what changed | `patch`: `pivot`, `baselineY`, `canvas`, `animations.<a>.fps`/`contacts`, `attachmentPoints`, `status`, `tileset.tiles.<t>.fields`, `references`, `reference.labels`, `model.front` / `model.rig.front` (`{ yaw, source: 'human' }`), `model.colour.gamma`; `full` (also return the whole record) |
+| `asset_update` | Edits the record and says what changed | `patch`: `pivot`, `baselineY`, `canvas`, `animations.<a>.fps`/`contacts`, `attachmentPoints`, `status`, `tileset.tiles.<t>.fields`, `references`, `reference.labels`, `model.front` / `model.rig.front` (`{ yaw, source: 'human' }`), `model.colour.gamma`, `view` (the asset's own camera: `pitch`, `mode`, `fov`), `kind`; `full` (also return the whole record) |
 | `asset_set_mirror` | Changes mirroring | `mirror`: `"flip"`, `"generate"` or a map |
 | `asset_history` | Every generation and operation on an asset | |
 | `asset_revert` | Lists generations, or puts one back from `sources/` for free: frames, or a 3D model with its rig | `genId` (leave out to list), `index` for a candidate |
@@ -39,7 +39,7 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `generate_model` | A 3D model (GLB) of an asset from its still: fal (TRELLIS.2, Hunyuan3D, SAM 3D, or multi-view Hunyuan3D and TRELLIS) or Ludo (`prop`, `hero`). Warns when a character comes back flat from the side | `from`, `animation`, `image`, `backImage`, `sideImage`, `views: 'auto'` (the asset's own n and w stills), `seed`, `provider`, `model` |
 | `animate_from_prompt` | Animates a character or still | `animation`, `action` or `template`, `frames`, `fps`, `mode`, `directions` |
 | `animate_from_keyframes` | Interpolates between up to 3 key poses (Ludo) | `animation`, `direction`, `initial`, `middle`, `final` |
-| `animate_transfer_motion` | Puts a named motion, a video's, or a 3D motion on a character (Ludo). A 3D motion is played by the character's own rigged model if it has one, else a mannequin; Ludo is told the guide's length | `animation`, `preset`, `video` or `motion`, `videoFormat`, `directions`, `frames`, `duration`, `fps`, `mode`, `prompt`, `model`, `confirmTypicalBody`, `acceptSeam`, `qa` (`minHeadRatio`, `retries`), `sheet` |
+| `animate_transfer_motion` | Puts a named motion, a video's, or a 3D motion on a character (Ludo). A 3D motion is played by the character's own rigged model if it has one, else a mannequin; Ludo is told the guide's length, checked against what its model takes (hydra 3–5 s) before sending; `qa` redraws small heads and jumpy seams with a prompt saying what to keep | `animation`, `preset`, `video` or `motion`, `videoFormat`, `directions`, `frames`, `duration`, `fps`, `mode`, `prompt`, `model`, `fitDuration`, `confirmTypicalBody`, `acceptSeam`, `qa` (`minHeadRatio`, `maxSeam`, `retries`), `sheet` |
 | `motion_presets` | Lists Ludo's named motions, free | `search`, `limit` |
 | `animate_from_skeleton` | Draws a skeleton's motion, or a 3D motion, on a character (PixelLab) | `animation` or `motion`, `as`, `skeletonId`, `directions`, `frames`, `fps`, `mode`, `templateId`, `acceptSeam`, `sheet` |
 | `skeleton_estimate` | Finds a character's joints (0.1 generations a direction with `method: pixellab`; `method: fit` is free) | `skeletonId`, `animation`, `directions`, `method` |
@@ -85,7 +85,7 @@ See [3D motions](12-motions.md).
 | --- | --- | --- |
 | `rig_model` | Rigs the asset's model (paid: Ludo 1 credit, or Meshy on fal about $0.20), and measures the rig's own front | `type` (`humanoid`, `quadruped`, `other`), `provider` (`ludo` \| `fal`) |
 | `model_clip` | Adds a motion made for the rig (paid, Ludo): a preset, or candidates from a prompt | `preset` or `prompt`, `name`, `mirror`, `inPlace`, `variants`, `loop` |
-| `animate_from_model` | Plays a library motion or a clip on the rig, per direction; `frames: 1` renders a still (rest pose, or posed `at`) | `motion` or `clip`, `animation`, `directions` (a list or a preset), `output` (`direct`, `pixel`, `video`, `keypoints`), `frames`, `at`, `fps`; video: `prompt`, `fromAnimation`, `duration`, `model`, `qa`; `acceptSeam`, `sheet` |
+| `animate_from_model` | Plays a library motion or a clip on the rig, per direction; `frames: 1` renders a still (rest pose, or posed `at`) | `motion` or `clip`, `animation`, `directions` (a list or a preset), `output` (`direct`, `pixel`, `video`, `keypoints`), `frames`, `at`, `fps`; video: `prompt`, `fromAnimation`, `duration`, `fitDuration`, `model`, `qa` (`minHeadRatio`, `maxSeam`, `retries`); `acceptSeam`, `sheet` |
 | `model_texture_edit` | Recolours part of the model's texture, in the model and its rig, by colour range (free) | `select` (`hue`, `saturation`, `value`), `to` or `sample`, `grow`, `dryRun` |
 | `model_share` | Gives an asset another asset's model, rig and clips, front and fit included (free) | `from`, `to` |
 
@@ -116,7 +116,7 @@ Art direction for other assets, never exported. See [Reference images](10-refere
 | --- | --- | --- |
 | `normalise_frames` | `raw/` → `frames/`, with effects | `animation`, `directions` (only these), `align` (`set` \| `frame`), `tolerance`, `sheet` |
 | `qa_report` | Every check: pass, warn or fail, with each animation's head width against its stand | |
-| `qa_walk_cycle` | Contacts, loop seam, wobble, head and height against the stand | `animation`, `direction`, `sheet` |
+| `qa_walk_cycle` | Contacts (from the 3D motion, for an animation drawn from one), loop seam, wobble, head and height against the stand | `animation`, `direction`, `sheet` |
 | `clean_strays` | Removes detached specks | `dryRun`, `maxShare` |
 | `quantise_palette` | Snaps colours to the palette | `palette`, `maxColors`, `stage` |
 | `pixelate` | Turns painted frames into pixel art, rebuilt by each normalise | `pixelSize`, `colours`, `remove` |
@@ -143,7 +143,7 @@ All effect tools take `remove: true` to undo.
 
 | Tool | Does | Key parameters |
 | --- | --- | --- |
-| `model_fit_view` | Finds the pitch, turn, scale and offset the still was drawn at, by overlap; sets the model's front unless set by hand, and lifts a texture that renders darker than the still (`model.colour.gamma`) | `direction`, `animation`, `frame`, `pitch` (fix it), `keepFront` |
+| `model_fit_view` | Finds the pitch, turn, scale and offset the still was drawn at, by overlap; sets the model's front unless set by hand, and lifts a texture that renders darker than the still (`model.colour.gamma`). With a front set by hand, searches ±30° round it, then the whole turn if that overlaps under 50%; says when the pitch is far from the asset's camera | `direction`, `animation`, `frame`, `pitch` (fix it), `keepFront` |
 | `render_model` | The model from any view, as images, without writing frames | `direction` or `yaw`, `pitch`, `mode`, `fov`, `passes` (`colour`, `lit`, `depth`, `normals`, `mask` (white on black), `parts`), `size`, `supersample` |
 
 `generate_model` (paid) is under Generating; `generate_rotation { method: 'model' }` writes the frames.

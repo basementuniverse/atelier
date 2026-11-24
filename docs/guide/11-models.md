@@ -11,7 +11,8 @@ Drawing a sprite one direction at a time drifts: a car redrawn in 32 directions 
 
 ## How models work
 
-- **The camera is part of the style guide.** `view.pitch` is how far the camera looks down: 0 is a side view, 30 the usual three-quarter view, 50 nearly overhead. Unset, it comes from `projection` (side 0, three-quarter 30, top-down 50), the same angle skeleton motions have always used. `view.mode` is `orthographic` (the default: sprites have no perspective) or `perspective`, with `fov`.
+- **The camera is part of the style guide.** `views.default.pitch` is how far the camera looks down: 0 is a side view, 30 the usual three-quarter view, 50 nearly overhead. Unset, it comes from `projection` (side 0, three-quarter 30, top-down 50), the same angle skeleton motions have always used. `mode` is `orthographic` (the default: sprites have no perspective) or `perspective`, with `fov`.
+- **Each kind of asset can have its own camera.** A game often draws its characters nearly level and its vehicles and props from well above. `views.byKind` changes the default for every asset of a kind (`character`, `object`, `prop`, `scene`, `tileset` …), and an asset's own `view` changes it again. Renders, fits, guide videos and skeleton motions all use the asset's camera. An older style guide's `view` reads as `views.default`.
 - **A direction is a yaw.** A direction's yaw is how far it's turned from facing the camera: `s` 0, `se` 45, `e` 90, `n` 180, `w` −90. Besides the 8 compass directions there are two new presets: `compass-16` (`s ssw sw wsw w …`) and `yaw-32` (`y000 y011 y023 … y349`, 11.25° apart).
 - **A model is a GLB** in `art/assets/<id>/models/`, recorded on the asset as `model`. It's checked in like `depth/`, because it was paid for and every render depends on it. Atelier stands it on the ground with its footprint centred, and turns it by `model.front.yaw` so its front faces `s`.
 - **Renders are rebuilt, not stored.** The same model and view always give the same pixels, on any machine, so frames can be rendered again at any time for free.
@@ -22,9 +23,15 @@ Drawing a sprite one direction at a time drifts: a car redrawn in 32 directions 
 
 > Using Atelier, the game's camera looks down about **<35>**°. Set the style guide's view to that.
 
-Claude calls `style_guide_update { view: { pitch: 35 } }`. Skeleton motions follow it too, so set it before animating, or redraw afterwards.
+Claude calls `style_guide_update { views: { default: { pitch: 35 } } }` (`{ view: { pitch: 35 } }` does the same). Skeleton motions follow it too, so set it before animating, or redraw afterwards.
 
-**Not sure of the angle?** Fit a model to a few of the game's sprites (below). `style_guide_derive` then proposes the pitch they agree on: the camera measured rather than guessed.
+## Recipe: a different camera for props and vehicles
+
+> Using Atelier, our characters are drawn almost level (**<1>**°), but props, objects and scenes are drawn from **<55>**° up. Set that up.
+
+Claude calls `style_guide_update { views: { default: { pitch: 1 }, byKind: { object: { pitch: 55 }, prop: { pitch: 55 }, scene: { pitch: 55 }, tileset: { pitch: 55 } } } }`. For one asset that differs from its kind, `asset_update { view: { pitch: 40 } }`. The Model page says which camera an asset uses and where it came from.
+
+**Not sure of the angle?** Fit a model to a few of the game's sprites (below). `style_guide_derive` then proposes the pitch each kind's fits agree on: the camera measured rather than guessed. `model_fit_view` also says when a still was drawn far from its asset's camera, and proposes the kind whose camera it matches.
 
 ## Recipe: a model of an asset
 
@@ -47,6 +54,8 @@ Claude calls `style_guide_update { view: { pitch: 35 } }`. Skeleton motions foll
 2. **`model_fit_view`** (free) finds the pitch, turn and scale the still was drawn at. It renders the model at many views and scores each by how well its outline overlaps the still's, with a colour check that tells front from back. The result shows the source, the render, and the two overlaid: red where only the source is, blue where only the render is, white where they agree.
    - The **scale** it finds is what frames are rendered at, so the model keeps the sprite's size.
    - If the generator turned the model round (it happens), the fit turns its **front** back to face `s`, unless you've set the front yourself.
+   - **With a front set by hand** (or `keepFront`), only ±30° round it is searched. If the best there overlaps the still by less than half, the whole turn is searched too, and the better is kept: the result says the still looks turned from where its front says. Either the still wasn't drawn facing its direction (a car's `s` still drawn three-quarters on), or the front is wrong.
+   - **The pitch it finds** is compared with the asset's camera: far from it (15° or more), the result proposes a camera for the asset's kind, or the kind whose camera it matches.
    - **Fix the pitch** with `pitch` when you know the camera, so only the turn and scale are searched.
    - **A texture baked darker than the still** (TRELLIS.2 bakes a de-lit albedo: a light tan skin rendered dark brown) is measured too: the fit sets `model.colour.gamma`, which lifts it in every render. Set it by hand with `asset_update { model: { colour: { gamma: 0.6, source: 'human' } } }`, or `null` to drop it.
 
@@ -116,6 +125,8 @@ The saved model replaces the asset's model, with its fit set to the view you pla
 | "has no 3D model yet" | Run `generate_model`, or build one from boxes on the Model page. |
 | The fit overlaps less than 80% | The still may be cropped, posed differently from the model, or drawn with perspective. Check the overlay; fix the pitch if you know it; nudge the fit on the Model page. |
 | Front and back swapped | Set the front on the Model page (+180°). The fit then keeps it. |
+| The fit says the still was drawn far from the asset's camera | Give the kind a camera (`views.byKind`), the asset its own (`asset_update { view }`), or change the asset's `kind` to one whose camera it matches. |
+| The fit says the still looks turned from its front | The still wasn't drawn facing its direction, or the front set by hand is wrong: check the overlay and the ring on the Model page. |
 | The model renders too dark | Run `model_fit_view` (it measures `model.colour.gamma`), or set the gamma by hand. |
 | The model is flat from the side | Try Ludo's `hero`, or a multi-view model with the asset's own back and side stills (`model: 'hunyuan3d-mv', views: 'auto'`). |
 | Went back to the wrong model | `asset_revert` lists model and rig generations; restoring one keeps the current model in the history. |

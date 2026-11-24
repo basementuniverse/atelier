@@ -248,11 +248,51 @@ export const StyleView = z.object({
 });
 export type StyleView = z.infer<typeof StyleView>;
 
-export const StyleGuide = z.object({
+/**
+ * 'scene': a mockup or concept image to take apart (decompose_layers, extract_objects), not exported as a sprite.
+ * 'tileset': a set of tiles for tile-map; the canvas is one tile, each animation is a tile (see `tileset`).
+ * 'reference': reference images (a cut-out from a mockup, variations, a turnaround or poses), art direction for
+ *   other assets (`ref:<id>`), never exported. Its images are the frames of raw/stand/default (see `reference`).
+ */
+export const AssetKind = z.enum(['character', 'object', 'prop', 'tile', 'effect', 'ui', 'scene', 'tileset', 'reference']);
+export type AssetKindName = z.infer<typeof AssetKind>;
+
+/** Part of a camera: a kind's or an asset's changes to the default (Phase 11) */
+export const ViewPatch = z.object({
+  pitch: z.number().min(0).max(90).optional(),
+  mode: z.enum(['orthographic', 'perspective']).optional(),
+  fov: z.number().min(1).max(120).optional(),
+  directions: z.string().optional(),
+});
+export type ViewPatch = z.infer<typeof ViewPatch>;
+
+/**
+ * A camera per kind of asset (Phase 11): one game can draw its characters
+ * nearly level and its vehicles from well above. `default` is the old
+ * `style.view`; `byKind` changes it for every asset of a kind, and an asset's
+ * own `view` changes it again.
+ */
+export const StyleViews = z.object({
+  default: StyleView.prefault({}),
+  byKind: z.partialRecord(AssetKind, ViewPatch).default({}),
+});
+export type StyleViews = z.infer<typeof StyleViews>;
+
+/** An old `style.view` reads as `views.default`; a patch's `view` (style_guide_update { view }) is merged into it */
+function liftView(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !('view' in raw)) return raw;
+  const { view, ...rest } = raw as Record<string, unknown>;
+  if (!view || typeof view !== 'object') return rest;
+  const views = (rest.views && typeof rest.views === 'object' ? rest.views : {}) as Record<string, unknown>;
+  const current = (views.default && typeof views.default === 'object' ? views.default : {}) as Record<string, unknown>;
+  return { ...rest, views: { ...views, default: { ...current, ...view } } };
+}
+
+const StyleGuideObject = z.object({
   name: z.string(),
   render: RenderStyle.default('pixel'),
   projection: Projection.default('three-quarter'),
-  view: StyleView.prefault({}),
+  views: StyleViews.prefault({}),
   promptPrefix: z.string().default(''),
   negative: z.array(z.string()).default([]),
   palette: z
@@ -290,7 +330,8 @@ export const StyleGuide = z.object({
     .prefault({}),
   notes: z.string().default(''),
 });
-export type StyleGuide = z.infer<typeof StyleGuide>;
+export const StyleGuide = z.preprocess(liftView, StyleGuideObject);
+export type StyleGuide = z.infer<typeof StyleGuideObject>;
 
 // -----------------------------------------------------------------------------
 // assets/<id>/asset.json
@@ -593,13 +634,6 @@ export const PixelateConfig = z.object({
 });
 export type PixelateConfig = z.infer<typeof PixelateConfig>;
 
-/**
- * 'scene': a mockup or concept image to take apart (decompose_layers, extract_objects), not exported as a sprite.
- * 'tileset': a set of tiles for tile-map; the canvas is one tile, each animation is a tile (see `tileset`).
- * 'reference': reference images (a cut-out from a mockup, variations, a turnaround or poses), art direction for
- *   other assets (`ref:<id>`), never exported. Its images are the frames of raw/stand/default (see `reference`).
- */
-export const AssetKind = z.enum(['character', 'object', 'prop', 'tile', 'effect', 'ui', 'scene', 'tileset', 'reference']);
 
 /** A box in an image's pixels */
 export const Rect = z.object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() });
@@ -808,6 +842,8 @@ export const AssetRecord = z.object({
   normalMap: NormalMapConfig.optional(),
   pixelate: PixelateConfig.optional(),
   proxy: ProxyModel.optional(),
+  /** this asset's changes to its kind's camera (style.views), e.g. a vehicle among props drawn from higher up */
+  view: ViewPatch.optional(),
   /** a 3D model of the asset (Phase 7): generate_model, the Model page's box editor, or a proxy's GLB */
   model: ModelRecord.optional(),
   /** earlier models (newest last), rigs included, kept when a new one replaced them: asset_revert puts one back */

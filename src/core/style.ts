@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Project } from './project.js';
-import type { StyleGuide } from './schema.js';
+import type { AssetRecord, StyleGuide } from './schema.js';
+import { viewSourceOf } from './view.js';
 import { extractPaletteTo } from './ops.js';
 import { measureImage, type ImageMeasure } from '../image/analyse.js';
 import { decode } from '../image/raw.js';
@@ -97,21 +98,35 @@ export async function deriveStyle(project: Project, opts: DeriveOptions): Promis
 }
 
 /**
- * view.pitch from the fits of assets' models (Phase 7 step 5): the game's
- * camera measured rather than described. Only proposed, since every
- * skeleton motion and render follows it.
+ * A camera pitch from the fits of assets' models (Phase 7 step 5, per kind
+ * since Phase 11): the game's camera measured rather than described. Fits
+ * are grouped by kind; each group whose median disagrees with its camera
+ * gets a proposal. Only proposed, since every skeleton motion and render
+ * follows it.
  */
 export function pitchProposal(project: Project): string | undefined {
+  const style = project.styleGuide();
   const fits = project
     .listAssets()
-    .map(a => ({ id: a.id, fit: a.model?.fit }))
-    .filter((f): f is { id: string; fit: NonNullable<typeof f.fit> } => !!f.fit && f.fit.source === 'fit' && f.fit.iou >= 0.85);
+    .map(a => ({ id: a.id, kind: a.kind, own: a.view?.pitch !== undefined, fit: a.model?.fit }))
+    .filter((f): f is { id: string; kind: AssetRecord['kind']; own: boolean; fit: NonNullable<typeof f.fit> } => !!f.fit && f.fit.source === 'fit' && f.fit.iou >= 0.85 && !f.own);
   if (!fits.length) return undefined;
-  const pitches = fits.map(f => f.fit.pitch).sort((a, b) => a - b);
-  const median = pitches[Math.floor(pitches.length / 2)];
-  const spread = pitches[pitches.length - 1] - pitches[0];
-  const current = project.styleGuide().view.pitch;
-  if (current !== undefined && Math.abs(current - median) < 1) return undefined;
-  const list = fits.map(f => `${f.id} ${f.fit.pitch}°`).join(', ');
-  return `view.pitch: models fitted to their sprites put the camera at ${median}° (${list})${fits.length > 1 && spread > 6 ? `, though they disagree by ${spread}°` : ''}. ${current === undefined ? 'It\'s unset, so the projection\'s default is used' : `It's ${current}° now`}: set it with style_guide_update { view: { pitch: ${median} } } if that's the game's camera.`;
+  const kinds = [...new Set(fits.map(f => f.kind))];
+  const lines: string[] = [];
+  for (const kind of kinds) {
+    const group = fits.filter(f => f.kind === kind);
+    const pitches = group.map(f => f.fit.pitch).sort((a, b) => a - b);
+    const median = pitches[Math.floor(pitches.length / 2)];
+    const spread = pitches[pitches.length - 1] - pitches[0];
+    const v = viewSourceOf(style, { kind });
+    if (v.pitchFrom !== 'projection' && Math.abs(v.pitch - median) < 1) continue;
+    const list = group.map(f => `${f.id} ${f.fit.pitch}°`).join(', ');
+    // one kind and no cameras by kind yet: it's the game's camera
+    const target = kinds.length === 1 && !Object.keys(style.views.byKind).length && v.source === 'default' ? 'default' : 'kind';
+    const patch = target === 'default' ? `{ views: { default: { pitch: ${median} } } }` : `{ views: { byKind: { ${kind}: { pitch: ${median} } } } }`;
+    lines.push(
+      `${kind} assets' models fitted to their sprites put the camera at ${median}° (${list})${group.length > 1 && spread > 6 ? `, though they disagree by ${spread}°` : ''}. ${v.pitchFrom === 'projection' ? "No camera sets a pitch, so the projection's default is used" : `Their camera is ${v.pitch}° now (${v.pitchFrom === 'kind' ? `views.byKind.${kind}` : v.pitchFrom === 'default' ? 'views.default' : v.pitchFrom})`}: set it with style_guide_update ${patch} if that's how they're drawn.`
+    );
+  }
+  return lines.length ? `Camera pitch: ${lines.join(' ')}` : undefined;
 }

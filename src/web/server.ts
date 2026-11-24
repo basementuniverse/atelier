@@ -60,7 +60,7 @@ import { cameraPitch, resolveMotion, stillOf } from '../core/rig.js';
 import type { Joints } from '../core/skeleton.js';
 import { FrameAt, ModelFit, ModelPrimitive } from '../core/schema.js';
 import { imageSize } from '../image/raw.js';
-import { viewOf } from '../core/view.js';
+import { describeViewSource, viewOf, viewSourceOf } from '../core/view.js';
 import { yawOf } from '../core/directions.js';
 import { lightVector, modelPath } from '../core/render.js';
 import { previewBundle } from '../export/preview.js';
@@ -606,7 +606,7 @@ export async function startWebServer(
           const withBody = { ...motion, joints: resolveMotionFor(asset, id).joints };
           const frames = b.frames ?? motion.frames;
           return {
-            frames: withBody.joints(rest.joints, { pitch: cameraPitch(project), direction: b.direction }, frames),
+            frames: withBody.joints(rest.joints, { pitch: cameraPitch(project, asset), direction: b.direction }, frames),
             fps: frames / motion.duration,
             still: fileUrl(stillOf(project, asset, rest.animation, b.direction)),
             size: rest.size,
@@ -870,7 +870,7 @@ export async function startWebServer(
               drawnFrom: drawnFrom(id),
             };
           }
-          if (method === 'POST' && parts[3] === 'preview') return previewPose(project, starts.skeleton, body);
+          if (method === 'POST' && parts[3] === 'preview') return previewPose(project, starts.skeleton, body, project.asset(id));
           if (method === 'POST' && !parts[3]) return applyPoseEdit(project, { assetId: id, skeleton: starts.skeleton, starts: starts.poses, input: body, op: 'web_pose' });
         } catch (e) {
           if (e instanceof Error && !(e instanceof z.ZodError) && !(e instanceof HttpError)) throw new HttpError(400, e.message);
@@ -931,7 +931,7 @@ export async function startWebServer(
   /** A 3D motion on a character's own body, without copying it into the game (the page only looks) */
   function resolveMotionFor(asset: AssetRecord, id: string) {
     const { motion } = getMotion(project, id);
-    const body = bodyOf(project, asset, cameraPitch(project));
+    const body = bodyOf(project, asset, cameraPitch(project, asset));
     return { joints: (rest: Joints, camera: { pitch: number; direction: string }, frames: number) => motionJoints3d(body, motion, rest, camera, frames) };
   }
 
@@ -963,7 +963,11 @@ export async function startWebServer(
       asset: { id, kind: asset.kind, description: asset.description, canvas: asset.canvas, pivot: asset.pivot, baselineY: asset.baselineY, directions: asset.directions, mirror: asset.mirror },
       model,
       glb: glb && fs.existsSync(glb) ? fileUrl(glb) : null,
-      view: viewOf(style),
+      view: viewOf(style, asset),
+      camera: (() => {
+        const v = viewSourceOf(style, asset);
+        return { source: v.source, pitchFrom: v.pitchFrom, kind: asset.kind, text: describeViewSource(v) };
+      })(),
       workingScale: style.resolution.workingScale,
       render: style.render,
       light: lightVector(style.light.direction),

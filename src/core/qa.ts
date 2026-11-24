@@ -11,6 +11,7 @@ import { DEFAULT_STAND_ANIMATION } from './pipeline.js';
 import { cameraPitch, drawnFrom } from './rig.js';
 import { swayOf, type Joints } from './skeleton.js';
 import { yawOf } from './directions.js';
+import { getMotion, hasMotion, spriteContacts } from './motions.js';
 
 /**
  * Deterministic checks on normalised frames. Nothing here calls a provider:
@@ -54,7 +55,7 @@ function requestedSway(project: Project, asset: AssetRecord, animation: string, 
   const rest = asset.rig?.rest[direction];
   const motion = drawnFrom(project, asset, animation);
   if (!spec || !rest || !motion) return 0;
-  return swayOf(motion.joints(rest.joints, { pitch: cameraPitch(project), direction }, spec.frames));
+  return swayOf(motion.joints(rest.joints, { pitch: cameraPitch(project, asset), direction }, spec.frames));
 }
 
 /**
@@ -178,6 +179,37 @@ export async function qaProportions(
   return reports;
 }
 
+/** A loop's seam above this many typical steps is a visible jump (qa_walk_cycle; animate_* { qa: { maxSeam } }) */
+export const SEAM_MAX = 1.75;
+
+export type SeamMeasure = { seam: number; diffs: number[]; typical: number; ratio: number };
+
+/** A loop's last → first change against its typical step (the median frame-to-frame change) */
+export function measureSeam(images: Rgba[]): SeamMeasure {
+  const diffs = images.slice(1).map((img, i) => frameDiff(images[i], img));
+  const seam = images.length > 1 ? frameDiff(images[images.length - 1], images[0]) : 0;
+  const typical = median(diffs);
+  return { seam, diffs, typical, ratio: typical > 0 ? seam / typical : seam > 0 ? Infinity : 1 };
+}
+
+/** A jump must beat both `max` typical steps and every step inside the cycle (steps are rarely even) */
+export function seamJumps(m: SeamMeasure, max = SEAM_MAX): boolean {
+  return m.diffs.length > 0 && m.ratio > max && m.seam > 1.25 * Math.max(...m.diffs);
+}
+
+/** Each direction's loop seam on one stage (raw by default: what animate_* { qa } checks before normalising) */
+export async function qaSeams(project: Project, asset: AssetRecord, animation: string, opts: { stage?: FrameStage; directions?: string[]; maxSeam?: number } = {}): Promise<Map<string, { ratio: number; jumps: boolean }>> {
+  const frames = project.framesOnDisk(asset.id, opts.stage ?? 'raw')[animation] ?? {};
+  const out = new Map<string, { ratio: number; jumps: boolean }>();
+  for (const d of opts.directions ?? asset.directions.filter(x => !(x in asset.mirror))) {
+    const files = frames[d];
+    if (!files || files.length < 3) continue;
+    const m = measureSeam(await Promise.all(files.map(f => decode(f))));
+    out.set(d, { ratio: round(m.ratio, 2), jumps: seamJumps(m, opts.maxSeam) });
+  }
+  return out;
+}
+
 export type WalkCycleReport = {
   animation: string;
   direction: string;
@@ -197,6 +229,15 @@ export type WalkCycleReport = {
   proportions?: { head: number; height: number };
   issues: QaIssue[];
 };
+
+/** An animation with no contacts drawn from a 3D motion (action model:motion:<id>): the motion's foot plants on its frames */
+function motionContacts(project: Project, asset: AssetRecord, animation: string, frames: number): { motion: string; contacts: number[] } | undefined {
+  const spec = asset.animations[animation];
+  const id = spec?.action?.match(/^model:motion:(.+)$/)?.[1];
+  if (!spec || spec.contacts?.length || !id || frames < 2 || !hasMotion(project, id)) return undefined;
+  const contacts = spriteContacts(getMotion(project, id).motion, frames);
+  return contacts.length ? { motion: id, contacts } : undefined;
+}
 
 /**
  * When an animation has no contacts, record the foot plants QA found: the set
@@ -225,13 +266,20 @@ export async function qaWalkCycle(
   project: Project,
   opts: { assetId: string; animation: string; direction?: string; tolerance?: number; stage?: FrameStage; recordContacts?: boolean }
 ): Promise<WalkCycleReport[]> {
-  const asset = project.asset(opts.assetId);
+  let asset = project.asset(opts.assetId);
   const stage = opts.stage ?? 'frames';
   const tol = opts.tolerance ?? 1;
-  const spec = asset.animations[opts.animation];
   // frames before the asset's effects, when it has any (a baked ground shadow would hide where the feet are)
   const onDisk = (stage === 'frames' ? project.framesOnDisk(asset.id, 'base')[opts.animation] : undefined) ?? project.framesOnDisk(asset.id, stage)[opts.animation];
   if (!onDisk) throw new Error(`No ${stage} frames for "${opts.animation}"${stage === 'frames' ? ' — run normalise_frames first' : ''}`);
+  // drawn from a 3D motion: its own foot plants, for every direction (QA 7.5: one direction's suggestion was recorded for all)
+  const fromMotion = motionContacts(project, asset, opts.animation, Math.max(0, ...Object.values(onDisk).map(f => f.length)));
+  if (fromMotion && opts.recordContacts !== false && !opts.direction) {
+    project.updateAsset(asset.id, { animations: { [opts.animation]: { contacts: fromMotion.contacts } } });
+    project.record({ assetId: asset.id, op: 'qa_contacts', note: `${opts.animation}: contacts [${fromMotion.contacts.join(', ')}] from motion ${fromMotion.motion}`, affectsExport: false });
+    asset = project.asset(asset.id);
+  }
+  const spec = fromMotion && !asset.animations[opts.animation]?.contacts?.length ? { ...asset.animations[opts.animation], contacts: fromMotion.contacts } : asset.animations[opts.animation];
   // mirrored directions are flips of their source, so checking the source covers them
   const dirs = (opts.direction ? [opts.direction] : asset.directions.filter(d => !(d in asset.mirror))).filter(d => onDisk[d]);
   const reports: WalkCycleReport[] = [];
@@ -285,13 +333,10 @@ export async function qaWalkCycle(
     }
 
     // Loop seam
-    const diffs = images.slice(1).map((img, i) => frameDiff(images[i], img));
-    const seam = frameDiff(images[images.length - 1], images[0]);
-    const typical = median(diffs);
-    const seamRatio = typical > 0 ? seam / typical : seam > 0 ? Infinity : 1;
+    const seamOf = measureSeam(images);
+    const { diffs, typical, ratio: seamRatio } = seamOf;
     if (spec?.mode !== 'play-once-and-stop' && spec?.mode !== 'play-once-and-reset') {
-      // a jump must beat both the typical step and every step inside the cycle (steps are rarely even)
-      if (seamRatio > 1.75 && seam > 1.25 * Math.max(...diffs)) {
+      if (seamJumps(seamOf)) {
         issues.push({ level: 'warn', where, message: `loop seam: last → first changes ${round(seamRatio, 2)}× more than a typical step (visible jump)` });
       }
       else if (typical > 0 && seamRatio < 0.15) issues.push({ level: 'warn', where, message: 'last frame almost duplicates the first: the loop will hold for an extra frame' });
@@ -400,7 +445,7 @@ export async function qaSkeletonFollow(project: Project, asset: AssetRecord, ani
   for (const [direction, rest] of Object.entries(asset.rig?.rest ?? {})) {
     const files = project.listFrameFiles(asset.id, 'raw', animation, direction);
     if (!files.length || files.length !== spec.frames) continue;
-    const poses = motion.joints(rest.joints, { pitch: cameraPitch(project), direction }, spec.frames);
+    const poses = motion.joints(rest.joints, { pitch: cameraPitch(project, asset), direction }, spec.frames);
     const coverage: number[] = [];
     for (const [i, file] of files.entries()) coverage.push(round(limbCoverage(await decode(file), poses[i], motion.pad)));
     const off = coverage.flatMap((c, i) => (c < FOLLOW_WARN ? [i] : []));

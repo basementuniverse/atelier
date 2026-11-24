@@ -600,7 +600,7 @@ export async function buildCutout(project: Project, asset: AssetRecord, opts: Om
   const resolved = Object.fromEntries(
     names.map(n => [n, skeleton.animations[n] ? resolveMotion(project, asset, { skeletonId: skeleton.id, animation: n }) : resolveMotion(project, asset, { motion: n })])
   );
-  const pitch = cameraPitch(project);
+  const pitch = cameraPitch(project, asset);
   const samples = opts.samples ?? 2;
   const overlap = opts.overlap ?? Math.max(1, Math.round(asset.canvas.height / 32));
   const origin = asset.pivot;

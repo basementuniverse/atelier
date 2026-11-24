@@ -18,9 +18,13 @@ Status as of 17 Nov 2026: **Phases 0–4 complete, including their gates. Phases
 
 **QA round, 22 Nov 2026:** fixes and tools from remaking the Recycling Centre's walking and carrying characters (§12 "QA round: characters"): the rig's own front, Ludo told the guide's length, motions measured in typical steps with whole-cycle loops, masked edits put back on their frame, proportions and hands checks against the stand, multi-view models and a flat-model check, model history and revert, texture recolouring, shared models, and smaller tool results.
 
-**Every planned phase is built.** What's left is live: the gates of Phases 5–10, the providers not yet called (fal, Meshy, SAM 3D Body, Ludo's rigging and clips), and the open questions in §14.
+**Phases 0–11 are built.** What's left of them is live: the gates of Phases 5–11, the providers not yet called (fal, Meshy, SAM 3D Body, Ludo's rigging and clips), and the open questions in §14.
 
-This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–10 are built, and what's still to check live. For installing and configuring Atelier, see [SETUP.md](./SETUP.md); for using it, see [the guide](./guide/README.md).
+**Phase 11, built 24 Nov 2026:** the quick fixes left from round 2 of the 22 Nov QA round, and two from the review. Ludo's valid durations per model, checked before anything is sent, with `fitDuration` playing a short guide slowed to one (hydra takes 3–5 s); QA retries that add a proportion clause (and "seen from behind" for back views) and redraw loops that jump at their seam (`qa.maxSeam`) in the same call; contacts from the motion, both on the video path and in `qa_walk_cycle`; a server version that follows the tool schemas, and `tools/list_changed` once a client connects; front and back views checked for one arm held out; a camera per kind of asset (`style.views`, and `asset.view`); `model_fit_view` searching the whole turn when a hand-set front's ±30° overlaps under half, and saying when a fitted pitch is far from the asset's camera; and the logo. 517 offline tests; the pages checked in a browser. §12 "Phase 11" has the details.
+
+**Planned, 24 Nov 2026:** after a review against the Recycling Centre (§12 "The plan after Phase 10"), Phase 11 (built), then Phase 12 (the workflow spine: asset stages, next steps, recipes, and the web app rebuilt round them), Phase 13 (Character Studio: kits, anchors from the rig, head lock), Phase 14 (model pipeline, version 2: direction audit, model sheets, a tournament scored against every still, Blender renders) and Phase 15 (the assistant). Phases 16–21 are a backlog of every idea noted while building Phases 1–10 that isn't built yet.
+
+This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–11 are built, what's still to check live, and the plan for Phases 12–21. For installing and configuring Atelier, see [SETUP.md](./SETUP.md); for using it, see [the guide](./guide/README.md).
 
 ---
 
@@ -151,7 +155,7 @@ src/
     pixelate.ts          pixelate: the recipe, its palette (the style guide's, or the asset's own, kept on the record), setPixelate
     revert.ts            asset_revert: what a generation's sources/ can restore, replayed through the importers' placing code
     layers.ts            scene assets, decomposeLayers, layer sets + sheet, extractObjects (→ prop assets, candidates or references)
-    view.ts              the game's camera (Phase 7): pitchOf / viewOf style.view, projectMove (§6.6 step 4), re-exports camera.js
+    view.ts              the game's camera (Phase 7): viewSourceOf / pitchOf / viewOf an asset's camera (style.views by kind, asset.view; Phase 11), projectMove (§6.6 step 4), re-exports camera.js
     render.ts            Node side of the renderer: loadModel (GLB set on the ground, textures decoded by sharp, cached by mtime),
                          assetFrame (working canvas, ground point on the pivot), renderView, sharedScale, lightVector
     motions.ts           3D motions (Phase 8): the library ($ATELIER_LIBRARY_DIR) and art/motions/, lookup and use (copy in),
@@ -610,7 +614,7 @@ $ATELIER_LIBRARY_DIR/motions/<id>.json  motions shared by every game on this mac
 
 Renders aren't stored: the same model and view give the same pixels, so they're rebuilt when needed. Renders sent to a provider go to `sources/` with the request, as every input does.
 
-#### The view (`style.view`)
+#### The view (`style.views`, and `asset.view`)
 
 The game's camera, as numbers. Today the projection is a word (`three-quarter`) that each provider maps to its own camera, and the skeleton turns it into a pitch (§6.6 step 4). Phases 7–9 render and project in 3D, so the angle has to be exact and shared:
 
@@ -622,7 +626,8 @@ The game's camera, as numbers. Today the projection is a word (`three-quarter`) 
 - **`mode`** is `orthographic` (the default: sprites have no perspective) or `perspective`, with `fov` (vertical, degrees) and the camera far enough back to frame the model.
 - **Yaw** is how far a figure is turned from facing the camera, positive towards facing screen-right: `s` 0, `se` 45, `e` 90, `n` 180, `w` −90. That is Ludo's camera rotation mapping as found live (§9.2), so the two agree.
 - **Two new direction presets**, since `sprite` takes free-form names: `compass-16` (`s ssw sw wsw w …`) and `yaw-32` (`y000 y011 y023 … y349`: 11.25° steps named by whole degrees). Mirroring maps a yaw θ to −θ, as `{ e: w }` does today.
-- **Measured, not described.** `model_fit_view` finds the pitch an image was drawn at (§12 Phase 7 step 5). Fitted on a few of a game's assets, it gives `style_guide_derive` a `pitch` to propose.
+- **Measured, not described.** `model_fit_view` finds the pitch an image was drawn at (§12 Phase 7 step 5). Fitted on a few of a game's assets, it gives `style_guide_derive` a `pitch` to propose, per kind.
+- **A camera per kind of asset (Phase 11).** One game can draw its characters nearly level and its vehicles from well above (the Recycling Centre: 1° and 55°), so the style guide holds `views: { default: View, byKind: { <AssetKind>: Partial<View> } }`, and an asset may set its own `view` (a `Partial<View>`). An asset's camera is the default, changed by its kind's, then by its own (`viewSourceOf(style, asset)` in `core/view.ts`, which also says which layer set it). `viewOf`, `pitchOf`, `cameraPitch` and `directionView` take the asset, so renders, fits, guide videos, mannequins and skeleton projection all use it; with no asset (a motion's own sheet), the default. A style guide with the old `view` reads it as `views.default` (a `z.preprocess` on `StyleGuide`), and is written back as `views`; `style_guide_update { view }` still works, as a patch to `views.default`. The Model page says which camera it uses and where it came from (`camera` in `GET /api/assets/:id/model`).
 
 #### Models (`asset.model`)
 
@@ -1112,7 +1117,7 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | `edit_image` | Edit one raw frame, optionally with a mask. `n > 1` → candidates. `paintover` (Phase 6): an RGBA PNG the frame's size, laid over the frame; its painted area grown by `grow` px (default about 3% of the frame's longer side, at least 2) becomes the mask, joined with `mask` if one is given, and the prompt asks for that area to be redrawn cleanly in the sprite's style, keeping the paint's shapes and colours. OpenAI and Ludo. |
 | `remove_background` | Per raw frame. |
 | `animate_from_prompt` | PixelLab (character id; v3 action or template) or Ludo (each direction's still → sprite sheet). Generates only non-mirrored directions. |
-| `animate_transfer_motion` | Ludo: a named motion, or a video's, on each direction's still, one job per direction. `preset`, `video` or `motion` (the character's rigged model playing it if it has one, else a mannequin; a big-headed character with no rest poses refused unless `confirmTypicalBody`), `directions`, `frames`, `duration` (default the preset's, or the guide video's length), `fromAnimation`, `fps`, `mode`, `prompt`, `model`, `perspective`, `acceptSeam`, `qa`, `sheet`. A preset's existence, and a 3D loop's seam, are checked before anything is paid for. |
+| `animate_transfer_motion` | Ludo: a named motion, or a video's, on each direction's still, one job per direction. `preset`, `video` or `motion` (the character's rigged model playing it if it has one, else a mannequin; a big-headed character with no rest poses refused unless `confirmTypicalBody`), `directions`, `frames`, `duration` (default the preset's, or the guide video's length), `fromAnimation`, `fps`, `mode`, `prompt`, `model`, `perspective`, `acceptSeam`, `fitDuration`, `qa` (`minHeadRatio`, `maxSeam`, `retries`), `sheet`. A preset's existence, a 3D loop's seam, and the length against the model's valid durations (Phase 11: `Provider.transferDurations`, Ludo's `LUDO_DURATIONS`) are checked before anything is paid for. |
 | `motion_presets` | Free. Ludo's named motions, by `search` words. |
 | `animate_from_keyframes` | Ludo: up to three keyframes (`raw:stand/s`, `frames:walk/w/3`, or a path). |
 | `animate_retime` | fps, mode, or resample to n frames. Local. |
@@ -1145,9 +1150,9 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | `animate_from_skeleton` | PixelLab. Draws a skeleton's motion on a character, into `raw/<as ?? animation>/`, one op per direction, 3–15 frames; contacts come from the motion. `templateId` picks the body joint depth comes from. |
 | `human_pose` | The skeleton editor: drag a character's joints on each direction's still and try a motion on them. Returns straight away; `job_wait` returns what was saved, the animations to redraw, and a rest sheet. `motion` picks the motion offered first. |
 | `generate_model` | Phase 7. Paid. An asset's still (`from`, default `s`; or `image`), as the larger original behind it, → a GLB in `models/<genId>.glb` and `asset.model`, through `runOp` (kind `model`): fal (`trellis-2` default, `hunyuan3d`, `sam3d` with the sprite's alpha as its mask) or Ludo (`prop`, `hero`; `backImage` for `prop`). Warns when the image's background isn't transparent or `from` isn't a front view. Returns the model from the 8 compass directions at the game's camera. |
-| `model_fit_view` | Phase 7. Free. Renders the model over a grid of yaw (every 15°, or ±30° round a front set by hand or with `keepFront`) and pitch (0–80°, or the given `pitch`), each registered to the still's box, scored by silhouette IoU less 0.3 × a colour distance (4 × 4 cells, mean-relative) that tells front from back; refines at 5°, 2.5° and 1°, then scale and offset at full size. Writes `model.fit`, and `model.front` (whole quarter-turns within 20° become the front; the rest is `fit.yaw`) unless set by hand. Returns the sheet with the overlay. |
+| `model_fit_view` | Phase 7. Free. Renders the model over a grid of yaw (every 15°, or ±30° round a front set by hand or with `keepFront`) and pitch (0–80°, or the given `pitch`), each registered to the still's box, scored by silhouette IoU less 0.3 × a colour distance (4 × 4 cells, mean-relative) that tells front from back; refines at 5°, 2.5° and 1°, then scale and offset at full size. Writes `model.fit`, and `model.front` (whole quarter-turns within 20° become the front; the rest is `fit.yaw`) unless set by hand. With the front kept, a best IoU under 0.5 searches the whole turn too and keeps the better, saying so (Phase 11). A good fit (IoU ≥ 0.7) 15° or more from the asset's camera is reported with the camera to set (`cameraNote`). Returns the sheet with the overlay. |
 | `render_model` | Phase 7. Free. Any direction or yaw, pitch, mode, fov and passes, framed on the asset's working canvas at its scale (or a square `size`). Writes nothing. |
-| `generate_rotation { method: 'model' }` | Phase 7. Renders the model at `style.view` into `raw/<animation>/<dir>`, one frame each, for the asset's directions or `directionPreset` (which replaces them, with a default mirror map if the asset flips), with one scale (the fit's, else one that fits every direction; kept on `animations.<a>.rendered`) and the ground point on the pivot. `model.output`: `direct` and `pixel` (adds a `pixelate` recipe when there's none) are free and normalised at once; `redraw` sends each render (scaled up, nearest) and the source still to the edit route, then `importRedraw` lays the redraw's figure onto the render's box and warns below 90% IoU. Warns when a render reaches the canvas edge. |
+| `generate_rotation { method: 'model' }` | Phase 7. Renders the model at the asset's camera (`style.views`, by kind; Phase 11) into `raw/<animation>/<dir>`, one frame each, for the asset's directions or `directionPreset` (which replaces them, with a default mirror map if the asset flips), with one scale (the fit's, else one that fits every direction; kept on `animations.<a>.rendered`) and the ground point on the pivot. `model.output`: `direct` and `pixel` (adds a `pixelate` recipe when there's none) are free and normalised at once; `redraw` sends each render (scaled up, nearest) and the source still to the edit route, then `importRedraw` lays the redraw's figure onto the render's box and warns below 90% IoU. Warns when a render reaches the canvas edge. |
 | `human_model` | Phase 7. Opens the Model page as a `model` request; its edits apply as they're made, and `job_wait` returns the model as saved and its sheet. |
 | `motion_list` / `motion_get` | Phase 8. Free. The game's and the library's motions (`where`, `tag`, `search`) with length, loop, tags, source and licence. `motion_get` adds contacts, the loop seam, travel and bones, and a sheet of the mannequin from four directions at the game's camera (with `assetId`, that character's body). |
 | `motion_import` | Phase 8. One of `file` (free: BVH, FBX, GLB/glTF, VRMA, SMPL .npz/.json), `meshy` (up to 10 library ids, paid through fal, saved as `meshy-<id>`) or `fromSkeleton` (a skeleton's side-view motion made 3D, free). `into` library (default) or project; `id`, `name`, `clip`, `fps`, `boneMap`, `inPlace`, `face`, `tags`, `license`, `redistributable`, `up` (SMPL), `overwrite`. Mixamo-named rigs are marked not redistributable. Returns the motion and its sheet. |
@@ -1158,7 +1163,7 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | `model_texture_edit` | QA round. Free. Recolours base-colour texels in an HSV range (`select`) to `to` or the median of `sample`, shaded by each texel's value against the selection's median and feathered (`grow`); both the model's and the rig's GLB (which carries its own copy) are rewritten into new files, their image buffer view swapped and the binary chunk repacked; the old record goes to `modelHistory`. `dryRun`. |
 | `model_share` | QA round. Free. Copies a model, rig and clips into another asset's `models/` (a different file of the same name is kept as `<from>-<name>`), with the record, front and fit; the target's old model goes to `modelHistory`. |
 | `model_clip` | Phase 9. Paid (Ludo). `preset` (`/assets/3d-model/animate-preset`, `mirror`, `inPlace`) or `prompt` (`/assets/3d-model/animate`, `variants` candidates, `loop`): animation-only GLBs into `models/clips/`, listed on `model.rig.clips` (prompted candidates as `<name>-1` …), their mp4 previews in `sources/`. Clips play by joint name. |
-| `animate_from_model` | Phase 9. A library `motion` (humanoid rigs) or a `clip` on the rigged model. `direct` and `pixel` (free): every direction (a list or a preset) × frames (default the length at `fps` 10, 2–64) rendered at one scale (the model's, carried over by the rig's height) with the ground point on the pivot; contacts, mode and fps from the motion; `rendered.motion`/`clip` recorded; normalised by the tool. `frames: 1` renders a still: posed `at` (0–1), or with no motion or clip the rig's rest pose. `video` (Ludo): the character's own model playing it, rendered lit on white at each direction's view, as `animate_transfer_motion`'s video (`framesFor`), with `prompt`, `fromAnimation`, `duration` (default the performance's length), `model`, `frames` and `qa` passed through, and a hands check when it comes back. Paid outputs refuse a jumpy loop unless `acceptSeam`. The rig is turned by `rig.front`. `keypoints` (PixelLab): measures `rig.body` from the rig (`bodyFromRig`, unless SAM 3D measured it) and calls `animate_from_skeleton { motion }`. `render_model` takes `motion`/`clip`/`at` for a posed still; `POST /api/assets/:id/model/pose` gives the Model page frames. |
+| `animate_from_model` | Phase 9. A library `motion` (humanoid rigs) or a `clip` on the rigged model. `direct` and `pixel` (free): every direction (a list or a preset) × frames (default the length at `fps` 10, 2–64) rendered at one scale (the model's, carried over by the rig's height) with the ground point on the pivot; contacts, mode and fps from the motion; `rendered.motion`/`clip` recorded; normalised by the tool. `frames: 1` renders a still: posed `at` (0–1), or with no motion or clip the rig's rest pose. `video` (Ludo): the character's own model playing it, rendered lit on white at each direction's view, as `animate_transfer_motion`'s video (`framesFor`), with `prompt`, `fromAnimation`, `duration` (default the performance's length), `fitDuration`, `model`, `frames` and `qa` passed through; contacts set from the motion on the frames Ludo returned (cleared when it has none); and a hands check when it comes back. Paid outputs refuse a jumpy loop unless `acceptSeam`. The rig is turned by `rig.front`. `keypoints` (PixelLab): measures `rig.body` from the rig (`bodyFromRig`, unless SAM 3D measured it) and calls `animate_from_skeleton { motion }`. `render_model` takes `motion`/`clip`/`at` for a posed still; `POST /api/assets/:id/model/pose` gives the Model page frames. |
 | `motion` on `animate_from_skeleton`, `skeleton_render_guides`, `animate_transfer_motion`; 3D ids in `export_cutout { animations }` | Phase 8. A 3D motion where a skeleton animation's name goes: resolved through `resolveMotion` (rig.ts), which also feeds skeleton QA, the guides over raw frames and the joints page's preview. `animate_from_skeleton` records `animations.<a>.motion`, takes the frame count from the motion's length at 10 fps (3–15), its contacts from the motion's, and sends PixelLab the nearest of its 8 directions for 16 or 32. Cut-outs of a 3D motion add a `<bone>.depth` track that `CutoutSprite` sorts parts by. `animate_transfer_motion { motion }` renders a mannequin with the character's body at each direction's view and sends it as that direction's `video` (a data URL: MP4 with ffmpeg, else GIF, `videoFormat`), kept in `sources/` as `video-<dir>.<ext>`. |
 | `attachment_keyframes` | Free. A point moving frame by frame in one animation: `keyframes` (canvas px, frames 1-based, one direction) or `joint` (a PixelLab label such as `RIGHT ARM`, followed per frame in an animation drawn from a skeleton or a 3D motion: the motion's joints on the rest pose, plus the frame's `pad`, taken to the canvas by the raw and pre-effect frames' boxes as cut-outs do), plus `offset`; `remove`. A point the asset hasn't got is added at the first keyframe. Returns the frames with the point marked. |
 | `extract_objects { only }` | Phase 10. Keeps only the objects numbered (as a dry run lists them); the rest are skipped as "not chosen". The object picker widget calls it. |
@@ -1203,6 +1208,19 @@ App-only tools (`_meta.ui.visibility: ["app"]`; listed to every client, since vi
 
 ---
 
+### Planned (Phases 12–21)
+
+| Phase | Tool | Notes |
+| --- | --- | --- |
+| 12 | `next_steps` | Free. The next steps for the project or one asset (`src/core/nextsteps.ts`) |
+| 12 | prompts `new-prop`, `new-character`, `add-animation`, `fix-loop`, `vehicle-directions`, `audit-asset`, `what-next` | The recipes (`src/core/recipes/`) as MCP prompts, beside `complete-queued-tasks` |
+| 12 | resource `atelier://playbook` | `docs/playbook.md`: what the live runs taught |
+| 13 | `kit_create`, `kit_update`, `kit_part_add`, `kit_sweep` | Character kits (`src/core/kit.ts`); `export_asset` exports a kit |
+| 14 | `direction_audit` | Free. The angle each still was really drawn at (`asset.drawnAt`) |
+| 14 | `generate_model { candidates }`, `reference_generate { mode: 'model-sheet' }` | A tournament of models, scored against every still; level views for image-to-3D |
+| 15 | `qa_review` | An art review against the style guide, references and kit rules, by the client's vision or the web app's assistant |
+| 16–21 | `motion_export`, `generate_tileset { chainFrom }`, `extract_objects { matte }`, `hit_flash { frames }` and others | The backlog; each item names its tool |
+
 ## 11. Companion web app
 
 - **Serving:** the MCP process serves it on `http://127.0.0.1:<port>`, using the same `Project` and SQLite database. The port is `web.port`, else a stable per-project port in 4870–4969; the next free one up to +20 is used if it's taken. `atelier web` serves it without the MCP server. Set `web.enabled: false` to turn it off.
@@ -1239,11 +1257,13 @@ App-only tools (`_meta.ui.visibility: ["app"]`; listed to every client, since vi
 | History additions | A Task column linking each entry to the task it was done for | Built |
 | References (Assets page, `#/new-reference`) | Assets split into game assets and **References and mockups**. **New reference** uploads images (free), optionally split as a sheet | Built (checked in a browser) |
 | Reference and asset page additions | On a reference or scene: the **Images** card (each image's `ref:` name, labels editable on references, the assets drawn from it), **Cut out** in the markup panel (boxes on the raw image, or the mask, into a new reference, free), New task as kind `reference`, **New asset from this**; geometry, animation, QA and status are hidden on references. On other assets: the **Drawn from** card (standing references with thumbnails; add a reference or one image of it; remove). New asset lists the library to pick from (all of one, or single images) | Built (checked in a browser) |
-| Model (`#/model/<asset>`, also the `model` request) | The asset's model in an orbit view. **Game view** snaps to `style.view`. A ring of thumbnails, one per direction, rendered live. The source sprite over the render at its fitted view (onion skin or difference) to judge the fit. Front (yaw zero), scale and ground handles. **Render directions** (free) and **Redraw** (queues a task). **Box editor**: boxes, cylinders and spheres placed over the fitted view, snapping to each other and the ground | Built (checked in a browser on a real model). Built as: the orbit view (three.js, Orbit / Game view at the selected direction), the front (slider, ±90°, 180°), the ring (the asset's directions, `compass-16` or `yaw-32`, two rings past 8, drawn by the shared renderer), a lit preview whose light follows the mouse, the fit (onion skin or difference with the live overlap; fields; Save fit; Fit automatically), Render directions (preset, animation, output), Redraw… (a queued `regenerate` task), and the box editor (add, drag on the ground or Shift-drag up, fields, On the ground, On the one before, duplicate, delete, an Unseen colour; Save as the model). There are no on-canvas scale or ground handles: the fit's fields do that |
+| Model (`#/model/<asset>`, also the `model` request) | The asset's model in an orbit view. **Game view** snaps to the asset's camera (`style.views`, by kind and asset), which the page names. A ring of thumbnails, one per direction, rendered live. The source sprite over the render at its fitted view (onion skin or difference) to judge the fit. Front (yaw zero), scale and ground handles. **Render directions** (free) and **Redraw** (queues a task). **Box editor**: boxes, cylinders and spheres placed over the fitted view, snapping to each other and the ground | Built (checked in a browser on a real model). Built as: the orbit view (three.js, Orbit / Game view at the selected direction), the front (slider, ±90°, 180°), the ring (the asset's directions, `compass-16` or `yaw-32`, two rings past 8, drawn by the shared renderer), a lit preview whose light follows the mouse, the fit (onion skin or difference with the live overlap; fields; Save fit; Fit automatically), Render directions (preset, animation, output), Redraw… (a queued `regenerate` task), and the box editor (add, drag on the ground or Shift-drag up, fields, On the ground, On the one before, duplicate, delete, an Unseen colour; Save as the model). There are no on-canvas scale or ground handles: the fit's fields do that |
 | Motions (`#/motions`) | The library's and the project's motions, with tags, source and licence. A 3D preview on a mannequin, and on a chosen character's projected skeleton in each direction. Trim, loop, mirror and speed. Drop BVH, FBX, GLB or VRMA files to import | Built (checked in a browser with imported Unity clips). Built as: a searchable list (loop, length, project or library, "not redistributable"), the mannequin playing it (play, scrub, eight directions, a camera pitch slider) drawn by the shared renderer, the chosen character's projected skeleton playing in each direction it has a rest pose in, over its still, nearer bones drawn last; trim, loop with a cross-fade, speed, mirror, face front, in place or not, tags, "save edits as"; Undo, Redo, Revert to original with the edits listed, and Delete (confirmed; the game's copy when both have one); and an import box (drop or choose files, into the library or the game; a taken id asks Replace it, Keep both as the next free id, or Skip). No orbit or 3D preview beyond the eight directions |
 | Rig card (Model page, Phase 9) | The rig's source, joints and type; a motion (the library's, for humanoid rigs) or one of its clips playing on it in a chosen direction | Built (checked in a browser) |
 | Asset page additions (Phase 10) | **Export preview** on an exported asset; per-frame attachment points drawn where they're held on the frame on screen (purple), the fixed ones green | Built |
 | Asset page additions (3D) | A **Model** card (thumbnail, source, fit IoU, Open). The joints page's motion picker lists 3D motions too | The Model card (source, front, fit, Open; no thumbnail) and a **Model** button are built (Phase 7); the joints page's motion picker lists 3D motions after the skeleton's (Phase 8), and New asset's brief offers them as "3D motion" |
+
+Pages planned in Phases 12–15 (the new sections, the Asset page's tabs, the Production board, Character Studio, the report card on the Model page and the assistant's panel) are described with their phases in §12.
 
 ---
 
@@ -1262,6 +1282,17 @@ App-only tools (`_meta.ui.visibility: ["app"]`; listed to every client, since vi
 | 8 | 3D motions: the motion format and a library shared by every game; importers (BVH, FBX, glTF/VRMA, Meshy's library, SMPL-H); a 3D body per character; projection to PixelLab's keypoints with depth order; cut-outs from 3D motions; a mannequin video for Ludo's transfer motion; the Motions page | `hero` and the goblin each get a library walk and a slash across the body in 8 directions, drawn by PixelLab and passing QA; a painted character gets the slash through Ludo; a cut-out of the slash plays in the game | **Built** (17 Nov 2026), offline-tested (453 tests), the Motions page checked in a browser. The gate needs a slash motion, PixelLab and Ludo credit, and a live run. |
 | 9 | Animated 3D characters: character → model → auto-rig (Meshy, Tripo, Ludo); library motions played on the rigged model locally; frames per direction (direct for pre-rendered and pixel styles, or the character's own render as Ludo's motion video); normals per frame; quadrupeds | A pre-rendered (or pixelated) character with walk, run and an attack in 8 directions, normals included, plays in the game; a quadruped walks | **Built** (17 Nov 2026), offline-tested (468 tests), the Rig card checked in a browser. The gate needs Ludo credit (rig, clips) and a live run. |
 | 10 | MCP Apps: host check, `ui://` resources and their build, frame viewer, candidate picker, review card, queue plan, spend meters, export preview; text fallback kept | Variations picked, reviewed and previewed inline in Claude Desktop with no browser; the same flow still works where widgets don't render | **Built** (17 Nov 2026), offline-tested (483 tests), every widget checked in a browser through the widget preview host. The gate needs Claude Desktop. |
+| 11 | Quick fixes: Ludo durations per model, retries that change something, the seam in the same retry, contacts from the motion, stale tool schemas, both hands; a camera per kind of asset; a whole-turn fit when needed; the logo | The car's Model page draws it at 55° and fits its `w` still above 0.9 IoU; a carry-walk from a loop under 3 s passes QA with no hand redraws | **Built** (24 Nov 2026), offline-tested (517 tests), the Model page, header and empty states checked in a browser. The gate needs the Recycling Centre's car and bodies, Ludo credit and a live run. |
+| 12 | Workflow spine: the client split into pages, asset stages, next steps, recipes (buttons and MCP prompts), the playbook, the web app rebuilt as Home, Direction, Production, Studios, Work, Ship; the Asset page in tabs; QA → task; notifications | Every Recycling Centre asset at the right stage; a new prop and a new animation made without typing a tool name | Planned (24 Nov 2026) |
+| 13 | Character Studio: kits (bodies, head, slots, parts, rules, tints), anchor tracks from the rig, head lock, z-order and occlusion, Add part, posed stills, the combination sweep, the Studio page, kit export | The Recycling Centre's villagers drawn from a kit export, `people.py`'s head finding deleted, 100 random villagers passing the sweep | Planned (24 Nov 2026) |
+| 14 | Model pipeline v2: direction audit, model sheets, a tournament of models scored against every still, the report card, Blender as a render engine, and what Phase 7 left undone | The car in 32 directions at 55°, 0.9 IoU against its stills, replacing `render_glb.py`; the baler re-angled and accepted | Planned (24 Nov 2026) |
+| 15 | The assistant: a chat panel on every page (the Anthropic API, Atelier's tools in-process), `qa_review`, `atelier work` and Run the queue now | "A fox mascot that waves" from words to an approved export within $2; a queue run with no conversation open | Planned (24 Nov 2026) |
+| 16 | Direction memory and templates: standing notes, lessons from accepted tasks, task templates | — | Backlog |
+| 17 | Tiles and scenes: chained tilesets, a tile picker, `/create-tiles-pro`, scene layouts as map layers, matting, the layer picker in the web app, scenes in 3D, tiles from models | — | Backlog |
+| 18 | Motion and animation: blending, video → motion, VRMA out, Meshy's catalogue, orbiting the mannequin, clip candidates, stride-skipping loops, `/interpolation-v2`, re-posing, 2D quadrupeds | — | Backlog |
+| 19 | Finishing, cut-outs and export: collision per direction, hit flashes on chosen frames, held items and attachment points on cut-outs, normals for parts, held items from a model | — | Backlog |
+| 20 | Widgets, round two: painting and posing in the conversation, `look` and `annotate` widgets, fullscreen, elicitation | — | Backlog |
+| 21 | Provider endpoints not yet used: PixelLab's `style_character_id`, objects and style endpoints; Ludo's spritesheet edits, upscale and directional sheets; pixel Directional Sprites; Meshy and Tripo directly | — | Backlog |
 
 ### The Phase 1 gate (passed 1 Nov 2026)
 
@@ -1676,6 +1707,267 @@ Remaking the Recycling Centre's walking and carrying people (chibi bodies in 8 d
 - **Smaller results:** `asset_update` returns the changed paths (`full` adds the record); `project_status` counts assets by kind past 25 (`compact`); animating, normalising and QA tools return a sheet of the directions they touched (`sheet: touched | all | none`); `normalise_frames { directions }`; `motion_get` and `motion_edit { sheet: false }`; the "untested" warnings on guide videos are gone.
 - **Not done:** painting the texture area to recolour on the Model page, or redrawing it from the still; warping a still's arms along the rig's bones (cut-out style) into a motion's pose; template-matching the stand's head for its scale and place (the game's `people.py` does); telling a cross-faded loop that skips part of a stride (seen on `cw-a`, 1.4 steps) from a clean one.
 
+### The plan after Phase 10 (review, 24 Nov 2026)
+
+A review of Atelier against the Recycling Centre on 24 Nov 2026 (the Assets, Asset and Model pages, the 22 Nov QA notes, and the game's own art scripts) found that the capabilities are ahead of the workflow:
+
+- **There is no workflow layer.** There are 93 tools, and the web app shows and reviews but can't make anything. Every paid step starts as words to Claude, and each session works out the pipeline again. The proven pipelines live in `.local/qa-tasks-20261122.md` and in the game repo.
+- **The game does two of Atelier's jobs itself.** `recycling-centre/web/tools/art/people.py` composites head parts onto the bodies, finding the head in every frame by template matching. `recycling-centre/web/tools/art/render_glb.py` renders the vehicles in 32 headings in Blender at the game's camera (orthographic, pitched 55°, with a shadow pass).
+- **One camera number serves two cameras.** The Recycling Centre's `style.view.pitch` is 1°, fitted to the chibi characters, which are drawn nearly level. Its vehicles are drawn and rendered at 55°. Every model render, ring thumbnail and fit for a prop or vehicle uses 1°.
+- **Stills are trusted to face the direction they're named.** The car's `raw/stand/s` shows its front and left side (headlights at x 75, tail lights at x 236 on a 256 px canvas): it was drawn turned roughly 45–60° towards `w`, from well above. `stand/n` is the same from behind. All three stills span x 14–243, each fitted to the canvas on its own, so their scales disagree. The front was set by hand, so `model_fit_view` searched only ±30° round `s` and reached 6.8% overlap. The direction ring itself is right: the rendered `e` faces right and `w` left.
+- **Characters fail on the head.** In round 2 of the 22 Nov QA round, 4 of the 10 final carry-walk directions were first tries. The rest were retries or hand redraws for head size, seams or hands.
+
+So the plan is: Phase 11, the quick fixes; then four phases in order (12–15), each standing on the one before; then a backlog (16–21) of every idea noted while building Phases 1–10 that isn't built yet. The backlog has no fixed order: each phase is small enough to pick up between the main ones. The gates of Phases 5–10 still need their live runs; the gates below exercise most of them along the way.
+
+### Phase 11: quick fixes (planned and built 24 Nov 2026)
+
+Round 2 of the 22 Nov QA round (`.local/qa-tasks-20261122.md`, "Phase 7: new findings") was written after round 1's fixes were built, and none of it was in the code yet. With the camera and fit problems the review found, these cost credits or make wrong art while they stay open.
+
+**Steps:**
+
+1. **Ludo durations per model (QA 7.1).** `ludoDuration()` (`src/core/ops.ts`, line 247) assumes half seconds from 1 to 5 for every model. Hydra takes only 3–5 (seen live: HTTP 400, `Invalid duration 2 for model 'hydra'. Valid durations: 3, 3.5, 4, 4.5, 5`), and the video path of `animate_from_model` uses hydra.
+   - A table of valid durations per model in `src/providers/ludo.ts` (`forge` and `forge-pixel` 1–5, `hydra` 3–5, in 0.5 s steps), checked in `animateTransferMotion` before anything is sent. The cycle-count warning (`ops.ts` lines 339–346) uses the same table.
+   - `fitDuration: true` on `animate_transfer_motion` and `animate_from_model`: the guide video is played slowed to the nearest valid length, as an in-memory retime in `performanceFrames` (`src/core/rigmodel.ts`), never saved as a motion.
+   - Refused before sending, the error names both fixes: `motion_edit { duration }` or `fitDuration`.
+2. **Retries that change something (QA 7.2).** `redrawSmallHeads` (`ops.ts`) repeats the same prompt and still, and back views got worse (staff nw 0.77 → 0.71, n 0.77 → 0.67). A retry now adds a proportion clause ("keep exactly the same head size and body proportions as the still, the whole time"), and for directions facing away (yaw beyond ±112.5°) "keep the same facing, seen from behind". It changes the seed where the provider takes one, and the warning says what changed. By hand, the clause gave nw 0.89 and n 0.87.
+3. **The seam in the same retry (QA 7.3).** `qa: { maxSeam }` (default 1.75 × the median step), measured on the imported raw frames as `qa_walk_cycle` measures it (`src/core/qa.ts`), so a direction with a loop jump is redrawn in the same call and shares `retries`. The `qa` option is in `TransferMotionOptions` (`ops.ts` line 244) and `ModelAnimateOptions` (`rigmodel.ts` line 770), and in both tools' schemas in `src/mcp/server.ts`.
+4. **Contacts from the motion (QA 7.4, 7.5).** The video path of `animateFromModel` (`rigmodel.ts`, `if (output === 'video')`, line 837) returns before contacts are set; the direct path sets them (line 895). Set them from `perf.contacts(frames)` for the frames Ludo returned. In `qa_walk_cycle`, an animation whose `action` is `model:motion:<id>` takes its contacts from the motion, instead of one direction's suggestion recorded for all (`qa.ts` lines 212–220).
+5. **Stale tool schemas (QA 7.6).** Send `notifications/tools/list_changed` after connecting, and derive `VERSION` (`server.ts` line 77) from a hash of the tool schemas, so a client sees a new version whenever a schema changes.
+6. **Both hands (QA 7.7).** `qaHands` (`rigmodel.ts` line 972) checks each projected wrist on its own. In front and back views it also checks that the two are about symmetric round the body's centre line. Seen live: one hand on the tummy and the other held out sideways passed.
+7. **A camera per kind of asset.** `style.view` becomes `style.views`: `{ default: View, byKind?: { <AssetKind>: Partial<View> } }`, and any asset may set `view` (a `Partial<View>`). An old `style.view` reads as `views.default`.
+   - `viewOf(style)` and `pitchOf(style)` (`src/core/view.ts`) become `viewOf(style, asset?)`. Every caller passes the asset: `src/core/models.ts`, `rigmodel.ts`, `motion3d.ts`, `ops.ts`, and the Model page's `GET /api/assets/:id/model` (`src/web/server.ts`).
+   - The Model page says which camera it is using and where it came from (default, kind or asset), and `model_fit_view` says when a fitted pitch is far from it, proposing which kind the asset belongs to.
+   - In the Recycling Centre: `default` and `character` stay at 1°; `object`, `prop`, `scene` and `tileset` go to 55° (`render_glb.py`'s `PITCH`).
+8. **The fit searches the whole turn when it has to.** `fitModelView` (`models.ts` line 448) searches only ±30° round a front set by hand. When that search's best IoU is under 0.5, it searches the whole turn too, keeps the better, and says so.
+9. **The logo.**
+   - `web/atelier-icon.png`: a square crop of `atelier-site/resources/logo/Atelier Icon.png` (2,000 × 1,200, the drawing at x 463–1,536, y 181–1,018), served from `STATIC_DIR` like `style.css`. It's the favicon in `web/index.html` and `web/widget-host.html`, and sits at about 24 px before the project name in the header (`App`, `web/app.js`).
+   - `web/atelier-logo.png`, the full logo, on empty states (no assets, an empty queue).
+   - The dark theme's background is `#161618` (`web/style.css`), and the outline is dark purple, so in dark mode the icon sits on a light rounded tile (or a light-outline variant is made).
+   - `--accent` moves from blue to the logo's purple.
+
+**Gate:** In the Recycling Centre, the car's Model page draws the car at 55° and fits its `w` still above 0.9 IoU. One body's carry-walk, redrawn from a loop under 3 s with `fitDuration` and `qa: { minHeadRatio: 0.88, maxSeam: 1.75, retries: 1 }`, passes `qa_report` with no hand redraws.
+
+**As built (24 Nov 2026).** All nine steps, offline-tested (517 tests); the Model page, the header, the empty states and the widget preview page checked in a browser, in both themes. The gate needs the Recycling Centre, Ludo credit and a live run. Where the build differs from the steps, or adds to them:
+
+1. **Durations.** `LUDO_DURATIONS` and `ludoTransferModel()` in `src/providers/ludo.ts`, offered through a new optional `Provider.transferDurations(req)`, so the op asks the provider rather than knowing Ludo. `transferDuration()` (`src/core/ops.ts`) picks the length: a given `duration` must be valid (refused otherwise); a preset's is moved to the nearest valid; a guide's own length is rounded to half seconds and refused when the model won't take it, naming `motion_edit { id, duration, saveAs }` and `fitDuration`. With `fitDuration`, the guide plays over the smallest valid length at or above its own (the largest, sped up, if it's longer than any), or over `duration` when one is given. The retime is `seconds` on `performanceFrames` and `mannequinFrames`: more frames over the same stretch of motion. The guide's length comes from the motion (`guideSeconds`), so nothing is rendered twice. The cycle-count warning uses the same table and suggests `fitDuration`.
+2. **Retries.** `redrawSmallHeads` became `redrawFailedDirections`. Failed directions are grouped by the words they need (`retryClauses`: `PROPORTION_CLAUSE`, `FACING_AWAY_CLAUSE` for a small head beyond ±112.5°, and `SEAM_CLAUSE`, "one seamless loop: the last frame leads straight back into the first", which the steps didn't name), one request per group, the clauses appended to the call's own `prompt`. Ludo's transfer takes no seed, so only the words change, and the result says so with the prompt sent.
+3. **Seams.** `measureSeam`, `seamJumps` and `qaSeams` in `src/core/qa.ts`, which `qa_walk_cycle` now uses too, so both measure alike: last → first over the median step, a jump only if it is also 1.25× every step inside the loop. Checked only for looping (`repeat`) animations. A retry is kept unless its shortfall (how far below the head threshold plus how far above `maxSeam`, each relative) is worse than the first drawing's.
+4. **Contacts.** The video path sets `contacts` from `perf.contacts(n)` for the n frames that came back, or clears stale ones when the performance has none (a clip). `qa_walk_cycle` on an animation whose `action` is `model:motion:<id>` and that has no contacts records the motion's (`qa_contacts`, "from motion <id>") and judges every direction by them.
+5. **Schemas.** The version is `0.2.0-tools.<10 hex>`: a SHA-256 of every registered tool's name, title, description and input schema as JSON Schema (`watchSchemas` wraps `registerTool`, so the app-only `ui_*` tools count too). `notifications/tools/list_changed` goes out on the client's `initialized` notification rather than straight after `connect`, since the protocol allows nothing but pings before it.
+6. **Both hands.** Front and back views (|sin yaw| < 0.5), when the rig's two wrists are mirrored round its centre line (within 10% of its height): in a band ±6% of the figure's height round the hands, how far the drawn figure reaches each side of its centre line (the thighs' centre, as for side views), less the same for the rig's render. More than 0.08 of the height (`HANDS_ASYMMETRY_WARN`) in more than half the frames warns, with the prompt that fixed it by hand.
+7. **Cameras.** As planned; `byKind` keys are validated as asset kinds (`z.partialRecord(AssetKind, ViewPatch)`). `describeViewSource` words the source for the Model page and tool results. `model_fit_view`'s camera note (`cameraNote` in `src/core/models.ts`) needs IoU ≥ 0.7 and 15° from the asset's camera, and names a kind whose camera is within 7.5° first. `style_guide_derive`'s `pitchProposal` groups fits by kind and proposes `views.byKind.<kind>.pitch`, or `views.default.pitch` when there's only one kind and no cameras by kind yet.
+8. **The fit.** As planned (`WHOLE_TURN_BELOW = 0.5`). The front set by hand is kept, so a still found turned is recorded in `fit.yaw` and the warning says which of the two is probably wrong.
+9. **The logo.** `web/atelier-icon.png` (256 px, the drawing padded 4% to a square) and `web/atelier-logo.png` (360 px wide) were made from the site's files with sharp. The accent is `#6b3fc6` light and `#b88cf6` dark, and the widgets' fallback accents follow. In dark mode the icon and the empty-state logo sit on a light rounded tile. Empty states: no assets on the Assets page, and an empty queue.
+
+### Phase 12: the workflow spine (planned 24 Nov 2026)
+
+Every asset knows its stage and what to do next, and the proven pipelines are recipes: buttons in the web app, and MCP prompts (slash commands) in Claude. The web app is rebuilt round the stages a game artist works through. Phases 13–15 are mostly recipes and pages on top of this, so it comes first.
+
+**Steps:**
+
+1. **Split the client first.** `web/app.js` is one 192 KB file with 34 components. Move each page into `web/pages/<page>.js` and shared parts into `web/components/` (as `web/ui/` began for the widgets), with no change in behaviour, and a test that every route renders. The restructure below is then a set of small changes.
+2. **Asset stages.** `src/core/stage.ts`: `assetStage(project, asset)` works the stage out from what's on disk and in the record, so nothing new needs keeping in step:
+   - `concept` (a record, perhaps references) → `stills` (a stand still in the default direction) → `directions` (every drawn direction has one) → `model` (a fitted model, where the kind uses one) → `animated` (every animation on the record or in its brief has frames in every drawn direction) → `checked` (a `qa_report` since the frames last changed, no fails) → `approved` (`status`) → `exported` (`exportState`, `src/core/project.ts` line 408, not stale).
+   - Stages per kind (`STAGES_BY_KIND`): tiles and tilesets skip `model` and `animated`; props skip `animated` unless they have animations; references and scenes have their own short list.
+   - `qa_report` keeps its last result on the record (`asset.qa: { at, status, counts }`, `affectsExport: false`), so a stage can tell whether QA is older than the frames.
+   - `asset_get`, `asset_list` and `project_status` include the stage; `GET /api/assets` too.
+3. **Next steps.** `src/core/nextsteps.ts`: pure rules, `(project, asset, stage) → Suggestion[]`, each `{ id, level, text, action? }`, where an action is a recipe to run, a page to open or a prompt to copy. Served as `GET /api/next` (the project) and `GET /api/next?assetId=`, as the free tool `next_steps`, and inside `project_status`. The first rules:
+   - frames changed since the last QA; QA fails, each with its issue;
+   - an export older than the asset;
+   - a model with no fit, or a fit under 0.85 IoU, or a fitted pitch far from the asset's camera;
+   - a stand still whose drawn yaw differs from its name (once Phase 14 audits directions);
+   - an animation in a brief with no frames; a direction missing from one animation but present in others;
+   - a motion with a seam over 1.5 steps that an animation was drawn from;
+   - pending jobs, open requests, and tasks waiting for review.
+4. **Recipes.** `src/core/recipes/<id>.ts`, each `{ id, title, kinds, inputs (zod), estimate(project, args), steps(project, args), judgement }`. A step calls the same functions the tools call, so budgets, provenance and the ledger work unchanged.
+   - **Run from the web app.** Free recipes run at once. A paid recipe with `judgement: false` runs on the server through `runOp` (`src/core/pipeline.ts` line 236): this is the "Run now" idea from Phase 5, and it needs a `perDayUsd` cap to be set. A recipe with `judgement: true` becomes a task (`kind: 'recipe'`, the recipe and inputs in its brief), done in the next queue run.
+   - **Run from Claude.** Each recipe is also an MCP prompt, registered beside `complete-queued-tasks` (`server.ts` line 3038), so Claude Desktop and Claude Code list it as a slash command.
+   - **The first recipes:** `new-prop` (variations → pick → normalise → QA → export); `new-character` (concept or references → stand → directions → review); `add-animation` (the round-2 route for a character with a rig: seam check, `animate_from_model { output: 'video' }` with the carry or pose prompt, `qa` retries, normalise, QA); `fix-loop` (`motion_get` → `motion_edit { cycle }` → redraw); `vehicle-directions` (Phase 7's model route today, Phase 14's when built); `audit-asset` (QA, mirror check, export check, the next steps); `what-next` (the next-step list for the project).
+5. **A playbook.** `docs/playbook.md`: the lessons the live runs paid for, in a form Claude reads at the start of a session. Which 3D generator for which body (TRELLIS.2 flattens big heads; Ludo hero invents hair on the back; Ludo prop with a back is a card), Ludo's durations, the proportion clause, the carry prompt naming both hands, transparency in OpenAI prompts, the layer split's description. Served as the MCP resource `atelier://playbook`, pointed at from `INSTRUCTIONS` (`server.ts` line 171), and kept up to date as part of each QA round.
+6. **The new structure.** Sections follow the way an art department works, with money and logs at the side. Old hash routes redirect.
+
+   | Section | Route | Holds | Replaces |
+   | --- | --- | --- | --- |
+   | Home | `#/` | What needs you (reviews, blocked tasks, QA fails, stale exports), the next steps, recent work, a small spend meter | Dashboard, Inbox's "waiting for you" |
+   | Direction | `#/direction` | Style guide, palette, cameras per kind (Phase 11), the reference library, kits' look (Phase 13) | Style guide, references on the Assets page |
+   | Production | `#/production` | Every asset on a board by stage, filtered by kind, with its next step on the card | Assets |
+   | Studios | `#/studio/…` | Character Studio (Phase 13), the Model page, Motions, the Joints page | Model, Joints and Motions as separate pages |
+   | Work | `#/work` | Everything between you and Claude: queued, running, waiting for you, done; budgets; Run the queue now (Phase 15) | Inbox, Queue |
+   | Ship | `#/ship` | Export state per asset, the combined export, the export preview | Export preview |
+   | Settings and costs | `#/settings` | Keys, budgets, balances, the ledger, History | Dashboard's lower half, History |
+
+7. **The Asset page in tabs** (`#/asset/<id>/<tab>`), with the frame viewer always at the top: **Overview** (stage, next steps, QA summary, status), **Directions** (stills, mirroring, candidates), **Animations** (each animation, its source motion or prompt, add animation), **Model and rig**, **Finishing** (effects and variants with on/off toggles and a preview of each: an idea from Phase 2; normal maps, collision, pixelate), **Export**, **History**. Each tab carries its recipes as buttons with an estimate ("Draw 4 variations, about $0.05"; "Render 32 directions, free").
+8. **Small ideas noted while building Phases 5–7:**
+   - **QA → task:** a Fix this button beside each `qa_report` issue, which queues a task scoped to the flagged frames with the issue as an annotation.
+   - **Browser notifications** (the Notification API) when a task reaches `review` or `blocked`, or a recipe finishes, while the web app is open.
+
+**Gate:** In the Recycling Centre, the Production board puts every asset at a stage that ten spot checks agree with, and Home lists the car's fit and the stale exports among its next steps. A new prop goes from New asset to an approved export, and `body-visitor` gets a new animation through `add-animation` run as a task, both without typing a tool name.
+
+### Phase 13: Character Studio (planned 24 Nov 2026)
+
+A **character kit**: a body, a head and slots for parts, with the parts placed on every frame from the rig instead of by template matching, and the head locked so it's the same in every frame. It takes over what `people.py` does in the Recycling Centre, and fixes the gaps, odd overlaps and head drift seen there.
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Hair and hats leave gaps in some frames | One still per part per direction; the head bobs, tilts and changes size through the walk | Per-frame anchor tracks from the rig's head bone, refined locally |
+| Head size drifts (0.77–0.96 of the stand's) | Ludo redraws the head every frame with its own proportions | Head lock: the canonical head composited at the anchor |
+| Accessories overlap oddly | One draw order for every direction; hat and hair drawn whole | Z-order per slot per direction; occlusion rules between slots |
+| Held items | Attachment points are per asset | A `held` slot following the wrist joint |
+| Outfit variety | Tint keys found by HSV bands in `people.py` | Tint masks exported as layers |
+
+**The kit** is an asset of a new kind, `kit` (`AssetKind`, `src/core/schema.ts` line 602), with a `kit` record:
+
+```json
+"kit": {
+  "bodies": ["body-staff", "body-visitor"],
+  "head": { "asset": "head-base", "neck": { "x": 240, "y": 339 }, "scale": 3 },
+  "slots": {
+    "hair": { "directions": "all", "z": { "default": 2, "n": 2 }, "mask": "masks", "tint": "tint" },
+    "hat": { "directions": "all", "z": { "default": 3 }, "clips": ["hair"], "tint": "tint" },
+    "face": { "directions": ["s", "sw", "w", "e", "se"], "z": { "default": 1 }, "mask": "masks-face" },
+    "held": { "joint": "rightHand", "z": { "default": 4, "n": -1, "nw": -1, "ne": -1 } }
+  },
+  "parts": { "hair-messy": { "slot": "hair", "asset": "head-parts", "animation": "hair-messy" } },
+  "rules": { "excludes": [["hat-cap", "hair-bun"]], "underHat": { "hair-long": "hair-long-under-hat" } },
+  "tints": { "tint": { "hue": [48, 170], "saturation": [0.25, 1] }, "skin": { "hue": [8, 45], "saturation": [0.12, 0.72], "value": [0.62, 1] } },
+  "anchors": { "<body>": { "<animation>": { "<direction>": [{ "x": 0, "y": 0, "scale": 1, "rotation": 0 }] } } }
+}
+```
+
+`slots` and `tints` are `people.py`'s `PART_KINDS`, `SKIN`, `GREEN` and `BODY_BANDS` as data; `BORROWED` and `SKIPPED` become per-part overrides.
+
+**Steps:**
+
+1. **Kit record and tools.** The schema above; `src/core/kit.ts`; `kit_create` and `kit_update`. Parts point at existing assets (`head-parts`' animations today), so nothing is redrawn to start.
+2. **Anchor tracks from the rig.** For each body, animation, direction and frame:
+   - Project the head and neck joints through the asset's camera from the rig's pose at that frame (`poseRigWithMotion` and `rigLandmarks`, `src/core/rigmodel.ts` lines 340 and 930; the performance comes from the animation's `action`, `model:motion:<id>`). That gives a position, a scale (from the head bone's projected length against the stand's) and a tilt.
+   - Refine by matching the stand's head in a small window round that seed (±8% scale, a few pixels), since Ludo follows the guide closely but not exactly. This is `people.py`'s `HeadFinder.find`, narrowed: it searched scales 0.62–1.12 over the whole frame.
+   - Bodies with no rig fall back to the full search. Tracks are kept on the kit and drawn on the Asset page as the per-frame point attachment keyframes already use (`src/core/attachments.ts`).
+3. **Head lock.** For every body frame, mask the drawn head out (the stand's head mask, moved by the anchor, grown by a few pixels) and composite the canonical head at the anchor. The head is then exactly the stand's in every frame, so the head-ratio check can't fail and parts painted on that head always fit. A seam at the neck is the risk: the head keeps a skin-coloured overlap below the neckline (as the cut-out export underpaints, `src/core/cutout.ts`), and the collar belongs to the body. `lock: false` per body turns it off.
+4. **Parts that don't leave gaps.**
+   - **Overlap skirt:** each part is cut with a few pixels of underpaint inside its edge, so an anchor error under a pixel never shows the scalp.
+   - **Z-order per direction** from the slot, overridable per part: a ponytail behind the head facing `s` and in front facing `n`; a held box in front facing `s` and behind facing `n`.
+   - **Occlusion:** a hat's `clips` removes the clipped slots' pixels above its brim; a part can name an `underHat` variant.
+5. **Add part.** `kit_part_add { slot, description }`: a brief, then a masked edit on the head per direction (the slot's mask region, `edit_image` with the head still), then the automatic cut against the bare head (`people.py`'s `cut_part`: keep only what changed inside the mask), then the tint keys. Paid; also a recipe from Phase 12.
+6. **Posed stills from the rig** (noted in the QA round as not done). For a motion that starts away from the stand pose (a carry), warp the stand still's limbs along the rig's bones into the motion's first pose, using the cut-out code (`cutParts`, `cutout.ts` line 254), as a better start for Ludo's transfer than a redrawn still.
+7. **The combination sweep.** `kit_sweep { count }` (free): composite `count` random villagers by every frame of every animation and direction, and flag scalp showing between a part and the head, parts outside their slot's region, a z conflict (a hat drawn under hair), and an anchor that jumps between frames. Results are numbered marks (`annotate_frames`), each with a Fix this button.
+8. **The Studio page** (`#/studio/<kit>`, `web/pages/studio.js`):
+   - **Left:** bodies, slots and parts, with thumbnails.
+   - **Centre:** a live composite playing any animation and direction, with Roll (a random villager) and onion skin.
+   - **Right:** the selected part's z per direction, clips, tint layer and anchor offset.
+   - **Below:** the matrix, every part by every direction, flagged where the sweep found a problem.
+   - **Actions:** Add part, Add animation (to every body), Sweep.
+9. **Export.** `export_asset` on a kit writes the bodies (head-locked frames) as today; the parts as one atlas; the anchors as per-frame attachment points on each body (`attachmentPointKeyframes`, `src/export/export.ts` line 115, which `sprite` already moves); z per direction and the slot rules as a `<kit>-kit` JSON item; and tint masks as layer sheets aligned cell for cell with the colour sheet, as the normal map sheets are. A small `KitSprite` runtime (like `CutoutSprite`, `web/cutout-runtime.js`) draws a chosen villager.
+
+**Gate:** The Recycling Centre's `villager` kit holds both bodies, `head-base` and the 17 parts in `head-parts`. The game loads its export, and `people.py`'s head finding and part cutting are deleted (`pack.py` reads the kit export). 100 random villagers pass the sweep in every frame of stand, walk and carry-walk in all 8 directions, and every head-locked frame's head ratio is 1.00 by construction.
+
+### Phase 14: model pipeline, version 2 (planned 24 Nov 2026)
+
+A model is only trusted after it's been checked against every still it was made from, at the angle each still was really drawn. Phase 7 checked one still and trusted its name.
+
+**Steps:**
+
+1. **Direction audit (free).** `direction_audit { assetId }`: the yaw and pitch each drawn still was really drawn at. With a model, `fitModelView` (`src/core/models.ts` line 448) runs on every drawn direction's stand still with a whole-turn search. Without one, the tool returns the stills and a rubric for the MCP client's own vision to judge, as `style_guide_derive` does. Results go on the record as `asset.drawnAt: { "<animation>/<direction>": { yaw, pitch, iou, source } }`. The tool offers to rename a still ("`s` is really `sw`") or keep it as a reference at its real angle. The Model page marks each still's real angle on the ring (`DirectionRing`, `web/model.js`).
+2. **Model sheets.** Image-to-3D models want level, orthographic views, not the game's three-quarter angle. A `model-sheet` mode for `reference_generate` (`ReferenceMode`, `src/core/refsheets.ts` line 527): front, side and back at pitch 0, one scale and ground line, flat light, a character in an A-pose. Before anything is paid for in 3D, the sheet is checked: equal heights, a side width that fits the front.
+3. **A tournament of models.** `generate_model { candidates: [{ provider, model, seed?, views? }, …] }` makes several models in one op, each kept in `modelHistory` (`schema.ts` line 814). The default set: the multi-view generators (`hunyuan3d-mv`, `trellis-multi`, built but untested live) from the sheet, plus Ludo hero or TRELLIS.2 from the front still, about $0.30–1.50 in all. Tripo (on fal) and Ludo's model with `rig: true` join as entrants (both noted as not done in Phases 7 and 9).
+4. **Scoring against every still (free).** `scoreModel(project, asset, record)`: fit the model to each drawn still near its audited angle, then score the mean silhouette IoU and colour, the flat-model check (`flatness`, `models.ts` line 253), and invented detail (the back's colours against the back still). The best candidate becomes `asset.model`; the rest stay in the history for `asset_revert`. Phase 7's spike, which never ran, is this scorer run on the car and the baler, and decides the output route per `render`.
+5. **The report card.** On the Model page: each original still over its fitted render, its IoU and audited angle, the flat-model numbers, and the generator that won and by how much. One look says whether to trust the model before any directions are rendered.
+6. **Blender as a render engine.** `render.engine: 'builtin' | 'blender'` in `atelier.json`. `src/core/blender.ts` runs `blender -b -P scripts/blender-render.py`, a port of `render_glb.py` (orthographic at the asset's camera, `samples`, real size from `--length` or `--size`, a separate shadow pass). The built-in rasteriser (`web/render/raster.js`) stays the default, since it needs no install, and the Model page's live views stay on it. Blender renders land in `raw/` through the same placing code. The shadow pass becomes an option on `drop_shadow` (`type: 'model'`): "Shadows from the model", an idea from scoping Phases 7–9.
+7. **What Phase 7 left undone:**
+   - seeding the fit from SAM 3D's pose (kept on `model.pose`);
+   - several directions per redraw (`perImage`);
+   - Qwen-Image-Edit on Replicate as a redraw route;
+   - PixelLab's `/image-to-pixelart` for `output: 'pixel'`;
+   - on-canvas scale and ground handles on the Model page;
+   - painting the texture area to recolour on the Model page, or redrawing it from the still (`model_texture_edit` picks by colour only).
+
+**Gate:** The car becomes 32 directions at 55° whose silhouettes fit its stills at their audited angles at 0.9 IoU or better. They're exported and driven round the game, and `pack.py` reads them in place of `render_glb.py`'s renders. The baler, re-angled to the game's camera, is accepted next to the original (Phase 7's own gate).
+
+### Phase 15: the assistant (planned 24 Nov 2026)
+
+Claude inside the web app, built on Phase 12's stages, next steps and recipes. With those it can explain, suggest and act, rather than guess what Atelier can do.
+
+**Steps:**
+
+1. **A chat panel on every page** (`web/components/assistant.js`), knowing the route, the asset, the selected frames and any marks drawn on them, and the next steps. It explains what's on screen, suggests prompts, fills in a task or brief, opens pages, and runs recipes and tools.
+2. **The server side.** `src/web/assistant.ts` calls the Anthropic Messages API with tool use. Its tools are Atelier's own, through an in-process MCP client like the one the widget preview starts (`src/web/server.ts` line 275).
+   - Free tools run at once. A paid tool or recipe is shown with its estimate, and runs only when you confirm in the panel. Budgets apply as everywhere.
+   - `ANTHROPIC_API_KEY` in `.env` (`src/core/env.ts`). API use is billed apart from a Claude subscription, so it gets its own provider in the ledger (`src/core/costs.ts`), priced by tokens, and its own caps.
+3. **An art QA reviewer.** `qa_review { assetId }`: the contact sheets with a rubric built from the style guide, the references and, for a kit, its slot rules. In a Claude conversation the client's own vision judges it, for free, as with `style_guide_derive`; in the web app the assistant does. Findings come back as numbered marks (`annotate_frames`), each with a Fix this button. It catches what numbers can't: light from the wrong side, a hat that reads as a bowl, a vest that lost its stripes in one direction.
+4. **Unattended runs** (an idea from scoping Phases 5–7). `atelier work [--budget <usd>]` runs headless Claude Code (`claude -p`) in the game repo, with its `.mcp.json` and the `complete-queued-tasks` prompt. The Work page's Run the queue now button starts it and shows its progress, and a scheduled run can start it nightly.
+
+**Gate:** In the Recycling Centre, the assistant takes "a fox mascot that waves" from words to an approved export, asking only for picks and approvals, within a $2 budget set in the panel. A queue of three tasks runs from Run the queue now with no conversation open.
+
+### The backlog: Phases 16–21 (gathered 24 Nov 2026)
+
+Every idea noted while building Phases 1–10 (the "Ideas noticed", "Follow-ups", "Not done" and "Not used yet" notes in §9 and this section) that isn't built and isn't already part of Phases 11–15. They're grouped by area and in no fixed order. Each item says where its idea was noted and where the code would go, so it can be designed in full when it's picked up.
+
+Already placed in Phases 11–15, so not repeated here: Run now and QA → task, browser notifications, and effect and variant toggles (12); template-matching the stand's head and warping a still's limbs along the rig (13); seeding the fit from SAM 3D's pose, `perImage`, Qwen-Image-Edit, `/image-to-pixelart`, the Model page's handles, painting the texture area, Tripo, Ludo's `rig: true` and shadows from the model (14); unattended runs (15).
+
+### Phase 16: direction memory and templates
+
+Art direction that Claude and the recipes keep using, rather than repeating it in every request. The playbook (Phase 12) holds what's true for every game; this holds what's true for one game or one asset.
+
+1. **Standing direction notes** (noted while scoping Phases 5–7). Notes pinned to an asset or to the style guide ("the staff is always in his right hand") that `buildPrompt` adds to every prompt for it. Kept as `asset.notes[]` and `style.notes[]` (`src/core/schema.ts`), edited on the Asset page's Overview tab and the Direction section, and shown by `task_get`.
+2. **Lessons from accepted tasks** (the same note). Accepting a task offers to keep its fix as a standing note, pre-filled from the task's instructions and Claude's summary.
+3. **Task templates** (the same note). Saved instructions you reuse, such as "our walk: 8 frames, contacts 0 and 4, these beats", in `art/templates/<id>.json` (checked in like tasks), picked in New task and New asset. Recipes (Phase 12) can take a template as their inputs.
+
+### Phase 17: tiles and scenes
+
+1. **Chained tilesets** (noted while building Phase 2, step 4). Two terrain sets that share a terrain match along it: generate water → sand, then sand → grass with the first set's sand tile as `lower_reference_image` (PixelLab, `src/providers/pixellab.ts`). `generate_tileset { chainFrom: <tileset> }` picks the shared terrain's pure tile.
+2. **A tile picker page** (the same note). Every tile of a tileset in a grid, with its fields (`solid`, `water`, custom) edited by clicking or painting across tiles, written to `tileset.tiles.<tile>.fields`.
+3. **`/create-tiles-pro`** (noted in §9.1 and Phase 2). PixelLab's hex tiles, roads and building kits. Isometric stays a non-goal (§1).
+4. **Scene layout as a map** (noted while building Phase 2, steps 1–2 and 4). `extract_objects` already knows where each prop stood in the mockup (its provenance note). Keep the positions on the props, and export the scene as a tile-map object layer, so a mockup becomes a level layout.
+5. **Matting a whole mockup** (noted while building Phase 2, steps 1–2). `extract_objects { matte: true }` runs `remove_background` on a fully opaque mockup first, for when separate objects are wanted without paying for layers.
+6. **The layer picker in the web app** (noted while building Phase 2). Phase 10 built it as a widget on `extract_objects { dryRun }`. The same picker, from `web/ui/objects.js`, on a scene's Asset page.
+7. **Scenes in 3D** (noted while scoping Phases 7–9). SAM 3D Objects lays out several objects from one image with their poses, so a mockup could become a 3D blockout, with each prop rendered at the game's camera.
+8. **Tiles from models** (the same note). A wall or cliff module rendered at the game's view into a tileset's tiles, through Phase 7's renderer.
+
+### Phase 18: motion and animation
+
+1. **Blending motions** (noted while building Phase 4). A transition from one motion into the next (walk into carry-walk) for cut-outs and model renders: a cross-fade over n frames between the last pose of one and the first of the other, in `src/core/motions.ts`.
+2. **Video → motion** (noted while scoping Phases 7–9). Motion capture from a phone video or a generated video, with a pose tracker (GVHMR, or SAM 3D Body on each frame), into the motion library.
+3. **Writing VRMA** (not done in Phase 8). `motion_export { format: 'vrma' }`, so a motion can leave Atelier.
+4. **Meshy's catalogue as a picker** (not done in Phases 8 and 9). The free list of its 697 animations, searchable on the Motions page, imported with a click (`motion_import { meshy }`).
+5. **Orbiting the mannequin** on the Motions page (not done in Phase 8), beyond the eight fixed directions.
+6. **Choosing between a prompted clip's candidates** (not done in Phase 9), beyond naming them apart.
+7. **Loops that skip part of a stride** (not done in the 22 Nov QA round). A cross-faded loop can have a clean seam and still drop part of a cycle (seen on `cw-a`, 1.4 steps). Compare the loop's length with the detected period and flag it in `motion_get` and the seam gate.
+8. **`/interpolation-v2`** (PixelLab; noted while building Phase 3) as a second provider for `animate_from_keyframes`.
+9. **Re-posing by name** (Ludo `/assets/sprite/pose`, noted in §9.2): a still in a named pose, as a start for a transfer.
+10. **Quadruped skeletons for the 2D route** (noted while building Phase 3). Phase 9 moves quadrupeds through 3D clips; PixelLab's skeleton animation still only takes humanoid joints, with `templateId` setting depth. A `quadruped` bone set with its own gait, mapped onto them.
+
+### Phase 19: finishing, cut-outs and export
+
+1. **Collision per direction or animation** (noted while building Phase 2, step 3). An attack's reach box, or a shape that turns with the sprite: `collision` keyed by animation and direction, exported in the same `<id>-collision` item.
+2. **Hit flashes on chosen frames** (the same note). `hit_flash { frames }`, so the sheet holds only the frames the game flashes on.
+3. **Held items on cut-outs** (noted while building Phase 4). A held sword as one more part on the hand's bone, in `src/core/cutout.ts`.
+4. **Attachment points from baked tracks** (the same note). The cut-out's baked hand position as per-frame attachment points, as `attachment_keyframes { joint }` does for frames.
+5. **Normals for cut-out parts** (the same note). Each part's normal map, cut from the frame's.
+6. **Held items from a model** (noted while scoping Phases 7–9). For model-rendered characters, a held item on the hand bone rendered as its own layer per frame, with its draw order from depth.
+
+### Phase 20: widgets, round two
+
+1. **Painting and posing in the conversation** (Phase 10 step 7). The mask painter, skeleton editor and markup tools as side-panel (fullscreen) widgets, reusing the Phase 6 components.
+2. **`look` and `annotate` requests as widgets** (not done in Phase 10).
+3. **A fullscreen button** on every widget (not done in Phase 10).
+4. **Elicitation** (noted while scoping Phases 5–7). MCP elicitation for small confirmations, such as a run's budget, where the host supports it, and nothing depending on it.
+
+### Phase 21: provider endpoints not yet used
+
+Each needs a live trial before it's built in.
+
+1. **PixelLab** (§9.1 "Not used yet"):
+   - `style_character_id` on `/create-character-pro`: a new character in an earlier one's style, the natural way to make a kit's bodies alike;
+   - `/create-1-direction-object` (`style_images`, 10–25 generations) and the object endpoints, for props in a character's style;
+   - `/generate-with-style-v2`, if its output can be fitted to a canvas (its size follows the style images).
+2. **Ludo** (§9.2 "Not wrapped yet"):
+   - spritesheet edit and adjust, and upscale;
+   - `/assets/sprite/directional`, a rigged model's animation rendered by Ludo in every direction. Phase 9 renders locally, so this is only worth it for Ludo's styles.
+3. **Directional Sprites from pixel art** (a follow-up from Phase 4): try a pixel source and pixel styles.
+4. **Meshy and Tripo directly**, only when something they offer isn't on fal (§12, 3D feasibility study).
+
+---
+
 ## 13. Engineering conventions
 
 - **stdout is the MCP transport.** Log only through `log()` (stderr). Never use `console.log` in server code paths. `.env` is loaded with `process.loadEnvFile`, which prints nothing.
@@ -1714,6 +2006,13 @@ Remaking the Recycling Centre's walking and carrying people (chibi bodies in 8 d
 - Ludo's transfer motion draws its own proportions unpredictably (head width 0.77 and 0.93 of the still's from the same inputs): `qa` retries handle it, but a still in the motion's pose, or a stronger guide, might keep proportions better.
 - Motions: how PixelLab's skeleton endpoint copes with keypoints that cross the body (a slash, a turn), and with directions beyond its 8.
 - `camera-3d`: fix its projection in the package (§12 "3D: feasibility study"), so that games and Atelier share one camera?
+- Cameras per kind (Phase 11): are the Recycling Centre's characters really drawn at about 1°, or do they want their own pitch between that and the world's 55°? Fitting a few more characters will say.
+- Recipes (Phase 12): which paid recipes are mechanical enough to run on the server with no Claude, and should that need a `perDayUsd` cap, as planned?
+- Head lock (Phase 13): does a composited head read as part of the body at the neck, in painted and pixel styles? Try it on `body-visitor`'s walk before building the Studio round it.
+- Anchors (Phase 13): how far does Ludo's transfer drift from the guide's head position, and so how wide must the local search round the rig's seed be?
+- Model tournaments (Phase 14): which entrants are worth their cost by default, once the multi-view generators have run live?
+- Blender (Phase 14): an optional dependency found on the PATH, or a configured path in `atelier.json`? How are its renders kept deterministic enough to compare?
+- The assistant (Phase 15): what a typical session costs on the API, and whether `atelier work` should run headless Claude Code or the same API loop as the panel.
 
 ## 15. References
 

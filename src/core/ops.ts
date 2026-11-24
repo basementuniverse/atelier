@@ -10,10 +10,10 @@ import { encodeVideo, mannequinFrames } from './mannequin.js';
 import { cameraPitch } from './rig.js';
 import { log, type ProviderName } from './env.js';
 import { ROUTES, type Providers } from '../providers/registry.js';
-import { LUDO_VIEW, type LudoViewPerspective } from '../providers/ludo.js';
+import { LUDO_VIEW, nearestDuration, type LudoViewPerspective } from '../providers/ludo.js';
 import type { MotionPreset } from '../providers/provider.js';
 import { largestSource, perspectiveFor } from './proxy.js';
-import { directionsToGenerate, fromProviderDirection, generatedDirections, toProviderDirection } from './directions.js';
+import { directionsToGenerate, fromProviderDirection, generatedDirections, toProviderDirection, yawOf } from './directions.js';
 import {
   DEFAULT_STAND_ANIMATION,
   applyMirror,
@@ -220,9 +220,11 @@ export type TransferMotionOptions = {
   /** the guide video's format: mp4 (needs ffmpeg) or gif; default mp4 when ffmpeg is installed */
   videoFormat?: 'mp4' | 'gif';
   /** Phase 9: a direction's video frames from elsewhere (the character's own rigged model), and the action to record */
-  framesFor?: (direction: string) => Promise<{ frames: Buffer[]; fps: number; seconds?: number }>;
+  framesFor?: (direction: string, opts?: { seconds?: number }) => Promise<{ frames: Buffer[]; fps: number; seconds?: number }>;
   /** one cycle of the guide, seconds, when it loops: to check that the frames hold a whole number of cycles */
   cycleSeconds?: number;
+  /** the guide's own length, seconds, when it's known without rendering it (framesFor at its natural speed) */
+  guideSeconds?: number;
   label?: string;
   directions?: string[];
   frames?: number;
@@ -240,12 +242,51 @@ export type TransferMotionOptions = {
   confirmTypicalBody?: boolean;
   /** a 3D loop whose seam jumps more than 1.5 steps is refused unless this is set */
   acceptSeam?: boolean;
+  /** a guide whose length the model doesn't take is played slowed to the nearest length it does (in memory, never saved as a motion) */
+  fitDuration?: boolean;
   /** after import, compare each direction's figure with its still, and redraw the ones whose head came back small (within the budget) */
-  qa?: { minHeadRatio?: number; retries?: number };
+  qa?: { minHeadRatio?: number; maxSeam?: number; retries?: number };
 };
 
-/** Ludo's durations go in half seconds from 1 to 5 */
-const ludoDuration = (seconds: number) => Math.max(1, Math.min(5, Math.round(seconds * 2) / 2));
+/** A guide video's length at its own speed: as many whole frames at 12 fps as the motion's seconds, at most 4 s (performanceFrames, mannequinFrames) */
+const guideLength = (seconds: number, fps = 12) => Math.max(2, Math.round(Math.min(4, seconds) * fps)) / fps;
+
+/** The lengths a provider takes when it doesn't say: Ludo's forge, half seconds from 1 to 5 */
+const HALF_SECONDS = Array.from({ length: 9 }, (_, i) => 1 + i / 2);
+
+const round2 = (v: number) => Math.round(v * 100) / 100;
+
+function describeDurations(durations = HALF_SECONDS): string {
+  const steps = durations.every((d, i) => !i || Math.abs(d - durations[i - 1] - 0.5) < 1e-9);
+  return steps && durations.length > 2 ? `${durations[0]}–${durations.at(-1)} s in half seconds` : `${durations.join(', ')} s`;
+}
+
+/**
+ * The length to ask a transfer for (QA 7.1): the one given, a preset's own,
+ * or the guide video's, each checked against the model's valid lengths
+ * before anything is sent. With `fit`, a guide that doesn't fit is played
+ * at the nearest valid length at or above its own (`retime`), slowed rather
+ * than cut; without it, it's refused, naming both fixes.
+ */
+export function transferDuration(o: { given?: number; preset?: number; guide?: number; limits?: { model: string; durations: number[] }; fit?: boolean; what: string }): { duration?: number; retime?: number } {
+  const valid = o.limits?.durations ?? HALF_SECONDS;
+  const model = o.limits?.model ? `Ludo's ${o.limits.model}` : 'Ludo';
+  const isValid = (d: number) => valid.some(v => Math.abs(v - d) < 0.01);
+  const close = (a: number, b: number) => Math.abs(a - b) < 0.05;
+  if (o.given !== undefined) {
+    if (!isValid(o.given)) throw new Error(`${model} draws ${describeDurations(valid)}, not ${o.given} s: pass one of those as duration.`);
+    return { duration: o.given, retime: o.fit && o.guide !== undefined && !close(o.guide, o.given) ? o.given : undefined };
+  }
+  if (o.preset !== undefined) return { duration: nearestDuration(valid, o.preset) };
+  if (o.guide === undefined) return {};
+  const rounded = Math.round(o.guide * 2) / 2;
+  const above = valid.find(v => v >= o.guide! - 0.05) ?? valid[valid.length - 1];
+  if (o.fit) return close(o.guide, above) ? { duration: above } : { duration: above, retime: above };
+  if (isValid(rounded)) return { duration: rounded };
+  throw new Error(
+    `${model} draws ${describeDurations(valid)}, and the guide is ${round2(o.guide)} s, so it would be refused (nothing was sent). Either stretch the motion to a length it takes, ${o.what.replace('<s>', String(above))}, or pass fitDuration: true to play the guide slowed to ${above} s for this call only.`
+  );
+}
 
 /** The named motions, narrowed by words that must all appear. Free. */
 export async function findMotionPresets(project: Project, providers: Providers, search?: string): Promise<MotionPreset[]> {
@@ -273,6 +314,7 @@ export async function animateTransferMotion(project: Project, providers: Provide
   const warnings: string[] = [];
   let framesFor = opts.framesFor;
   let cycleSeconds = opts.cycleSeconds;
+  let guideSeconds = opts.guideSeconds;
   let label = opts.label;
   let motion3d: Motion | undefined;
   if (opts.motion) {
@@ -284,7 +326,8 @@ export async function animateTransferMotion(project: Project, providers: Provide
       // the character's own rigged model is a far better guide than a mannequin (QA: a typical body made a chibi walk tall and thin)
       const { performanceOf, performanceFrames } = await import('./rigmodel.js');
       const perf = performanceOf(project, asset, { motion: opts.motion });
-      framesFor = direction => performanceFrames(project, asset, perf, direction);
+      framesFor = (direction, o) => performanceFrames(project, asset, perf, direction, { seconds: o?.seconds });
+      guideSeconds = guideLength(perf.seconds);
       cycleSeconds = perf.loop ? perf.seconds : undefined;
       label ??= `model:motion:${perf.id}`;
       warnings.push(`Guided by ${asset.id}'s own rigged model playing ${opts.motion} (as animate_from_model { output: 'video' } does), not a mannequin.`);
@@ -303,17 +346,12 @@ export async function animateTransferMotion(project: Project, providers: Provide
   }
   const style = project.styleGuide();
   // a 3D motion: a guide video per direction, of the character's own model or of a mannequin with its body
-  const videos = new Map<string, { url: string; data: Buffer; ext: string; seconds: number }>();
-  if (framesFor) {
-    for (const s of sources) {
-      const { frames: shots, fps } = await framesFor(s.dir);
-      const video = await encodeVideo(shots, fps, { format: opts.videoFormat });
-      videos.set(s.dir, { url: `data:${video.mime};base64,${video.data.toString('base64')}`, data: video.data, ext: video.ext, seconds: shots.length / fps });
-    }
-  } else if (motion3d) {
+  let guideFor: ((direction: string, seconds?: number) => Promise<{ frames: Buffer[]; fps: number }>) | undefined;
+  if (framesFor) guideFor = (direction, seconds) => framesFor!(direction, { seconds });
+  else if (motion3d) {
     let body: Body | undefined;
     try {
-      body = bodyOf(project, asset, cameraPitch(project));
+      body = bodyOf(project, asset, cameraPitch(project, asset));
     } catch {
       // QA: a chibi walked with an adult's limbs, and this used to be a warning in a long result
       const still = project.listFrameFiles(asset.id, 'raw', from, dirs.includes('s') ? 's' : dirs[0])[0];
@@ -327,23 +365,39 @@ export async function animateTransferMotion(project: Project, providers: Provide
       }
       warnings.push('No rest poses, so the mannequin has a typical body. skeleton_estimate (or body_estimate) first fits it to the character.');
     }
-    for (const s of sources) {
-      const { frames: shots, fps } = await mannequinFrames(motion3d, body, s.dir, { pitch: cameraPitch(project) });
+    const motion = motion3d;
+    guideFor = (direction, seconds) => mannequinFrames(motion, body, direction, { pitch: cameraPitch(project, asset), seconds });
+    guideSeconds = guideLength(motionSeconds(motion));
+  }
+  const mode = opts.mode ?? asset.animations[opts.animation]?.mode ?? (motion3d ? (motion3d.loop ? 'repeat' : 'play-once-and-stop') : 'repeat');
+  const frames = opts.frames ?? 16;
+  // Ludo draws its own default (about 2 s) unless told, looping a shorter guide: one 1 s cycle came back as two (QA round).
+  // Each of its models takes only some lengths (hydra 3-5 s), checked here before anything is sent (QA 7.1).
+  const limits = provider.transferDurations?.({ model: opts.model, pixel: style.render === 'pixel', video: guideFor || opts.video ? 'video' : undefined, preset: opts.preset });
+  // the guide's length, from the motion where it's known, else from rendering the first direction
+  const first = guideFor && guideSeconds === undefined ? await guideFor(sources[0].dir) : undefined;
+  if (first) guideSeconds = first.frames.length / first.fps;
+  const chosen = transferDuration({ given: opts.duration, preset: preset?.duration, guide: guideSeconds, limits, fit: opts.fitDuration, what: opts.motion ? `motion_edit { id: '${opts.motion}', duration: <s>, saveAs }` : 'motion_edit { duration } on the motion' });
+  const duration = chosen.duration;
+  if (chosen.retime) warnings.push(`fitDuration: the ${round2(guideSeconds!)} s guide is played ${chosen.retime > guideSeconds! ? 'slowed' : 'sped up'} to ${chosen.retime} s (${limits?.model ?? 'the model'} takes ${describeDurations(limits?.durations)}); the motion itself is unchanged.`);
+  const videos = new Map<string, { url: string; data: Buffer; ext: string; seconds: number }>();
+  if (guideFor) {
+    for (const [i, s] of sources.entries()) {
+      const { frames: shots, fps } = i === 0 && first && !chosen.retime ? first : await guideFor(s.dir, chosen.retime);
       const video = await encodeVideo(shots, fps, { format: opts.videoFormat });
       videos.set(s.dir, { url: `data:${video.mime};base64,${video.data.toString('base64')}`, data: video.data, ext: video.ext, seconds: shots.length / fps });
     }
   }
-  const mode = opts.mode ?? asset.animations[opts.animation]?.mode ?? (motion3d ? (motion3d.loop ? 'repeat' : 'play-once-and-stop') : 'repeat');
-  // Ludo draws its own default (about 2 s) unless told, looping a shorter guide: one 1 s cycle came back as two (QA round)
-  const guideSeconds = videos.size ? [...videos.values()][0].seconds : undefined;
-  const duration = opts.duration ?? (preset ? ludoDuration(preset.duration) : guideSeconds !== undefined ? ludoDuration(guideSeconds) : undefined);
-  const frames = opts.frames ?? 16;
-  if (cycleSeconds && duration) {
-    const cycles = duration / cycleSeconds;
+  // the loop's length as Ludo sees it: a retimed guide stretches its cycle too
+  const cycle = cycleSeconds && chosen.retime && guideSeconds ? cycleSeconds * (chosen.retime / guideSeconds) : cycleSeconds;
+  if (cycle && duration) {
+    const cycles = duration / cycle;
     const whole = Math.max(1, Math.round(cycles));
+    const valid = limits?.durations ?? HALF_SECONDS;
     if (Math.abs(cycles - whole) > 0.12) {
-      warnings.push(`Ludo draws ${duration} s (its lengths go in half seconds from 1 to 5), which is ${Math.round(cycles * 100) / 100} cycles of a ${Math.round(cycleSeconds * 100) / 100} s loop, so the ${frames} frames won't loop cleanly. motion_edit { duration: ${ludoDuration(cycleSeconds * whole) / whole} } makes one cycle fit, or pass duration.`);
-    } else if (whole > 1) warnings.push(`${duration} s holds ${whole} cycles of the loop, so the ${frames} frames hold ${whole} cycles too. For one cycle per sprite loop, motion_edit { duration: ${duration} } stretches one cycle to fill it.`);
+      const fits = nearestDuration(valid, cycle * whole);
+      warnings.push(`Ludo draws ${duration} s (${limits?.model ? `${limits.model} takes ` : 'its lengths: '}${describeDurations(valid)}), which is ${round2(cycles)} cycles of a ${round2(cycle)} s loop, so the ${frames} frames won't loop cleanly. motion_edit { duration: ${round2(fits / whole)} } makes ${whole === 1 ? 'one cycle' : `${whole} cycles`} fit, or pass fitDuration: true${opts.duration === undefined ? '' : ' without duration'}.`);
+    } else if (whole > 1) warnings.push(`${duration} s holds ${whole} cycles of the loop, so the ${frames} frames hold ${whole} cycles too. For one cycle per sprite loop, motion_edit { duration: ${duration} } stretches one cycle to fill it (or fitDuration: true with duration: ${duration}).`);
   }
   project.updateAsset(asset.id, {
     animations: {
@@ -392,56 +446,111 @@ export async function animateTransferMotion(project: Project, providers: Provide
   });
   const result = { ...r, warnings: [...warnings, ...r.warnings] };
   if (!opts.qa || !r.done.length || r.pending.length) return result;
-  return redrawSmallHeads(project, providers, { ...opts, framesFor, cycleSeconds, label, motion: framesFor ? undefined : opts.motion }, dirs, from, result);
+  return redrawFailedDirections(project, providers, { ...opts, framesFor, cycleSeconds, guideSeconds, label, motion: framesFor ? undefined : opts.motion }, dirs, from, result);
 }
 
 /** Above this, the top 12% of a figure is far wider than an adult's (about 8% of its height): a big-headed build */
 const TYPICAL_CROWN_SHARE = 0.16;
 
+/** Added to a retry's prompt for a direction whose head came back small (QA 7.2: by hand it gave nw 0.77 → 0.89, n 0.77 → 0.87) */
+export const PROPORTION_CLAUSE = 'keep exactly the same head size and body proportions as the still, the whole time';
+/** Added for a direction facing away (yaw beyond ±112.5°), where Ludo turned figures round */
+export const FACING_AWAY_CLAUSE = 'keep the same facing, seen from behind';
+/** Added for a direction whose loop jumped at its seam */
+export const SEAM_CLAUSE = 'one seamless loop: the last frame leads straight back into the first';
+
+const facesAway = (direction: string) => {
+  const yaw = yawOf(direction);
+  return yaw !== undefined && Math.abs(yaw) > 112.5;
+};
+
+/** What a retry adds to the prompt for one direction, by what failed */
+export function retryClauses(direction: string, failed: { head: boolean; seam: boolean }): string[] {
+  return [...(failed.head ? [PROPORTION_CLAUSE] : []), ...(failed.head && facesAway(direction) ? [FACING_AWAY_CLAUSE] : []), ...(failed.seam ? [SEAM_CLAUSE] : [])];
+}
+
 /**
- * animate_* { qa }: measure each direction's raw frames against its still,
- * and send the ones whose head came back small again, keeping whichever of
- * the two drawings is closer to the still. Paid redraws go through the budget
- * like any other.
+ * animate_* { qa }: measure each direction's raw frames against its still
+ * (head width) and against itself (the loop's seam, as qa_walk_cycle does),
+ * and send the ones that failed again with a prompt that says what to keep,
+ * keeping whichever of the two drawings is closer. Directions that need the
+ * same words go in one request. Paid redraws go through the budget like any
+ * other.
  */
-async function redrawSmallHeads(project: Project, providers: Providers, opts: TransferMotionOptions, dirs: string[], from: string, result: OpResult): Promise<OpResult> {
-  const { qaProportions, headThreshold } = await import('./qa.js');
+async function redrawFailedDirections(project: Project, providers: Providers, opts: TransferMotionOptions, dirs: string[], from: string, result: OpResult): Promise<OpResult> {
+  const { qaProportions, qaSeams, headThreshold, SEAM_MAX } = await import('./qa.js');
   const min = opts.qa?.minHeadRatio;
+  const maxSeam = opts.qa?.maxSeam ?? SEAM_MAX;
   const retries = opts.qa?.retries ?? 1;
-  const measure = async () => new Map((await qaProportions(project, project.asset(opts.assetId), opts.animation, { stage: 'raw', against: from, directions: dirs, minHeadRatio: min })).map(p => [p.direction, p]));
-  const before = await measure();
-  const small = dirs.filter(d => before.has(d) && before.get(d)!.head < headThreshold(d, min));
-  const lines = [...before.values()].map(p => `${p.direction} ${p.head}`);
+  const looping = (project.asset(opts.assetId).animations[opts.animation]?.mode ?? 'repeat') === 'repeat';
+  const measure = async (directions: string[]) => {
+    const asset = project.asset(opts.assetId);
+    const heads = new Map((await qaProportions(project, asset, opts.animation, { stage: 'raw', against: from, directions, minHeadRatio: min })).map(p => [p.direction, p.head]));
+    const seams = looping ? await qaSeams(project, asset, opts.animation, { stage: 'raw', directions, maxSeam }) : new Map<string, { ratio: number; jumps: boolean }>();
+    return new Map(directions.map(d => {
+      const head = heads.get(d);
+      const seam = seams.get(d);
+      const failed = { head: head !== undefined && head < headThreshold(d, min), seam: !!seam?.jumps };
+      // how far it is from passing, so a retry is kept only when it's no worse
+      const shortfall = (head !== undefined ? Math.max(0, (headThreshold(d, min) - head) / headThreshold(d, min)) : 0) + (seam ? Math.max(0, (seam.ratio - maxSeam) / maxSeam) : 0);
+      return [d, { head, seam: seam?.ratio, failed, shortfall }];
+    }));
+  };
+  const before = await measure(dirs);
+  const failing = dirs.filter(d => before.get(d)!.failed.head || before.get(d)!.failed.seam);
   const warnings = [...result.warnings];
-  if (lines.length) warnings.push(`Head width against the still: ${lines.join(', ')}${small.length ? ` (small: ${small.join(', ')})` : ''}.`);
-  if (!small.length || retries <= 0) {
-    if (small.length) warnings.push(`${small.join(', ')} came back with a small head and no retries are left: redraw ${small.length > 1 ? 'them' : 'it'} (directions: [${small.map(d => `"${d}"`).join(', ')}]).`);
+  const heads = [...before].filter(([, m]) => m.head !== undefined);
+  const seams = [...before].filter(([, m]) => m.seam !== undefined);
+  const small = failing.filter(d => before.get(d)!.failed.head);
+  const jumps = failing.filter(d => before.get(d)!.failed.seam);
+  if (heads.length) warnings.push(`Head width against the still: ${heads.map(([d, m]) => `${d} ${m.head}`).join(', ')}${small.length ? ` (small: ${small.join(', ')})` : ''}.`);
+  if (seams.length) warnings.push(`Loop seam in typical steps (at most ${maxSeam}): ${seams.map(([d, m]) => `${d} ${m.seam}`).join(', ')}${jumps.length ? ` (jumps: ${jumps.join(', ')})` : ''}.`);
+  if (!failing.length || retries <= 0) {
+    if (failing.length) warnings.push(`${failing.join(', ')} failed QA and no retries are left: redraw ${failing.length > 1 ? 'them' : 'it'} (directions: [${failing.map(d => `"${d}"`).join(', ')}]).`);
     return { ...result, warnings };
   }
-  const kept = new Map(small.map(d => [d, project.listFrameFiles(opts.assetId, 'raw', opts.animation, d).map(f => fs.readFileSync(f))]));
-  let again: OpResult;
-  try {
-    again = await animateTransferMotion(project, providers, { ...opts, directions: small, qa: undefined });
-  } catch (e) {
-    warnings.push(`Redrawing ${small.join(', ')} failed: ${e instanceof Error ? e.message : e}`);
-    return { ...result, warnings };
+  const kept = new Map(failing.map(d => [d, project.listFrameFiles(opts.assetId, 'raw', opts.animation, d).map(f => fs.readFileSync(f))]));
+  // directions that need the same words share a request
+  const groups = new Map<string, { clauses: string[]; directions: string[] }>();
+  for (const d of failing) {
+    const clauses = retryClauses(d, before.get(d)!.failed);
+    const key = clauses.join('|');
+    if (!groups.has(key)) groups.set(key, { clauses, directions: [] });
+    groups.get(key)!.directions.push(d);
   }
-  if (again.pending.length) {
-    warnings.push(`The redraw of ${small.join(', ')} is still running: job_wait collects it, then qa_report compares the heads again.`);
-    return mergeResults(result.assetId, [{ ...result, warnings }, again]);
+  const results: OpResult[] = [{ ...result, warnings }];
+  const sent: string[] = [];
+  for (const g of groups.values()) {
+    const prompt = [opts.prompt, ...g.clauses].filter(Boolean).join('; ');
+    try {
+      results.push(await animateTransferMotion(project, providers, { ...opts, directions: g.directions, prompt, qa: undefined }));
+      sent.push(...g.directions);
+      warnings.push(`Retried ${g.directions.join(', ')} with the prompt "${prompt}" (the transfer takes no seed, so the words are what changed).`);
+    } catch (e) {
+      warnings.push(`Redrawing ${g.directions.join(', ')} failed: ${e instanceof Error ? e.message : e}`);
+    }
   }
-  const after = await measure();
+  if (results.slice(1).some(r => r.pending.length)) {
+    warnings.push(`The redraw of ${sent.join(', ')} is still running: job_wait collects it, then qa_report checks the heads and seams again.`);
+    return mergeResults(result.assetId, results);
+  }
+  if (!sent.length) return { ...result, warnings };
+  const after = await measure(sent);
   const restored: string[] = [];
-  for (const d of small) {
-    if ((after.get(d)?.head ?? 0) >= (before.get(d)?.head ?? 0)) continue;
+  for (const d of sent) {
+    if (after.get(d)!.shortfall <= before.get(d)!.shortfall) continue;
     project.writeFrames(opts.assetId, 'raw', opts.animation, d, kept.get(d)!);
     restored.push(d);
   }
   if (restored.length) await applyMirror(project, project.asset(opts.assetId), 'raw', opts.animation);
-  warnings.push(`Redrew ${small.join(', ')}: head now ${small.map(d => `${d} ${after.get(d)?.head ?? '?'}`).join(', ')}${restored.length ? `; kept the first drawing of ${restored.join(', ')}, which was closer` : ''}.`);
-  const next = mergeResults(result.assetId, [{ ...result, warnings }, again]);
-  const still = small.filter(d => Math.max(after.get(d)?.head ?? 0, before.get(d)?.head ?? 0) < headThreshold(d, min));
-  if (still.length && retries > 1) return redrawSmallHeads(project, providers, { ...opts, qa: { ...opts.qa, retries: retries - 1 } }, still, from, next);
+  const now = (d: string) => [after.get(d)!.head !== undefined ? `head ${after.get(d)!.head}` : '', after.get(d)!.seam !== undefined ? `seam ${after.get(d)!.seam}` : ''].filter(Boolean).join(', ');
+  warnings.push(`Redrew ${sent.map(d => `${d} (${now(d)})`).join('; ')}${restored.length ? `; kept the first drawing of ${restored.join(', ')}, which was closer` : ''}.`);
+  const next = mergeResults(result.assetId, results);
+  const still = sent.filter(d => {
+    const best = restored.includes(d) ? before.get(d)! : after.get(d)!;
+    return best.failed.head || best.failed.seam;
+  });
+  if (still.length && retries > 1) return redrawFailedDirections(project, providers, { ...opts, qa: { ...opts.qa, retries: retries - 1 } }, still, from, next);
   return next;
 }
 

@@ -26,6 +26,8 @@ export type MannequinVideoOptions = {
   /** Ludo takes clips of about 4 s */
   maxSeconds?: number;
   pitch: number;
+  /** play the motion over this many seconds instead of its own length: an in-memory retime (fitDuration) */
+  seconds?: number;
 };
 
 /** The mannequin's frames, on white, standing on the same spot every frame */
@@ -33,7 +35,8 @@ export async function mannequinFrames(motion: Motion, body: Body | undefined, di
   const size = opts.size ?? 384;
   const fps = opts.fps ?? 12;
   const seconds = Math.min(opts.maxSeconds ?? 4, motionSeconds(motion));
-  const count = Math.max(2, Math.round(seconds * fps));
+  // a retime shows the same stretch of the motion over more (or fewer) frames
+  const count = Math.max(2, Math.round((opts.seconds ?? seconds) * fps));
   // in hip heights, so the framing is the same for any body
   const b: RenderBody = body ? scaleBody(body, 1 / body.hipHeight) : defaultBody(1);
   const yaw = yawOf(direction) ?? 0;

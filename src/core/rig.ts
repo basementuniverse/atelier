@@ -6,7 +6,7 @@ import { log, type ProviderName } from './env.js';
 import type { PendingOp } from './db.js';
 import { directionsToGenerate, nearestCompass, toProviderDirection } from './directions.js';
 import { collectPending, mergeResults, runOp, type OpResult } from './pipeline.js';
-import { pitchOf } from './view.js';
+import { pitchOf, type ViewSubject } from './view.js';
 import { checkSeam, getMotion, loopSpan, spriteContacts, spriteFrames, useMotion } from './motions.js';
 import { bodyFromRest, jointsAtFrame, motionJoints3d } from './motion3d.js';
 import type { Body, Motion } from './schema.js';
@@ -37,9 +37,9 @@ const FRAME_LIMITS = { min: 3, max: 15 };
 /** Joints are kept this many px inside a frame, so a limb at the edge still has somewhere to be drawn */
 const MARGIN = 2;
 
-/** Degrees the game's camera looks down (style.view.pitch, else from the projection): core/view.ts */
-export function cameraPitch(project: Project): number {
-  return pitchOf(project.styleGuide());
+/** Degrees an asset's camera looks down (style.views by its kind and its own view, else from the projection): core/view.ts. With no asset, the game's default camera. */
+export function cameraPitch(project: Project, asset: ViewSubject | undefined): number {
+  return pitchOf(project.styleGuide(), asset);
 }
 
 // -----------------------------------------------------------------------------
@@ -108,7 +108,7 @@ export function resolveMotion(project: Project, asset: AssetRecord | undefined, 
   if (ref.motion) {
     // using a library motion copies it into the game, so the repo can reproduce what was drawn
     const motion = asset ? useMotion(project, ref.motion) : getMotion(project, ref.motion).motion;
-    const pitch = cameraPitch(project);
+    const pitch = cameraPitch(project, asset);
     let skeleton: Skeleton;
     try {
       skeleton = resolveSkeleton(project, asset, ref.skeletonId);
@@ -291,7 +291,7 @@ export async function estimateRest(project: Project, providers: Providers, opts:
   const warnings: string[] = [];
   const results: OpResult[] = [];
   if (method === 'fit') {
-    const pitch = cameraPitch(project);
+    const pitch = cameraPitch(project, asset);
     for (const { direction, file } of stills) {
       const box = alphaBBox(await decode(file));
       if (!box) throw new Error(`${project.rel(file)} is empty.`);
@@ -421,7 +421,7 @@ export async function renderGuides(project: Project, opts: GuideOptions): Promis
     motion: opts.motion ?? spec?.motion?.id,
     animation: spec?.skeleton?.animation ?? opts.animation,
   });
-  const pitch = cameraPitch(project);
+  const pitch = cameraPitch(project, asset);
   const frames = over === 'raw' ? spec!.frames : opts.frames ?? motion.frames;
   const pad = over === 'raw' ? (spec!.skeleton?.pad ?? spec!.motion?.pad ?? 0) : 0;
   const name = opts.motion && !asset?.animations[opts.animation] ? opts.motion : opts.animation;
@@ -547,7 +547,7 @@ export async function animateFromSkeleton(project: Project, providers: Providers
   const unposed = directions.filter(d => !asset.rig?.rest[d]);
   if (unposed.length) throw new Error(`No rest pose for ${unposed.join(', ')}. Run skeleton_estimate first.`);
 
-  const pitch = cameraPitch(project);
+  const pitch = cameraPitch(project, asset);
   const plans = await Promise.all(
     directions.map(async direction => {
       // PixelLab takes 8 directions: 16 or 32 send the nearest, and the keypoints carry the true angle

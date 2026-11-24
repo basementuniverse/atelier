@@ -503,7 +503,7 @@ export async function rigScale(project: Project, asset: AssetRecord, L: LoadedRi
     return scale * (original.size[1] / (L.size[1] || 1));
   } catch {
     const ws = project.styleGuide().resolution.workingScale;
-    const view = viewOf(project.styleGuide());
+    const view = viewOf(project.styleGuide(), asset);
     const points = new Float64Array(posedMeshes(L.rig, L.restWorlds).flatMap(m => Array.from(m.positions)).map((v, i) => v + L.ground[i % 3]));
     const { fitScale } = await import('../../web/render/camera.js');
     const views = asset.directions.map(d => yawOf(d)).filter((y): y is number => y !== undefined).map(yaw => ({ pitch: view.pitch, yaw }));
@@ -766,18 +766,28 @@ export type ModelAnimateOptions = {
   model?: 'forge' | 'forge-pixel' | 'hydra';
   /** paid outputs refuse a loop whose seam jumps more than 1.5 steps unless this is set */
   acceptSeam?: boolean;
+  /** video: a guide whose length Ludo's model doesn't take (hydra: 3-5 s) is played slowed to the nearest one it does, in memory */
+  fitDuration?: boolean;
   /** video: after import, compare each direction's figure with its stand and redraw the ones whose head came back small */
   qa?: { minHeadRatio?: number; retries?: number };
 };
 
 /** The model's own render through a performance, lit, as video frames for one direction */
-export async function performanceFrames(project: Project, asset: AssetRecord, perf: Performance, direction: string, opts: { size?: number; fps?: number; maxSeconds?: number } = {}): Promise<{ frames: Buffer[]; fps: number; seconds: number }> {
+export async function performanceFrames(
+  project: Project,
+  asset: AssetRecord,
+  perf: Performance,
+  direction: string,
+  /** seconds: play the performance over this long instead of its own length, an in-memory retime (fitDuration), never saved as a motion */
+  opts: { size?: number; fps?: number; maxSeconds?: number; seconds?: number } = {}
+): Promise<{ frames: Buffer[]; fps: number; seconds: number }> {
   const { loaded: L, front, gamma } = await assetRig(project, asset);
   const size = opts.size ?? 384;
   const fps = opts.fps ?? 12;
   const seconds = Math.min(opts.maxSeconds ?? 4, perf.seconds);
-  const count = Math.max(2, Math.round(seconds * fps));
-  const view = directionView(project, direction);
+  // a retime shows the same stretch of the performance over more (or fewer) frames
+  const count = Math.max(2, Math.round((opts.seconds ?? seconds) * fps));
+  const view = directionView(project, asset, direction);
   const origin = { x: size / 2, y: size * 0.85 };
   const scale = (size * 0.7) / Math.max(L.size[1], 1e-6);
   const frames: Buffer[] = [];
@@ -788,7 +798,7 @@ export async function performanceFrames(project: Project, asset: AssetRecord, pe
     frames.push(await passPng(r.lit!));
   }
   const flat = await Promise.all(frames.map(f => sharp(f).flatten({ background: '#ffffff' }).png().toBuffer()));
-  return { frames: flat, fps, seconds };
+  return { frames: flat, fps, seconds: count / fps };
 }
 
 export async function animateFromModel(project: Project, providers: Providers, opts: ModelAnimateOptions): Promise<OpResult & { notes: string[] }> {
@@ -845,16 +855,24 @@ export async function animateFromModel(project: Project, providers: Providers, o
       fps: opts.fps,
       timeoutSec: opts.timeoutSec,
       videoFormat: opts.videoFormat,
-      framesFor: direction => performanceFrames(project, asset, p, direction),
+      framesFor: (direction, o) => performanceFrames(project, asset, p, direction, { seconds: o?.seconds }),
       cycleSeconds: p.loop ? p.seconds : undefined,
+      guideSeconds: Math.max(2, Math.round(Math.min(4, p.seconds) * 12)) / 12,
       label: `model:${p.kind}:${p.id}`,
       prompt: opts.prompt,
       fromAnimation: opts.fromAnimation,
       duration: opts.duration,
+      fitDuration: opts.fitDuration,
       model: opts.model,
       frames: opts.frames,
       qa: opts.qa,
     });
+    // the motion's foot plants, on the frames Ludo returned (QA 7.4: a redraw kept the old animation's contacts)
+    const drawn = project.asset(asset.id);
+    const count = r.done.length && !r.pending.length ? Math.max(0, ...drawn.directions.map(d => project.listFrameFiles(asset.id, 'raw', name, d).length)) : 0;
+    const contacts = count > 1 ? p.contacts(count) : [];
+    if (contacts.length) project.updateAsset(asset.id, { animations: { [name]: { contacts } } });
+    else if (drawn.animations[name]?.contacts) project.updateAsset(asset.id, { animations: { [name]: { contacts: null } } });
     if (r.done.length && !r.pending.length) {
       const hands = await qaHands(project, project.asset(asset.id), name);
       notes.push(...hands.flatMap(h => h.issues.map(i => `${i.where}: ${i.message}`)));
@@ -881,7 +899,7 @@ export async function animateFromModel(project: Project, providers: Providers, o
     return perf.pose(L, f);
   };
   for (const d of directions) {
-    const view = directionView(project, d);
+    const view = directionView(project, asset, d);
     const out: Buffer[] = [];
     for (let i = 0; i < frames; i++) {
       const r = renderPosed(L, poseAt(i), view, frame, { passes: ['colour'], frontYaw: front, gamma, supersample });
@@ -938,8 +956,24 @@ function rigLandmarks(L: LoadedRig, worlds: Float64Array[], view: View & { yaw: 
   };
   const hands = (['leftHand', 'rightHand'] as const).filter(h => L.map[h] !== undefined).map(h => project2d(worlds[L.map[h]]));
   const mask = renderPosed(L, worlds, view, frame, { passes: ['mask'], frontYaw: front }).mask!;
-  return { hands, figure: figureOf(mask) };
+  return { hands, figure: figureOf(mask), mask };
 }
+
+/** How far a figure reaches left and right of its centre line in a band of rows, in px (undefined when the band is empty) */
+function reachAt(img: { width: number; height: number; data: ArrayLike<number> }, cx: number, top: number, bottom: number): { left: number; right: number } | undefined {
+  let min = Infinity, max = -Infinity;
+  for (let y = Math.max(0, Math.round(top)); y <= Math.min(img.height - 1, Math.round(bottom)); y++) {
+    for (let x = 0; x < img.width; x++) {
+      if (img.data[(y * img.width + x) * 4 + 3] <= 64) continue;
+      if (x < min) min = x;
+      if (x > max) max = x;
+    }
+  }
+  return max < 0 ? undefined : { left: cx - min, right: max + 1 - cx };
+}
+
+/** A front or back view's figure may lean one side this much more than the rig at the hands' height (a share of its height) */
+export const HANDS_ASYMMETRY_WARN = 0.08;
 
 /** A figure's box and the centre of its thighs (rows 55–75% down), which a drawing's arms don't move */
 function figureOf(img: { width: number; height: number; data: ArrayLike<number> }) {
@@ -967,7 +1001,10 @@ export type HandsReport = { animation: string; direction: string; frames: number
  * When the motion holds the hands forward (on average a fifth of a hip height
  * ahead of the hips, both hands), each side-on drawn frame should have
  * something where the rig's hands project. Seen live: a carry-walk drawn with
- * the arms at the sides passed every other check. Free.
+ * the arms at the sides passed every other check. Facing the camera or away,
+ * the figure at the hands' height should reach about as far each side of its
+ * centre line as the rig does (Phase 11: one hand on the tummy and the other
+ * held out sideways passed the side-on check). Free.
  */
 export async function qaHands(project: Project, asset: AssetRecord, animation: string): Promise<HandsReport[]> {
   const spec = asset.animations[animation];
@@ -1002,11 +1039,40 @@ export async function qaHands(project: Project, asset: AssetRecord, animation: s
   const frame = { width: size, height: size, origin: { x: size / 2, y: size * 0.85 }, scale: (size * 0.7) / Math.max(L.size[1], 1e-6) };
   for (const direction of asset.directions.filter(d => !(d in asset.mirror))) {
     const yaw = yawOf(direction);
-    // facing the camera (or away), forward hands lie over the body either way
-    if (yaw === undefined || Math.abs(Math.sin((yaw * Math.PI) / 180)) < 0.5) continue;
+    if (yaw === undefined) continue;
     const files = project.listFrameFiles(asset.id, 'raw', animation, direction);
     if (!files.length) continue;
-    const view = directionView(project, direction);
+    const view = directionView(project, asset, direction);
+    // facing the camera (or away), forward hands lie over the body, so check both together: about symmetric round
+    // the centre line, as the rig's are (QA 7.7: one hand on the tummy and the other held out sideways passed)
+    if (Math.abs(Math.sin((yaw * Math.PI) / 180)) < 0.5) {
+      let checked = 0;
+      const leans: number[] = [];
+      for (const [i, file] of files.entries()) {
+        const img = await decode(file);
+        const drawn = figureOf(img);
+        const marks = rigLandmarks(L, perf.pose(L, frameAt(perf, i / files.length)), view, frame, rig.front);
+        if (!drawn || !marks.figure || marks.hands.length < 2) continue;
+        const fig = marks.figure;
+        // only where the rig's own hands are about mirrored round its centre
+        if (Math.abs(marks.hands[0].x - fig.cx + (marks.hands[1].x - fig.cx)) / fig.height > 0.1) continue;
+        const handY = (marks.hands[0].y + marks.hands[1].y) / 2;
+        const band = 0.06;
+        const rigReach = reachAt(marks.mask, fig.cx, handY - band * fig.height, handY + band * fig.height);
+        const k = drawn.height / fig.height;
+        const y = drawn.bottom - (fig.bottom - handY) * k;
+        const drawnReach = reachAt(img, drawn.cx, y - band * drawn.height, y + band * drawn.height);
+        if (!rigReach || !drawnReach) continue;
+        checked++;
+        const lean = Math.abs(drawnReach.left - drawnReach.right) / drawn.height - Math.abs(rigReach.left - rigReach.right) / fig.height;
+        if (lean > HANDS_ASYMMETRY_WARN) leans.push(lean);
+      }
+      const issues: HandsReport['issues'] = checked && leans.length > checked / 2
+        ? [{ level: 'warn', where: `${animation}/${direction}`, message: `the motion holds both hands together in front, but in ${leans.length} of ${checked} frames the figure reaches out further on one side at hand height (by up to ${Math.round(Math.max(...leans) * 100)}% of its height): one arm may be held out to the side. Redraw with a prompt naming both hands (animate_from_model { prompt: "BOTH hands together in front of the tummy; neither arm reaches out to the side" }).` }]
+        : [];
+      reports.push({ animation, direction, frames: files.length, held: checked - leans.length, issues });
+      continue;
+    }
     let held = 0;
     for (const [i, file] of files.entries()) {
       const img = await decode(file);
@@ -1043,7 +1109,7 @@ export async function renderAnimatedFrame(project: Project, asset: AssetRecord, 
   const perf = performanceOf(project, asset, rendered.motion ? { motion: rendered.motion, copy: false } : { clip: rendered.clip });
   const frames = asset.animations[animation].frames;
   const f = rendered.at !== undefined ? frameAt(perf, rendered.at) : perf.kind === 'motion' ? spriteFrameTime(perf.motion, index, frames) : (perf.loop ? index / frames : index / Math.max(1, frames - 1)) * perf.span;
-  const r = renderPosed(L, perf.pose(L, f), directionView(project, direction), assetFrame(project, asset, rendered.scale), { passes: [pass], frontYaw: front, supersample: 2 });
+  const r = renderPosed(L, perf.pose(L, f), directionView(project, asset, direction), assetFrame(project, asset, rendered.scale), { passes: [pass], frontYaw: front, supersample: 2 });
   return r[pass];
 }
 
@@ -1063,7 +1129,7 @@ export async function performanceSheet(project: Project, assetId: string, opts: 
   if (!opts.motion && !opts.clip) {
     // the rest pose, from each direction
     const frames = [];
-    for (const d of directions) frames.push(await passPng(renderPosed(L, L.restWorlds, directionView(project, d), restFrame(L, size), { passes: ['lit'], frontYaw: front, gamma, supersample: 2, light: lightVector(project.styleGuide().light.direction) }).lit!));
+    for (const d of directions) frames.push(await passPng(renderPosed(L, L.restWorlds, directionView(project, asset, d), restFrame(L, size), { passes: ['lit'], frontYaw: front, gamma, supersample: 2, light: lightVector(project.styleGuide().light.direction) }).lit!));
     rows.push({ label: 'rest', note: `${record.rig!.source}, ${record.rig!.joints} joints${record.rig!.humanoid ? ', humanoid' : ''}, front ${front}°`, frames, captions: directions });
   } else {
     const perf = performanceOf(project, asset, { motion: opts.motion, clip: opts.clip, copy: false });
@@ -1071,7 +1137,7 @@ export async function performanceSheet(project: Project, assetId: string, opts: 
       const frames = [];
       for (let i = 0; i < count; i++) {
         const f = frameAt(perf, perf.loop ? i / count : i / Math.max(1, count - 1));
-        frames.push(await passPng(renderPosed(L, perf.pose(L, f), directionView(project, d), restFrame(L, size), { passes: ['lit'], frontYaw: front, gamma, supersample: 2, light: lightVector(project.styleGuide().light.direction) }).lit!));
+        frames.push(await passPng(renderPosed(L, perf.pose(L, f), directionView(project, asset, d), restFrame(L, size), { passes: ['lit'], frontYaw: front, gamma, supersample: 2, light: lightVector(project.styleGuide().light.direction) }).lit!));
       }
       rows.push({ label: d, frames, captions: frames.map((_, i) => `${i + 1}`) });
     }
@@ -1090,7 +1156,7 @@ export async function renderRigImages(project: Project, opts: { assetId: string;
   const { loaded: L, front, gamma } = await assetRig(project, asset);
   const perf = opts.motion || opts.clip ? performanceOf(project, asset, { motion: opts.motion, clip: opts.clip, copy: false }) : undefined;
   const worlds = perf ? perf.pose(L, frameAt(perf, opts.at ?? 0)) : L.restWorlds;
-  const base = viewOf(project.styleGuide());
+  const base = viewOf(project.styleGuide(), asset);
   const yaw = opts.yaw ?? (opts.direction ? yawOf(opts.direction) : 0);
   if (yaw === undefined) throw new Error(`Direction "${opts.direction}" has no yaw: pass yaw.`);
   const view = { ...base, ...(opts.pitch !== undefined ? { pitch: opts.pitch } : {}), yaw };

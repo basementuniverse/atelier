@@ -144,12 +144,19 @@ describe('mask requests', () => {
 
 describe('web app', () => {
   it('serves the client, vendor modules and status', async () => {
-    const { call } = await setup();
+    const { call, web } = await setup();
     const index = await call('/');
     expect(index.status).toBe(200);
     expect(index.body).toMatch(/importmap/);
     expect((await call('/app.js')).status).toBe(200);
     for (const v of ['preact.mjs', 'hooks.mjs', 'htm.mjs']) expect((await call(`/vendor/${v}`)).status).toBe(200);
+    // the logo (Phase 11): the favicon, the header's icon and the empty states' logo
+    expect(index.body).toMatch(/<link rel="icon" type="image\/png" href="\/atelier-icon.png" \/>/);
+    for (const f of ['atelier-icon.png', 'atelier-logo.png']) {
+      const res = await fetch(`${web.url}/${f}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('image/png');
+    }
     const status = await call('/api/status');
     expect(status.body).toMatchObject({ project: { name: 'webtest' }, assets: 1, openRequests: 0, budget: { session: { usd: 0 } } });
   });

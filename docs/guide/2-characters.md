@@ -79,7 +79,8 @@ Ludo has 641 named motions: walks, runs, idles, sword combos, spells, zombie gai
 - **Frames and length are Ludo's call.** Keep what comes back. Atelier sets `fps` from the length Ludo returns, which can be well under what you asked for, so pass `fps` if you have a pace in mind.
 - **Start from clean stills.** The motion is drawn from each direction's still. A blurry or blocky still has come back as a solid black silhouette, and Atelier warns when that happens: redo the still, then run that direction again with `directions`.
 - **`prompt`** adds a note: "keep the cape still".
-- **To copy a clip,** pass `video` with a URL instead of `preset`. It uses the `hydra` model, at 3 credits a second.
+- **To copy a clip,** pass `video` with a URL instead of `preset`. It uses the `hydra` model, at 3 credits a second; hydra draws 3–5 s only, so a `duration` outside that is refused before anything is sent.
+- **A 3D motion** (`motion`) is played by the character's own rigged model, or a mannequin, as the video. A cycle shorter than 3 s needs `fitDuration: true` (the guide is played slowed to 3 s) or a stretched copy of the motion. `qa: { retries: 1 }` redraws directions whose head came back small or whose loop jumps at the seam ([page 13](13-animated-models.md)).
 
 ## Recipe: choose the look first
 

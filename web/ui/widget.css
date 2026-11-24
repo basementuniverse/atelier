@@ -7,7 +7,7 @@
   --fg: var(--color-text-primary, #1d1d1b);
   --muted: var(--color-text-secondary, #6b6b66);
   --line: var(--color-border-primary, #e2e2dd);
-  --accent: var(--color-text-info, #3b6fd8);
+  --accent: var(--color-text-info, #6b3fc6);
   --accent-fg: var(--color-background-primary, #ffffff);
   --ok: var(--color-text-success, #2f8a4f);
   --warn: var(--color-text-warning, #b7791f);
@@ -23,7 +23,7 @@
     --fg: var(--color-text-primary, #ececea);
     --muted: var(--color-text-secondary, #9a9a96);
     --line: var(--color-border-primary, #313136);
-    --accent: var(--color-text-info, #6d9bff);
+    --accent: var(--color-text-info, #b88cf6);
     --accent-fg: var(--color-background-primary, #0d0d0f);
     --ok: var(--color-text-success, #57c27c);
     --warn: var(--color-text-warning, #e0a84a);
@@ -38,7 +38,7 @@
   --fg: var(--color-text-primary, #ececea);
   --muted: var(--color-text-secondary, #9a9a96);
   --line: var(--color-border-primary, #313136);
-  --accent: var(--color-text-info, #6d9bff);
+  --accent: var(--color-text-info, #b88cf6);
   --accent-fg: var(--color-background-primary, #0d0d0f);
   --ok: var(--color-text-success, #57c27c);
   --warn: var(--color-text-warning, #e0a84a);
