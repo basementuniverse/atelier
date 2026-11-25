@@ -22,7 +22,8 @@ export type FrameStage = 'raw' | 'frames';
  * has some), for walk QA and collision shapes. 'guides' holds the skeleton
  * drawn per frame (skeleton_render_guides).
  */
-export type FrameStore = FrameStage | 'unmirrored' | 'base' | 'guides' | 'normals' | 'depth';
+/** `unlocked`: a kit body's frames before the head lock (Phase 13), which anchors are tracked on */
+export type FrameStore = FrameStage | 'unmirrored' | 'base' | 'guides' | 'normals' | 'depth' | 'unlocked';
 
 export type ProvenanceEntry = {
   id: string;
@@ -74,7 +75,7 @@ export function resolveMirror(m: boolean | 'flip' | 'generate' | Record<string, 
 }
 
 /** Asset fields whose changes leave the export as it was */
-const NO_EXPORT_EFFECT = /^(status|reviewNotes|description|kind|history|provider|rig|references|reference|model|modelHistory|qa)(\.|$)|^animations\.[^.]+\.(contacts|action|skeleton)$/;
+const NO_EXPORT_EFFECT = /^(status|reviewNotes|description|kind|history|provider|rig|references|reference|model|modelHistory|qa|kit\.sweep)(\.|$)|^animations\.[^.]+\.(contacts|action|skeleton)$/;
 
 /** Whether changes at these asset paths (from changedPaths) alter the exported output */
 export function affectsExport(paths: string[]): boolean {

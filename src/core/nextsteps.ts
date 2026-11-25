@@ -8,6 +8,7 @@ import { cameraNote } from './models.js';
 import { getMotion, hasMotion, seamReport, SEAM_WARN_STEPS } from './motions.js';
 import { listTasks } from './tasks.js';
 import { isReferenceKind } from './references.js';
+import { anchorGaps } from './kit.js';
 
 /** a recipe to run, a page of the web app to open, or words to give Claude */
 export type SuggestionAction =
@@ -42,6 +43,7 @@ function forwardStep(asset: AssetRecord, s: AssetStage): Suggestion | undefined 
   const prop = !['character', 'reference', 'scene', 'tileset'].includes(asset.kind);
   switch (next.id) {
     case 'stills':
+      if (asset.kind === 'kit') return { ...base, text: `${asset.id} has no parts yet`, action: recipe('kit-add-part', { assetId: asset.id }) };
       if (isReferenceKind(asset)) return { ...base, text: `${asset.id} has no images yet: add some on its page, or cut them from a mockup`, action: page(`asset/${asset.id}`) };
       return {
         ...base,
@@ -65,6 +67,7 @@ function forwardStep(asset: AssetRecord, s: AssetStage): Suggestion | undefined 
       return { ...base, text: missing.length ? `${asset.id} needs ${next.needs}` : `${asset.id} has no animation yet`, action: recipe('add-animation', { assetId: asset.id, ...(name ? { animation: name } : {}) }) };
     }
     case 'checked':
+      if (asset.kind === 'kit') return { ...base, text: `${asset.id} needs ${next.needs}`, action: page(`studio/${asset.id}`, 'Sweep it in the Studio') };
       return { ...base, text: `${asset.id} needs ${next.needs}`, action: recipe('audit-asset', { assetId: asset.id }) };
     case 'approved':
       return { ...base, level: 'you', text: `${asset.id} is ready for your approval`, action: page(`asset/${asset.id}/overview`, 'Review it') };
@@ -144,6 +147,26 @@ export function assetNextSteps(project: Project, asset: AssetRecord, stage?: Ass
       }
     } catch {
       // an unreadable motion is the Motions page's to report
+    }
+  }
+
+  // a kit (Phase 13): bodies whose frames have no anchors (or other counts), and what its last sweep found
+  if (asset.kind === 'kit' && asset.kit) {
+    const gaps = anchorGaps(project, asset.id);
+    const bodies = [...new Set(gaps.map(g => g.body))];
+    if (gaps.length) {
+      out.push({
+        id: id('anchors'),
+        level: 'fix',
+        assetId: asset.id,
+        text: `${asset.id}: ${gaps.length} body animation/direction(s) without anchors for every frame (${gaps.slice(0, 3).map(g => `${g.body} ${g.animation}/${g.direction}`).join(', ')}${gaps.length > 3 ? ', …' : ''}), so their heads aren't locked`,
+        action: { kind: 'prompt', text: `Using Atelier, kit_update { id: "${asset.id}", track: ${JSON.stringify(bodies)} }.` },
+      });
+    }
+    const sweep = asset.kit.sweep;
+    if (sweep?.issues.length) {
+      const kinds = [...new Set(sweep.issues.map(i => i.kind))];
+      out.push({ id: id('sweep'), level: 'fix', assetId: asset.id, text: `${asset.id}'s last sweep found ${sweep.issues.length} issue(s) (${kinds.join(', ')})`, action: page(`studio/${asset.id}`, 'Open the Studio') });
     }
   }
 

@@ -163,6 +163,12 @@ describe('MCP server', () => {
         'ui_tasks_select',
         // Phase 12
         'next_steps',
+        // Phase 13
+        'kit_create',
+        'kit_update',
+        'kit_part_add',
+        'kit_sweep',
+        'pose_still',
       ].sort()
     );
   });

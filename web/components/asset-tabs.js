@@ -19,9 +19,12 @@ export const ASSET_TABS = [
 
 const isRefKind = kind => kind === 'reference' || kind === 'scene';
 
-/** The tabs this asset has: references and mockups only have an overview and a history */
+/** The tabs this asset has: references and mockups only have an overview and a history; kits no animations, model or finishing */
 export function tabsFor(asset) {
-  return isRefKind(asset.kind) ? ASSET_TABS.filter(([t]) => t === 'overview' || t === 'history') : ASSET_TABS;
+  if (isRefKind(asset.kind)) return ASSET_TABS.filter(([t]) => t === 'overview' || t === 'history');
+  // a kit's frames are its parts: the Studio does the rest
+  if (asset.kind === 'kit') return ASSET_TABS.filter(([t]) => ['overview', 'directions', 'export', 'history'].includes(t));
+  return ASSET_TABS;
 }
 
 export function AssetTabNav({ asset, tab }) {

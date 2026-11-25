@@ -53,6 +53,7 @@ const KIND_FOR_ASSET: Record<AssetRecord['kind'], ImageRequest['kind']> = {
   scene: 'background',
   tileset: 'tile',
   reference: 'generic',
+  kit: 'sprite',
 };
 
 /** The direction a single image is drawn facing: south if the asset has it, else the first generated one */

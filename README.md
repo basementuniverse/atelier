@@ -36,10 +36,12 @@ A local MCP server for producing 2D game art with AI. It owns everything that ma
 
 > Phase 12 adds the workflow spine: every asset has a stage (concept → still → directions → model → animated → checked → approved → exported), `next_steps` says what each needs, and the proven pipelines are recipes, from a button in the web app or a slash command in Claude (`new-prop`, `new-character`, `add-animation`, `fix-loop`, `vehicle-directions`, `audit-asset`, `what-next`). The web app is rebuilt round them: Home, Direction, Production (a board by stage), Studios, Work, Ship and Settings, with the Asset page in tabs. Claude reads a playbook of what the live runs taught.
 
+> Phase 13 adds Character Studio: character kits that make many people from a few bodies, one bare head and parts painted over it. Each frame's head is found from the rig and the bare head is locked on, so heads never drift in size. Parts go on with z-order per direction and hats over hair, and a sweep checks random villagers in every frame. The kit exports with tint layers and a `KitSprite` runtime, and the Studio page shows it all live.
+
 **Documentation:**
 
 - **[docs/SETUP.md](docs/SETUP.md)**: step-by-step installation, API keys (PixelLab, Ludo, OpenAI, Replicate, fal), connecting to Claude, first run.
-- **[docs/guide/](docs/guide/README.md)**: **start here to learn Atelier.** Tutorials and recipes with example prompts: art direction, characters, props and mockups, tilesets, effects, review and export, skeletons, the task queue, references, 3D models, 3D motions, animated 3D characters, widgets, and stages, next steps and recipes.
+- **[docs/guide/](docs/guide/README.md)**: **start here to learn Atelier.** Tutorials and recipes with example prompts: art direction, characters, props and mockups, tilesets, effects, review and export, skeletons, the task queue, references, 3D models, 3D motions, animated 3D characters, widgets, stages, next steps and recipes, and character kits.
 - **[docs/SPEC.md](docs/SPEC.md)**: architecture, data model, provider notes, roadmap.
 
 ## Setup

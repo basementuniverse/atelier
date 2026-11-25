@@ -811,7 +811,8 @@ export function AssetEditor({ assetId, review, onReviewed, target, initial, tab 
         >New task</a>
         ${asset.kind === 'reference' && html`<a class="button" title="A new asset drawn from this reference: the brief, with it picked" href=${`#/new-asset?${new URLSearchParams({ ref: `ref:${asset.id}` })}`}>New asset from this</a>`}
         ${asset.kind === 'character' && html`<a class="button" title="Drag the skeleton's joints, or edit a motion's keyframes" href=${`#/studio/joints/${encodeURIComponent(asset.id)}`}>Edit joints</a>`}
-        ${!isRef && html`<a class="button" title="The asset's 3D model: fit, front, every direction, the box editor" href=${`#/studio/model/${encodeURIComponent(asset.id)}`}>Model</a>`}
+        ${asset.kind === 'kit' && html`<a class="button primary" title="The kit's bodies, slots and parts, a live villager, and the sweep" href=${`#/studio/${encodeURIComponent(asset.id)}`}>Studio</a>`}
+        ${!isRef && asset.kind !== 'kit' && html`<a class="button" title="The asset's 3D model: fit, front, every direction, the box editor" href=${`#/studio/model/${encodeURIComponent(asset.id)}`}>Model</a>`}
         ${d.export?.exported && asset.kind !== 'tileset' && html`<a class="button" title="The last export played through content-manager, texture-atlas and sprite, as the game will" href=${`#/ship/${encodeURIComponent(asset.id)}`}>Export preview</a>`}
         <a href=${`#/settings/history/${encodeURIComponent(asset.id)}`}>History</a>
         ${asset.kind !== 'reference' && html`<span class=${`pill ${asset.status}`}>${asset.status}</span>`}

@@ -242,7 +242,7 @@ describe('recipes', () => {
     const project = setup();
     project.createAsset({ id: 'car', kind: 'object', description: 'a car', canvas: { width: 64, height: 64 }, directions: '8' });
     for (const r of RECIPES) {
-      const args = r.inputs.parse(r.id === 'fix-loop' ? { motion: 'walk' } : r.id === 'what-next' ? {} : { assetId: 'car' });
+      const args = r.inputs.parse(r.id === 'fix-loop' ? { motion: 'walk' } : r.id === 'what-next' ? {} : r.id === 'kit-add-part' ? { assetId: 'car', slot: 'hat', name: 'cap', description: 'a cap' } : { assetId: 'car' });
       expect(r.instructions(project, args as never), r.id).toMatch(/Atelier/);
     }
     // no model yet: the car's directions need judgement (a generator, the fit)

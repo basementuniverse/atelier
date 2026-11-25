@@ -886,6 +886,17 @@ export async function normaliseAsset(
   opts: { assetId: string; animation?: string; align?: 'set' | 'frame'; tolerance?: number; directions?: string[] }
 ): Promise<NormaliseResult[]> {
   const asset = project.asset(opts.assetId);
+  if (asset.kind === 'kit') {
+    // a kit's frames are its parts, cut at the head's size: cutting them again is its normalise
+    const { cutKitParts } = await import('./kit.js');
+    const r = await cutKitParts(project, asset.id, opts.animation ? [opts.animation] : undefined);
+    return r.cut.flatMap(part =>
+      project
+        .asset(asset.id)
+        .directions.filter(d => project.listFrameFiles(asset.id, 'frames', part, d).length)
+        .map(d => ({ animation: part, direction: d, frames: 1, effects: r.notes.filter(n => n.startsWith(`${part}/${d}`)) }))
+    );
+  }
   const style = project.styleGuide();
   const raw = project.framesOnDisk(asset.id, 'raw');
   const animations = opts.animation ? [opts.animation] : Object.keys(raw);
@@ -947,8 +958,12 @@ export async function normaliseAsset(
       });
     }
   }
+  // a kit's body (Phase 13): the bare head put back at each frame's anchor, before effects
+  const { lockHeads } = await import('./kit.js');
+  const locks = await lockHeads(project, asset.id, animations);
   const fx = await applyAssetEffects(project, asset.id, animations);
   for (const r of results) r.effects = fx.warnings[`${r.animation}/${r.direction}`];
+  if (locks.length && results[0]) (results[0].effects ??= []).push(...locks);
   for (const d of fx.derived) {
     results.push({ animation: d.animation, direction: d.direction, frames: d.frames, derived: { from: d.from, variant: d.variant }, effects: fx.warnings[`${d.animation}/${d.direction}`] });
   }

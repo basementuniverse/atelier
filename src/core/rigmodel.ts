@@ -946,18 +946,35 @@ export async function animateFromModel(project: Project, providers: Providers, o
 
 /** Where the rig's hands and figure land in a render: hand points, and the figure's box and thigh line, in px */
 function rigLandmarks(L: LoadedRig, worlds: Float64Array[], view: View & { yaw: number }, frame: Frame, front: number) {
+  const r = projectRigJoints(L, worlds, view, frame, front, ['leftHand', 'rightHand']);
+  return { hands: (['leftHand', 'rightHand'] as const).filter(h => r.points[h]).map(h => r.points[h]!), figure: r.figure, mask: r.mask };
+}
+
+/**
+ * The rig's joints (VRM bone names) as they land in a render of a pose, with z
+ * (towards the camera is larger), and the rendered figure's box and thigh line:
+ * the hands check, a kit's head anchors and posed stills (Phase 13) map them onto
+ * a drawn frame through the two figures' boxes.
+ */
+export function projectRigJoints(L: LoadedRig, worlds: Float64Array[], view: View & { yaw: number }, frame: Frame, front: number, bones: readonly string[]) {
   const camera = viewCamera({ ...view, width: frame.width, height: frame.height, scale: frame.scale, origin: frame.origin, radius: L.radius * 1.5 });
   const model = multiply(frontMatrix(front), translation(L.ground[0], L.ground[1], L.ground[2]));
   const toClip = multiply(camera.viewProjection, model);
+  const toView = multiply(camera.view, model);
   const project2d = (w: Float64Array) => {
     const [x, y, , q] = transformPoint(toClip, [w[12], w[13], w[14]]);
     const iw = q > 1e-9 ? 1 / q : 1;
-    return { x: ((x * iw + 1) / 2) * frame.width, y: ((1 - y * iw) / 2) * frame.height };
+    const z = transformPoint(toView, [w[12], w[13], w[14]])[2];
+    return { x: ((x * iw + 1) / 2) * frame.width, y: ((1 - y * iw) / 2) * frame.height, z };
   };
-  const hands = (['leftHand', 'rightHand'] as const).filter(h => L.map[h] !== undefined).map(h => project2d(worlds[L.map[h]]));
+  const points: Record<string, { x: number; y: number; z: number } | undefined> = {};
+  for (const b of bones) points[b] = L.map[b] !== undefined ? project2d(worlds[L.map[b]]) : undefined;
   const mask = renderPosed(L, worlds, view, frame, { passes: ['mask'], frontYaw: front }).mask!;
-  return { hands, figure: figureOf(mask), mask };
+  return { points, figure: figureOf(mask), mask };
 }
+
+/** A figure's box and thigh line in a drawn frame, as projectRigJoints gives the rig's */
+export const figureOfImage = (img: { width: number; height: number; data: ArrayLike<number> }) => figureOf(img);
 
 /** How far a figure reaches left and right of its centre line in a band of rows, in px (undefined when the band is empty) */
 function reachAt(img: { width: number; height: number; data: ArrayLike<number> }, cx: number, top: number, bottom: number): { left: number; right: number } | undefined {

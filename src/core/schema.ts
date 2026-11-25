@@ -254,7 +254,7 @@ export type StyleView = z.infer<typeof StyleView>;
  * 'reference': reference images (a cut-out from a mockup, variations, a turnaround or poses), art direction for
  *   other assets (`ref:<id>`), never exported. Its images are the frames of raw/stand/default (see `reference`).
  */
-export const AssetKind = z.enum(['character', 'object', 'prop', 'tile', 'effect', 'ui', 'scene', 'tileset', 'reference']);
+export const AssetKind = z.enum(['character', 'object', 'prop', 'tile', 'effect', 'ui', 'scene', 'tileset', 'reference', 'kit']);
 export type AssetKindName = z.infer<typeof AssetKind>;
 
 /** Part of a camera: a kind's or an asset's changes to the default (Phase 11) */
@@ -824,6 +824,126 @@ export const ModelRecord = z.object({
 });
 export type ModelRecord = z.infer<typeof ModelRecord>;
 
+
+// -----------------------------------------------------------------------------
+// Character kits (Phase 13): bodies, a head, slots and parts
+// -----------------------------------------------------------------------------
+
+/** A z per direction: `default`, then any direction it differs in. Higher is drawn later; the body (with its head) is 0 */
+export const KitZ = z.record(z.string(), z.number()).refine(z => 'default' in z, 'z needs a default');
+export type KitZ = z.infer<typeof KitZ>;
+
+/** An HSV band (hue in degrees, saturation and value 0–1): the pixels a tint layer takes */
+export const TintBand = z.object({
+  hue: z.tuple([z.number(), z.number()]),
+  saturation: z.tuple([z.number(), z.number()]).default([0, 1]),
+  value: z.tuple([z.number(), z.number()]).default([0, 1]),
+});
+export type TintBand = z.infer<typeof TintBand>;
+
+export const KitSlot = z.object({
+  /** the directions its parts are drawn in ('all', or a list): the rest have none */
+  directions: z.union([z.literal('all'), z.array(z.string())]).default('all'),
+  z: KitZ.default({ default: 1 }),
+  /** folder(s) under art/style/ with one mask per direction (<dir>.png, the head's size, white = where its parts may be) */
+  mask: z.union([z.string(), z.array(z.string())]).optional(),
+  /** the tint keys (in `tints`) its parts' pixels are split into */
+  tint: z.union([z.string(), z.array(z.string())]).optional(),
+  /** slots whose pixels this one's parts remove above their lowest row (a hat over hair) */
+  clips: z.array(z.string()).optional(),
+  /** a slot that follows a joint of the rig instead of the head (a held item): a VRM bone name */
+  joint: z.string().optional(),
+  /** how often a random villager has a part in it (default 0.6) */
+  chance: z.number().min(0).max(1).optional(),
+});
+export type KitSlot = z.infer<typeof KitSlot>;
+
+export const KitPart = z.object({
+  slot: z.string(),
+  /** the asset holding it painted over the head (head-parts), and its animation */
+  asset: z.string(),
+  animation: z.string(),
+  /** overrides the slot's z per direction */
+  z: z.record(z.string(), z.number()).optional(),
+  /** direction → another part to take that view from (people.py's BORROWED) */
+  borrow: z.record(z.string(), z.string()).optional(),
+  /** directions it isn't drawn in (people.py's SKIPPED) */
+  skip: z.array(z.string()).optional(),
+  /** for a borrowed view: keep only the lowest share of it (0–1), as the balding fringe takes the neat cut's lowest part */
+  lowest: z.number().min(0).max(1).optional(),
+  /** moves it from where it was painted, in the head's px (x mirrored in flipped directions) */
+  offset: Vec2.optional(),
+});
+export type KitPart = z.infer<typeof KitPart>;
+
+/** Where the head is in one body frame: the neck point (canvas px), its size against the stand's, and its tilt (degrees) */
+export const KitAnchor = z.object({
+  x: z.number(),
+  y: z.number(),
+  scale: z.number(),
+  rotation: z.number().default(0),
+  /** how well the head matched (lower is better) */
+  cost: z.number().optional(),
+  /** how it was found: from the rig and refined, or by searching the frame */
+  how: z.enum(['stand', 'rig', 'search']).optional(),
+});
+export type KitAnchor = z.infer<typeof KitAnchor>;
+
+export const KitRecord = z.object({
+  bodies: z.array(z.string()).min(1),
+  head: z.object({
+    /** the bare head every part is painted over (raw/stand/<dir>), at `scale` times the bodies' frames */
+    asset: z.string(),
+    /** where the head sits on the neck, in the head's px */
+    neck: Vec2,
+    scale: z.number().positive().default(1),
+    /** rows (in the bodies' px) of skin kept below the neckline when the head is put on a frame */
+    overlap: z.number().int().nonnegative().default(3),
+  }),
+  slots: z.record(z.string(), KitSlot).default({}),
+  parts: z.record(z.string().regex(/^[a-z0-9][a-z0-9-_]*$/), KitPart).default({}),
+  rules: z
+    .object({
+      /** parts that never go together */
+      excludes: z.array(z.array(z.string()).min(2)).default([]),
+      /** a part → the one used instead under a hat */
+      underHat: z.record(z.string(), z.string()).default({}),
+    })
+    .prefault({}),
+  tints: z.record(z.string(), TintBand).default({}),
+  /** body → the tint keys its frames are split into (the visitor's top and trousers) */
+  bodyTints: z.record(z.string(), z.array(z.string())).default({}),
+  /** how a part is cut from its painting over the bare head (people.py's cut_part) */
+  cut: z
+    .object({
+      /** colour or alpha difference from the bare head that counts as painted (0–1) */
+      threshold: z.number().min(0).max(1).default(0.09),
+      /** pieces smaller than this (head px) are re-rendering specks */
+      minArea: z.number().int().nonnegative().default(250),
+      /** colours never part of a part: what the bare head was painted wearing */
+      exclude: z.array(TintBand).default([]),
+    })
+    .prefault({}),
+  /** body → false: its frames keep their own head (no head lock) */
+  lock: z.record(z.string(), z.boolean()).default({}),
+  /** px of underpaint grown inside a part's edge over the head, at the head's scale */
+  skirt: z.number().int().nonnegative().default(3),
+  /** body → animation → drawn direction → one anchor per frame (flipped directions mirror their source's) */
+  anchors: z.record(z.string(), z.record(z.string(), z.record(z.string(), z.array(KitAnchor)))).default({}),
+  /** joint → body → animation → drawn direction → its point per frame (canvas px), for slots that follow a joint */
+  joints: z.record(z.string(), z.record(z.string(), z.record(z.string(), z.record(z.string(), z.array(Vec2))))).default({}),
+  /** the last kit_sweep */
+  sweep: z
+    .object({
+      at: z.string(),
+      count: z.number().int(),
+      frames: z.number().int(),
+      issues: z.array(z.object({ kind: z.string(), where: z.string(), parts: z.array(z.string()).default([]), message: z.string() })).default([]),
+    })
+    .optional(),
+});
+export type KitRecord = z.infer<typeof KitRecord>;
+
 export const AssetRecord = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/, 'lowercase letters, digits, - and _'),
   kind: AssetKind.default('character'),
@@ -857,6 +977,8 @@ export const AssetRecord = z.object({
   model: ModelRecord.optional(),
   /** earlier models (newest last), rigs included, kept when a new one replaced them: asset_revert puts one back */
   modelHistory: z.array(ModelRecord).optional(),
+  /** kind 'kit' (Phase 13): bodies, a head, slots and parts */
+  kit: KitRecord.optional(),
   /** kind 'tileset': its tiles' metadata */
   tileset: TilesetInfo.optional(),
   /** palette_swap copies: the asset this one's raw frames come from */

@@ -36,6 +36,12 @@ The model needs to be a whole figure standing apart: rig it after `generate_mode
 - **Leave room:** a jump rises and a lunge reaches; if a frame touches the canvas edge, the warning says so. Make the canvas bigger, or move the pivot.
 - **A still from the rig:** `frames: 1` renders one frame: the rest pose with no motion (into `stand` unless `animation` says otherwise), or a pose `at` (0–1) through a motion. `generate_rotation { method: 'model', model: { rig: true } }` (or `{ motion, at }`) does the same with every output, redraws included.
 
+## Recipe: a posed still to start from
+
+> Using Atelier, pose `**<knight>**`'s stand in `**<carry-walk>**`'s first pose.
+
+For a motion that starts away from the stand pose (a carry, a crouch), **`pose_still { motion }`** (free) cuts the stand still along the rig's bones and moves each part into the motion's pose (`at`: 0–1 through it). The result is raw frames of `<motion>-pose`. Pass that as `animate_transfer_motion { fromAnimation: '<motion>-pose' }`: Ludo then starts from the character's own drawing, already in the pose, rather than a still redrawn by a model. Check limbs that cross the body by eye. Character kits use it too ([page 16](16-character-kits.md)).
+
 ## Recipe: animals and other bodies
 
 > Using Atelier, rig `**<wolf>**` as a quadruped, add Ludo's walk preset to it, and render it in 4 directions.

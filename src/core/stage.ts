@@ -40,6 +40,8 @@ export const STAGES_BY_KIND: Record<AssetKindName, Stage[]> = {
   // art direction, never exported
   reference: ['concept', 'stills', 'approved'],
   scene: ['concept', 'stills', 'approved'],
+  // a kit's still is its parts, cut; its bodies have their own stages
+  kit: ['concept', 'stills', 'checked', 'approved', 'exported'],
 };
 
 /** Ops whose provenance never changes frames, even when they don't say affectsExport: false */
@@ -76,12 +78,23 @@ export type AssetStage = {
 };
 
 /** Everything a stage needs that is read once for many assets: provenance by asset, open briefs */
-export type StageContext = { provenance: Map<string, ProvenanceEntry[]>; briefs: Map<string, string[]> };
+export type StageContext = { provenance: Map<string, ProvenanceEntry[]>; briefs: Map<string, string[]>; kitInputs: Set<string> };
 
 export function stageContext(project: Project): StageContext {
   const provenance = new Map<string, ProvenanceEntry[]>();
   for (const e of project.provenance()) if (e.assetId) provenance.set(e.assetId, [...(provenance.get(e.assetId) ?? []), e]);
-  return { provenance, briefs: briefAnimations(project) };
+  return { provenance, briefs: briefAnimations(project), kitInputs: kitInputs(project) };
+}
+
+/** Assets a kit uses as its head or its parts' paintings (Phase 13): stills, never animated */
+function kitInputs(project: Project): Set<string> {
+  const out = new Set<string>();
+  for (const a of project.listAssets()) {
+    if (a.kind !== 'kit' || !a.kit) continue;
+    out.add(a.kit.head.asset);
+    for (const p of Object.values(a.kit.parts)) out.add(p.asset);
+  }
+  return out;
 }
 
 /** asset → the animations its briefs (not cancelled) ask for */
@@ -152,6 +165,7 @@ function check(stage: Stage, asset: AssetRecord, f: StageFacts, animations: stri
     case 'stills': {
       const dir = asset.defaultDirection && f.drawn.includes(asset.defaultDirection) ? asset.defaultDirection : primaryDirection(asset);
       const done = !!f.still && !f.missingStills.includes(dir);
+      if (asset.kind === 'kit') return { done: !!f.still, needs: 'its parts, cut (kit_update { parts }, or kit_part_add)' };
       return { done, needs: isRef ? 'its images' : asset.kind === 'tileset' ? 'its tiles' : `a still facing ${dir}` };
     }
     case 'directions':
@@ -164,6 +178,12 @@ function check(stage: Stage, asset: AssetRecord, f: StageFacts, animations: stri
       return { done: !missing.length, needs: missing.map(([a, d]) => `${a} in ${d.join(', ')}`).join('; ') };
     }
     case 'checked':
+      if (asset.kind === 'kit') {
+        // a kit is checked by its sweep, after its parts were last cut
+        const sweep = asset.kit?.sweep;
+        if (!sweep) return { done: false, needs: 'a sweep (kit_sweep)' };
+        return { done: !f.framesChangedAt || sweep.at >= f.framesChangedAt, needs: 'a sweep again: its parts changed since the last one' };
+      }
       if (!f.qa) return { done: false, needs: 'a QA report' };
       if (!f.qaCurrent) return { done: false, needs: 'QA again: the frames changed since the last report' };
       return { done: f.qa.status !== 'fail', needs: `its QA errors fixed (${f.qa.counts.error})` };
@@ -183,7 +203,8 @@ function check(stage: Stage, asset: AssetRecord, f: StageFacts, animations: stri
 export function assetStage(project: Project, asset: AssetRecord, ctx?: StageContext): AssetStage {
   const facts = stageFacts(project, asset, ctx);
   const animations = [...new Set([...Object.keys(asset.animations), ...facts.briefOnly])].filter(a => a !== facts.still && !asset.animations[a]?.derived);
-  const list = stagesFor(asset, { ...facts, animations });
+  const isKitInput = (ctx?.kitInputs ?? kitInputs(project)).has(asset.id);
+  const list = stagesFor(asset, { ...facts, animations }).filter(st => !(isKitInput && st === 'animated'));
   const stages: AssetStage['stages'] = [];
   let reached: Stage = 'concept';
   let next: AssetStage['next'];

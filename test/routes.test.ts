@@ -9,6 +9,7 @@ import { Providers } from '../src/providers/registry.js';
 import { importFrames } from '../src/core/ops.js';
 import { createReviewRequest } from '../src/core/human.js';
 import { createTask } from '../src/core/tasks.js';
+import { createKit } from '../src/core/kit.js';
 import { startWebServer, type WebServer } from '../src/web/server.js';
 import { tempDir, walkFrames } from './helpers.js';
 
@@ -44,6 +45,10 @@ beforeAll(async () => {
   for (const d of ['s', 'w', 'n']) await importFrames(project, { assetId: 'hero', animation: 'walk', direction: d, files: frames.map((_, i) => `in/${i}.png`) });
   requestId = createReviewRequest(project, { assetId: 'hero' }).id;
   taskId = createTask(project, { kind: 'edit', title: 'Fix the ears', assetId: 'hero', instructions: 'bigger ears' }, 'you').id;
+  // a kit with no parts: hero as its body, a bare head from hero's frames
+  project.createAsset({ id: 'hero-head', description: 'bare head', canvas: { width: 64, height: 64 }, directions: '4' });
+  project.writeFrames('hero-head', 'raw', 'stand', 's', [frames[0]]);
+  await createKit(project, { id: 'herokit', bodies: ['hero'], head: { asset: 'hero-head', neck: { x: 32, y: 20 }, scale: 2 } });
   web = await startWebServer(project, Providers.of({}), { port: 0 });
 
   (window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM.setURL(`${web.url}/`);
@@ -133,6 +138,8 @@ describe('every route renders', () => {
     '#/asset/hero/finishing',
     '#/asset/hero/export',
     '#/asset/hero/history',
+    // Phase 13
+    '#/studio/herokit',
   ];
 
   it('renders each page without errors', async () => {

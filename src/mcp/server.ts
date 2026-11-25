@@ -76,6 +76,7 @@ import { fitWithin } from '../image/raw.js';
 import { contactSheet } from '../image/sheet.js';
 import { assetVersion, clientHasWidgets, registerApps, uiMeta } from './apps.js';
 import { PLAYBOOK_URI, registerWorkflow } from './workflow.js';
+import { registerKitTools } from './kit.js';
 import { assetStage, stageContext, stageLine } from '../core/stage.js';
 import { formatSuggestions, projectNextSteps } from '../core/nextsteps.js';
 import { recipe as recipeOf } from '../core/recipes/index.js';
@@ -286,6 +287,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
 
   registerApps(server, project);
   registerWorkflow(server, project);
+  registerKitTools(server, project, providers);
   /** A recipe task's steps, as task_get shows them */
   const recipeTaskView = (r: { id: string; args: Record<string, unknown> }) => {
     try {

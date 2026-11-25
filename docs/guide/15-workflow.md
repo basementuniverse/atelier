@@ -54,6 +54,7 @@ Each line names the recipe or the web app page that deals with it. `project_stat
 | `vehicle-directions` | Every direction rendered from the asset's model at its camera, then normalised and QA'd | On the server when the model fits its still at 85% or more and the output isn't a redraw (free); otherwise a task |
 | `audit-asset` | QA (with the mirror check), the export's state, and the next steps | On the server (free) |
 | `what-next` | The project's next steps | On the server (free) |
+| `kit-add-part` | A new part for a character kit: painted through its slot's masks on the bare head in each direction, cut, then swept ([page 16](16-character-kits.md)) | On the server (paid: needs a daily cap) |
 
 **From the web app.** Recipes are buttons on Home, on Production's cards, and on the Asset page's tabs. Each button shows an estimate ("Add an animation ~13.5 credits (≈$0.14)", "Audit free"). A recipe that needs inputs beyond the asset opens a small form.
 
@@ -76,7 +77,7 @@ The web app is laid out the way an art department works, with money and logs at 
 | **Home** | What needs you (requests, reviews, Claude's questions, QA fails, stale exports), the next steps with their buttons, recent work, and today's spend against the daily cap |
 | **Direction** | The style guide and palette, the cameras per kind of asset, and the reference library |
 | **Production** | Every asset on a board by stage, filtered by kind, each card with its next step. **New asset** and **New reference** start here |
-| **Studios** | The Model page, Motions and Joints. Character Studio comes in Phase 13 |
+| **Studios** | The Model page, Motions, Joints, and Character Studio for each kit ([page 16](16-character-kits.md)) |
 | **Work** | Waiting for you, the queue, and recipe runs |
 | **Ship** | Each asset's export state, **Export** per asset, **Export everything** (the combined content list), and the export preview |
 | **Settings** | Budgets (the daily cap), notifications, keys, balances, the cost ledger, and History |

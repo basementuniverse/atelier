@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Project } from '../core/project.js';
-import type { AssetRecord } from '../core/schema.js';
+import type { AssetRecord, TintBand } from '../core/schema.js';
+import { kitExport, kitsOfBody } from '../core/kit.js';
+import { bandMask } from '../image/kitops.js';
 import { assembleGrid } from '../image/sheet.js';
-import { blank, encode } from '../image/raw.js';
+import { blank, decode, encode } from '../image/raw.js';
 import { previewHtml, tilesetPreviewHtml } from './preview.js';
 import { autotileLookup, tileFrames, tileMapOptions, tilesetSheet } from '../core/tiles.js';
 import { exportKeyframes } from '../core/attachments.js';
@@ -99,7 +101,12 @@ export function buildAtlasOptions(rows: SheetRow[], columns: number) {
 
 /** A frame's normal map after the normals atlas is processed: the colour frame's name in the normals atlas */
 export function normalsImageName(assetId: string, animation: string, direction: string, frame: number, frameCount: number) {
-  return frameImageName(assetId, animation, direction, frame, frameCount).replace(`${names(assetId).atlas}_`, `${names(assetId).normalsAtlas}_`);
+  return layerImageName(assetId, 'normals', animation, direction, frame, frameCount);
+}
+
+/** A frame's image in one of its layers (normals, tint-<key>): the colour frame's name in that layer's atlas, `<id>-<layer>-atlas` */
+export function layerImageName(assetId: string, layer: string, animation: string, direction: string, frame: number, frameCount: number) {
+  return frameImageName(assetId, animation, direction, frame, frameCount).replace(`${names(assetId).atlas}_`, `${assetId}-${layer}-atlas_`);
 }
 
 /**
@@ -107,7 +114,7 @@ export function normalsImageName(assetId: string, animation: string, direction: 
  * `normals` layer (sprite ≥ 1.5: `getImage('normals')`), so the normals atlas
  * must come before the sprite in the content list.
  */
-export function buildSpriteOptions(asset: AssetRecord, rows: SheetRow[], opts: { normals?: boolean } = {}) {
+export function buildSpriteOptions(asset: AssetRecord, rows: SheetRow[], opts: { normals?: boolean; layers?: Record<string, (row: SheetRow) => boolean> } = {}) {
   const animations: Record<string, Record<string, Record<string, unknown>>> = {};
   for (const row of rows) {
     const spec = asset.animations[row.animation];
@@ -120,7 +127,7 @@ export function buildSpriteOptions(asset: AssetRecord, rows: SheetRow[], opts: {
       frameRate: spec?.fps ?? 10,
       mode: spec?.mode ?? 'repeat',
       imageNames: row.files.map((_, i) => frameImageName(asset.id, row.animation, row.direction, i, frameCount)),
-      ...(opts.normals ? { layerImageNames: { normals: row.files.map((_, i) => normalsImageName(asset.id, row.animation, row.direction, i, frameCount)) } } : {}),
+      ...layerNames(asset.id, row, opts),
       ...(keyframes ? { attachmentPointKeyframes: keyframes } : {}),
     };
   }
@@ -153,7 +160,63 @@ export function buildSpriteOptions(asset: AssetRecord, rows: SheetRow[], opts: {
   };
 }
 
+/** A row's layers in sprite's options: normals, and the tint masks that apply to it */
+function layerNames(assetId: string, row: SheetRow, opts: { normals?: boolean; layers?: Record<string, (row: SheetRow) => boolean> }) {
+  const layers = [...(opts.normals ? ['normals'] : []), ...Object.entries(opts.layers ?? {}).filter(([, applies]) => applies(row)).map(([name]) => name)];
+  if (!layers.length) return {};
+  return { layerImageNames: Object.fromEntries(layers.map(l => [l, row.files.map((_, i) => layerImageName(assetId, l, row.animation, row.direction, i, row.files.length))])) };
+}
+
 /** The colour sheet's rows in normals: a variant animation uses its source's, and a missing frame is left empty */
+/**
+ * The tint layers an asset exports: for a kit, each key its slots name (on the
+ * rows of parts in those slots); for a kit's body, the keys `bodyTints` gives it.
+ */
+function tintLayers(project: Project, asset: AssetRecord): Record<string, { band: TintBand; applies: (row: SheetRow) => boolean }> {
+  const out: Record<string, { band: TintBand; applies: (row: SheetRow) => boolean }> = {};
+  if (asset.kind === 'kit' && asset.kit) {
+    const kit = asset.kit;
+    const keys = [...new Set(Object.values(kit.slots).flatMap(s => [s.tint ?? []].flat()))];
+    for (const key of keys) {
+      if (!kit.tints[key]) continue;
+      out[`tint-${key}`] = { band: kit.tints[key], applies: row => [kit.slots[kit.parts[row.animation]?.slot]?.tint ?? []].flat().includes(key) };
+    }
+    return out;
+  }
+  for (const k of kitsOfBody(project, asset.id)) {
+    for (const key of k.kit.bodyTints[asset.id] ?? []) if (k.kit.tints[key]) out[`tint-${key}`] = { band: k.kit.tints[key], applies: () => true };
+  }
+  return out;
+}
+
+/**
+ * A tint key's mask sheet: in each cell, the frame's pixels in the key's colour
+ * band as grey (their value), with their alpha; the game (or KitSprite) colours
+ * them and draws them over the frame.
+ */
+async function tintGrid(rows: SheetRow[], asset: AssetRecord, band: TintBand, applies: (row: SheetRow) => boolean): Promise<Buffer> {
+  const cells: Buffer[][] = [];
+  for (const row of rows) {
+    const list: Buffer[] = [];
+    for (const f of row.files) {
+      const img = await decode(f);
+      const out = blank(img.width, img.height);
+      if (applies(row)) {
+        const m = bandMask(img, { hue: band.hue, saturation: band.saturation, value: band.value });
+        for (let i = 0; i < m.data.length; i++) {
+          if (!m.data[i]) continue;
+          const v = Math.max(img.data[i * 4], img.data[i * 4 + 1], img.data[i * 4 + 2]);
+          out.data[i * 4] = out.data[i * 4 + 1] = out.data[i * 4 + 2] = v;
+          out.data[i * 4 + 3] = img.data[i * 4 + 3];
+        }
+      }
+      list.push(await encode(out));
+    }
+    cells.push(list);
+  }
+  return (await assembleGrid(cells, asset.canvas)).png;
+}
+
 async function normalsGrid(project: Project, asset: AssetRecord, rows: SheetRow[]): Promise<Buffer> {
   const empty = await encode(blank(asset.canvas.width, asset.canvas.height));
   const normals = project.framesOnDisk(asset.id, 'normals');
@@ -172,7 +235,10 @@ export async function exportAsset(project: Project, assetId: string): Promise<Ex
   if (asset.kind === 'reference') throw new Error(`"${assetId}" is a reference: art direction for other assets (ref:${assetId}), not game content, so it isn't exported.`);
   if (asset.kind === 'tileset') return exportTileset(project, asset);
   const config = project.config();
-  const { rows, warnings } = collectRows(project, asset);
+  const collected = collectRows(project, asset);
+  const rows = collected.rows;
+  // a kit's parts are only drawn in their slots' directions (no face from behind): not a gap
+  const warnings = asset.kind === 'kit' ? collected.warnings.filter(w => !/is missing directions/.test(w)) : collected.warnings;
   if (!rows.length) throw new Error(`"${assetId}" has no normalised frames to export. Run normalise_frames first.`);
 
   const grid = await assembleGrid(
@@ -212,10 +278,22 @@ export async function exportAsset(project: Project, assetId: string): Promise<Ex
   } else {
     fs.rmSync(normalsFile, { force: true });
   }
+  // a kit's parts and its bodies (Phase 13): a mask sheet per tint key, aligned cell for cell with the colour sheet
+  const tints = tintLayers(project, asset);
+  for (const [layer, t] of Object.entries(tints)) {
+    const file = path.join(outDir, `${asset.id}-${layer}.png`);
+    fs.writeFileSync(file, await tintGrid(rows, asset, t.band, t.applies));
+    items.push(
+      { name: `${asset.id}-${layer}-sheet`, type: 'image', args: [`${config.export.imageUrlPrefix.replace(/\/?$/, '/')}${asset.id}/${asset.id}-${layer}.png`] },
+      { name: `${asset.id}-${layer}-atlas`, type: 'json', args: [buildAtlasOptions(rows, grid.columns)], processors: [{ name: p.textureAtlas, args: [`${asset.id}-${layer}-sheet`] }] }
+    );
+    outputs.push(file);
+  }
+  for (const f of fs.readdirSync(outDir)) if (/-tint-[^.]+\.png$/.test(f) && !Object.keys(tints).some(l => f === `${asset.id}-${l}.png`)) fs.rmSync(path.join(outDir, f));
   items.push({
     name: n.sprite,
     type: 'json',
-    args: [buildSpriteOptions(asset, rows, { normals: !!asset.normalMap })],
+    args: [buildSpriteOptions(asset, rows, { normals: !!asset.normalMap, layers: Object.fromEntries(Object.entries(tints).map(([l, t]) => [l, t.applies])) })],
     processors: [{ name: p.sprite }],
   });
   // plain JSON (no processor): the shape relative to the sprite's origin, for the game's own collision code
@@ -241,11 +319,28 @@ export async function exportAsset(project: Project, assetId: string): Promise<Ex
     fs.rmSync(path.join(outDir, `${asset.id}-cutout.png`), { force: true });
   }
 
+  // a kit (Phase 13): its bodies exported too, their items first, then the kit's rules for KitSprite
+  let kitBodies: ExportResult[] = [];
+  if (asset.kind === 'kit' && asset.kit) {
+    kitBodies = [];
+    for (const body of asset.kit.bodies) kitBodies.push(await exportAsset(project, body));
+    items.unshift(...kitBodies.flatMap(r => r.items));
+    items.push({
+      name: `${asset.id}-kit`,
+      type: 'json',
+      args: [kitExport(project, asset.id, (part, d) => frameImageName(asset.id, part, d, 0, 1), (layer, part, d) => layerImageName(asset.id, layer, part, d, 0, 1))],
+    });
+    const runtime = ['kit-runtime.js', 'kit-runtime.d.ts'].map(file => path.join(project.exportDir(), file));
+    for (const file of runtime) fs.copyFileSync(path.join(ATELIER_ROOT, 'web', path.basename(file)), file);
+    outputs.push(...runtime);
+    warnings.push(...kitBodies.flatMap(r => r.warnings.map(w => `${path.basename(path.dirname(r.sheet))}: ${w}`)));
+  }
+
   const contentFile = path.join(outDir, `${asset.id}.content.json`);
   fs.writeFileSync(contentFile, JSON.stringify(items, null, 2) + '\n');
 
   const previewFile = path.join(outDir, `${asset.id}.preview.html`);
-  fs.writeFileSync(previewFile, previewHtml(project, asset, items, outDir));
+  fs.writeFileSync(previewFile, previewHtml(project, asset, items.filter(i => !kitBodies.some(r => r.items.includes(i))), outDir));
 
   project.record({
     assetId: asset.id,

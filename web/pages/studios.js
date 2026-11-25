@@ -1,9 +1,10 @@
-// Studios (Phase 12): the Model page, Motions and Joints in one place. Character Studio arrives in Phase 13.
+// Studios (Phase 12): the Model page, Motions, Joints and (Phase 13) Character Studio's kits in one place.
 import { html, useApi } from '../components/core.js';
 
 export function Studios() {
   const assets = useApi('assets');
   const motions = useApi('motions');
+  const kits = useApi('kits');
   const list = (assets.data ?? []).filter(a => !a.reference);
   const characters = list.filter(a => a.kind === 'character');
   const pick = (base, items) => html`<select aria-label="Asset" onChange=${e => e.target.value && (location.hash = `#/studio/${base}/${encodeURIComponent(e.target.value)}`)}>
@@ -31,7 +32,8 @@ export function Studios() {
       </div>
       <div class="card stack">
         <h2>Character Studio</h2>
-        <p class="muted" style="margin:0">Kits: a body, a head and slots for parts, placed on every frame from the rig. Coming in Phase 13.</p>
+        <p class="muted" style="margin:0">Kits: bodies, a head and slots for parts, placed on every frame from the rig, the head locked the same in every frame. Ask Claude for one with kit_create.</p>
+        ${kits.data?.length ? kits.data.map(k => html`<a class="button" href=${`#/studio/${encodeURIComponent(k.id)}`}>${k.id} <span class="muted">${k.parts} parts</span></a>`) : html`<span class="muted">No kits yet.</span>`}
       </div>
     </div>
   `;

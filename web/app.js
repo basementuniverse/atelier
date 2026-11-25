@@ -20,6 +20,7 @@ import { RigPage } from './pages/rig.js';
 import { Settings } from './pages/settings.js';
 import { Ship } from './pages/ship.js';
 import { Studios } from './pages/studios.js';
+import { KitStudio } from './pages/studio.js';
 import { TaskPage } from './pages/task.js';
 import { Work } from './pages/work.js';
 
@@ -116,6 +117,7 @@ function App() {
   else if (page === 'studio' && route[1] === 'model' && route[2]) body = html`<${ModelPage} assetId=${route[2]} key=${route[2]} />`;
   else if (page === 'studio' && route[1] === 'joints' && route[2]) body = html`<${RigPage} assetId=${route[2]} key=${route[2]} />`;
   else if (page === 'studio' && route[1] === 'motions') body = html`<${MotionsPage} />`;
+  else if (page === 'studio' && route[1] && !['model', 'joints', 'motions'].includes(route[1])) body = html`<${KitStudio} kitId=${route[1]} key=${route[1]} />`;
   else if (page === 'studio') body = html`<${Studios} />`;
   else if (page === 'work') body = html`<${Work} tab=${route[1]} others=${others} />`;
   else if (page === 'ship' && route[1]) body = html`<${ExportPage} assetId=${route[1]} key=${route[1]} />`;

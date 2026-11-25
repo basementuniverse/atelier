@@ -45,6 +45,13 @@ Last updated: 25 Nov 2026 (Phase 12), from the QA rounds of 28–29 Oct, 1 Nov a
 - **The description decides the layer split.** "Cosy fantasy tavern interior mockup" merged objects and gave ghost layers. Listing the objects ("a wooden table, a round wooden stool, a brass lantern, …, stone floor and timber walls") put each on its own layer and left a clean background plate.
 - **Seeds repeat exactly, and they matter.** Run two or three seeds (about $0.11 each) and compare the sheets. Layers come in no fixed order, and the safety filter sometimes drops one.
 
+## Character kits
+
+- **Paint parts over the bare head, never redraw it.** In the Recycling Centre, some views in `head-parts` were redrawn as whole heads (hair-bob facing s and sw, hair-long facing s and n, hat-beanie facing sw). Their cuts carried the face and outlines, and the old `people.py` output had the same faults. `kit_part_add` paints through the slot's masks and puts the rest back, so its cuts are clean. `kit_create` and `kit_sweep` name any redrawn view.
+- **A bare head cut from one body carries that body's clothes.** `head-base` is the visitor's whole figure, hood included. List those colours in `cut.exclude`, or the head lock pastes the hood onto every body.
+- **Ludo draws heads near upright.** The rig's neck may tilt ±11° through a walk, but the drawn heads matched best upright or at half the tilt. The anchors search all three.
+- **Track again after any redraw.** A body whose frames changed keeps its old anchors until `kit_update { track: true }`. Its heads stay unlocked until then, and Home says so.
+
 ## Checking work
 
 - **Normalise and QA after every change** (`normalise_frames`, then `qa_report`). The asset's stage counts QA only when the QA ran after the frames last changed.

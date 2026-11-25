@@ -194,6 +194,19 @@ Each is a slash command in clients that list MCP prompts, and a button in the we
 | `audit-asset` | QA, the mirror check, the export's state, the next steps | `assetId` |
 | `what-next` | The project's next steps | |
 
+## Character kits
+
+See [Character kits and the Studio](16-character-kits.md). All free except `kit_part_add`.
+
+| Tool | Does | Key parameters |
+| --- | --- | --- |
+| `kit_create` | A kit asset: parts cut against the bare head, head anchors tracked (from the rig), bodies normalised with the head locked | `id`, `bodies`, `head` (`asset`, `neck`, `scale`, `overlap`), `slots`, `parts`, `rules`, `tints`, `bodyTints`, `cut`, `lock`, `skirt`, `track` |
+| `kit_update` | Patches the kit; changed parts are cut again; `track` re-tracks anchors and re-locks heads | `id`, `patch`, `recut`, `track` |
+| `kit_part_add` | Paid. A new part: masked edits on the bare head through the slot's masks, then cut | `kitId`, `slot`, `name`, `description`, `directions` |
+| `kit_sweep` | Random villagers on every frame: scalp, region, z, jump and missing-anchor checks | `kitId`, `count`, `seed`, `animations`, `directions`, `bodies` |
+| `pose_still` | The stand still warped along the rig's bones into a motion's pose, for `animate_transfer_motion { fromAnimation }` | `assetId`, `motion`, `at`, `directions`, `animation` |
+| prompt `kit-add-part` | The recipe: paint, cut, sweep | `assetId`, `slot`, `name`, `description` |
+
 ## Jobs and money
 
 | Tool | Does |

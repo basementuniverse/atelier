@@ -71,6 +71,7 @@ import { RECIPES, recipe as recipeOf } from '../core/recipes/index.js';
 import { listRuns, needsJudgement, parseArgs, RecipeError, resumeRuns, startRecipe, stopRun, viewRun } from '../core/recipes/runs.js';
 import { taskFromQaIssue } from '../core/annotate.js';
 import { previewEffect } from '../core/effects.js';
+import { anchorGaps, anchorsFor, kitOf, sweepKit, trackAndLock, updateKit, zOf } from '../core/kit.js';
 
 /**
  * The companion web app: a small JSON API over the same Project and database
@@ -393,6 +394,63 @@ export async function startWebServer(
     };
   };
 
+  /**
+   * A kit as the Studio page draws it: each body's frames (after the lock) and
+   * anchors in every direction, flipped ones included, each part's image per
+   * direction and z, the slots and rules, the last sweep.
+   */
+  const kitView = (id: string) => {
+    const { asset, kit } = kitOf(project, id);
+    const bodies = kit.bodies.filter(b => project.hasAsset(b)).map(b => {
+      const body = project.asset(b);
+      const frames = project.framesOnDisk(b, 'frames');
+      const animations = Object.fromEntries(
+        Object.entries(frames)
+          .filter(([a]) => !body.animations[a]?.derived)
+          .map(([a, dirs]) => [
+            a,
+            {
+              fps: body.animations[a]?.fps ?? 10,
+              directions: Object.fromEntries(
+                Object.entries(dirs).map(([d, files]) => {
+                  const anchors = anchorsFor(project, kit, b, a, d);
+                  return [d, { frames: files.map(fileUrl), anchors: anchors ?? null, joints: Object.fromEntries(Object.keys(kit.joints).map(j => [j, kit.joints[j][b]?.[a]?.[d] ?? null])) }];
+                })
+              ),
+            },
+          ])
+      );
+      return { id: b, canvas: body.canvas, pivot: body.pivot, directions: body.directions, mirror: body.mirror, locked: kit.lock[b] !== false, animations, thumbnail: thumbnail(b) };
+    });
+    const parts = Object.fromEntries(
+      Object.entries(kit.parts).map(([name, part]) => {
+        const images = Object.fromEntries(asset.directions.flatMap(d => {
+          const f = project.listFrameFiles(id, 'frames', name, d)[0];
+          return f ? [[d, fileUrl(f)]] : [];
+        }));
+        return [name, { ...part, images, z: Object.fromEntries(Object.keys(images).map(d => [d, zOf(kit, name, d)])) }];
+      })
+    );
+    return {
+      id,
+      description: asset.description,
+      directions: asset.directions,
+      mirror: asset.mirror,
+      partCanvas: asset.canvas,
+      neck: kit.head.neck,
+      headScale: kit.head.scale,
+      slots: kit.slots,
+      rules: kit.rules,
+      tints: kit.tints,
+      lock: kit.lock,
+      parts,
+      bodies,
+      sweep: kit.sweep ?? null,
+      gaps: anchorGaps(project, id),
+      stage: assetStage(project, asset).stage,
+    };
+  };
+
   /** The recipes for an asset (by its kind) or for the project, each with its estimate and whether it would be a task */
   const recipesView = (assetId?: string) => {
     const asset = assetId && project.hasAsset(assetId) ? project.asset(assetId) : undefined;
@@ -682,6 +740,47 @@ export async function startWebServer(
         } catch (e) {
           throw new HttpError(400, e instanceof Error ? e.message : String(e));
         }
+      }
+    }
+
+    if (resource === 'kits') {
+      // the Studio page (Phase 13)
+      if (!id && method === 'GET') return project.listAssets().filter(a => a.kind === 'kit').map(a => ({ id: a.id, description: a.description, bodies: a.kit?.bodies ?? [], parts: Object.keys(a.kit?.parts ?? {}).length }));
+      if (!id || !project.hasAsset(id) || project.asset(id).kind !== 'kit') throw new HttpError(404, `No kit ${id}`);
+      try {
+        if (!sub && method === 'GET') return kitView(id);
+        if (!sub && method === 'PATCH') {
+          const b = z.object({ patch: z.record(z.string(), z.unknown()), recut: z.boolean().optional() }).parse(body);
+          const r = await updateKit(project, id, b.patch, { recut: b.recut });
+          return { ...kitView(id), changed: r.changed, warnings: r.warnings };
+        }
+        if (sub === 'track' && method === 'POST') {
+          const b = z.object({ bodies: z.array(z.string()).optional() }).parse(body ?? {});
+          const r = await trackAndLock(project, id, b.bodies);
+          return { ...kitView(id), notes: [...r.lines, ...r.warnings] };
+        }
+        if (sub === 'sweep' && method === 'POST') {
+          const b = z.object({ count: z.number().int().positive().max(500).optional(), seed: z.number().int().optional() }).parse(body ?? {});
+          const r = await sweepKit(project, id, { count: b.count ?? 30, seed: b.seed });
+          return { ...kitView(id), result: { count: r.count, frames: r.frames, failed: r.failed, checked: r.checked } };
+        }
+        if (sub === 'fix' && method === 'POST') {
+          // Fix this beside a sweep issue: a task for Claude with the issue in words
+          const issue = z.object({ kind: z.string(), where: z.string(), parts: z.array(z.string()).default([]), message: z.string() }).parse(body);
+          const fixes: Record<string, string> = {
+            scalp: 'Check the anchor on that frame (kit_update { anchors }) or the part\'s skirt and cut; then kit_sweep again.',
+            region: 'Redraw the part in that direction with kit_part_add (masked, so the head stays), or trim its cut; then kit_sweep again.',
+            z: "Fix the z of the parts or their slots for that direction (kit_update { slots | parts }).",
+            jump: 'Look at the frames round it: a frame drawn off, or an anchor tracked wrong (kit_update { track } or { anchors }).',
+            missing: 'Track the anchors: kit_update { track: true }.',
+          };
+          const t = createTask(project, { kind: 'note', title: `Kit ${id}: ${issue.kind} at ${issue.where}`, assetId: id, instructions: `The kit sweep found: ${issue.message} (${issue.where}${issue.parts.length ? `, ${issue.parts.join(', ')}` : ''}). ${fixes[issue.kind] ?? ''}`, status: 'queued' }, 'you');
+          return taskRow(t);
+        }
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        if (e instanceof Error && !(e instanceof z.ZodError)) throw new HttpError(400, e.message);
+        throw e;
       }
     }
 
