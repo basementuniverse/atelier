@@ -2,7 +2,7 @@
 
 These pages teach you to use Atelier, from your first character to a finished, exported tileset. Read them in order the first time. After that, use them as recipes: each page opens with what it covers and gives prompts you can copy.
 
-> **Covers Phases 0–10 and reference images** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, cut-outs, normal maps, 3D proxy rotation, export, the task queue, drawing on frames to show Claude what you mean, references: cutting things out of mockups and drawing variations, turnarounds and poses from them, 3D models: the game's camera as numbers, models of assets rendered in any number of directions, and the Model page; 3D motions: a library of motions shared by every game, drawn on any character in any direction; animated 3D characters: a model rigged and rendered playing those motions; and widgets: picking, reviewing and previewing inline in Claude Desktop's chat). PixelLab, Ludo, OpenAI and Replicate have been run live and the exports played in a real game; fal's TRELLIS.2, Ludo's hero model and rig, and the rig's video guiding Ludo have been run live too (on the Recycling Centre's characters); Meshy, SAM 3D Body and fal's multi-view models haven't yet. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
+> **Covers Phases 0–12 and reference images** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, cut-outs, normal maps, 3D proxy rotation, export, the task queue, drawing on frames to show Claude what you mean, references: cutting things out of mockups and drawing variations, turnarounds and poses from them, 3D models: the game's camera as numbers, models of assets rendered in any number of directions, and the Model page; 3D motions: a library of motions shared by every game, drawn on any character in any direction; animated 3D characters: a model rigged and rendered playing those motions; widgets: picking, reviewing and previewing inline in Claude Desktop's chat; and the workflow: each asset's stage, next steps, and the proven pipelines as recipes, from buttons in the web app or slash commands in Claude). PixelLab, Ludo, OpenAI and Replicate have been run live and the exports played in a real game; fal's TRELLIS.2, Ludo's hero model and rig, and the rig's video guiding Ludo have been run live too (on the Recycling Centre's characters); Meshy, SAM 3D Body and fal's multi-view models haven't yet. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
 
 **Before you start:** install Atelier, add at least one API key and connect it to Claude, following [SETUP.md](../SETUP.md) steps 1–6.
 
@@ -22,6 +22,7 @@ These pages teach you to use Atelier, from your first character to a finished, e
 | 12 | [3D motions](12-motions.md) | Import walks, attacks and dances from motion capture (BVH, FBX, GLB, VRMA, SMPL) or Meshy's library into a library every game shares, edit them, and draw them on characters in any direction |
 | 13 | [Animated 3D characters](13-animated-models.md) | Rig a character's model, play library motions or Ludo's clips on it (animals too), and render walks, runs and attacks in any direction with normals |
 | 14 | [Widgets in the conversation](14-widgets.md) | Pick variations, review assets, plan a queue run and play exports inline in Claude Desktop's chat, with no browser; try any widget on the web app's preview page |
+| 15 | [Stages, next steps and recipes](15-workflow.md) | See where every asset is and what it needs next, run the proven pipelines from buttons or slash commands, and find your way round the web app's sections |
 | — | [Tool reference](reference.md) | Look up every tool by task, plus frame references and the CLI |
 
 ## How Atelier works, in two minutes
@@ -52,6 +53,8 @@ export_asset       →  exports/  sheet PNG + content list + preview page
 ```
 
 Effects, mirroring and the palette are reapplied every time you normalise, so you can regenerate or tweak anything without redoing the finishing steps.
+
+**Every asset has a stage** (concept → still → directions → model → animated → checked → approved → exported), worked out from what's on disk. `next_steps` and the web app's Home say what each asset needs next, and **recipes** do the proven routes from a button or a slash command ([page 15](15-workflow.md)).
 
 **Paid calls are tracked.** Every provider call is checked against your session budget, recorded in a cost ledger, and its raw request and response are saved under `art/assets/<id>/sources/`. Long jobs never block: if a provider is slow, the job waits in a database until Claude collects it.
 
@@ -86,6 +89,10 @@ Effects, mirroring and the palette are reapplied every time you normalise, so yo
 | **Clip** | A motion made for one rig by a provider (Ludo's presets and prompted motions), kept with the model. |
 | **Model** | A 3D stand-in for an asset (a GLB in `models/`), rendered into frames at the game's camera in any number of directions. |
 | **Widget** | An interactive view of a tool's result inside the conversation (MCP Apps), where the client renders one. |
+| **Stage** | Where an asset is in the work, from Concept to Exported, worked out from its files and record. |
+| **Next step** | What moves an asset on, or fixes it: from `next_steps`, Home, and the Asset page's Overview. |
+| **Recipe** | A proven pipeline (`new-prop`, `add-animation`…): a button in the web app and a slash command in Claude. One that needs no judgement runs on the server; the rest become tasks. |
+| **Playbook** | `docs/playbook.md`: lessons from the live runs, which Claude reads at the start of a session. |
 
 ## Asking Claude well
 
@@ -100,7 +107,7 @@ The prompts in these pages use `<angle brackets>` for the parts you fill in.
 
 ## What's coming
 
-Phases 0–11 are built. Phases 12–15 are planned next: asset stages and next steps, with recipes as buttons and slash commands (12); Character Studio, with kits and a locked head (13); a direction audit and a tournament of models (14); and an assistant in the web app (15). Still to come, so don't expect these to work:
+Phases 0–12 are built. Phases 13–15 are planned next: Character Studio, with kits and a locked head (13); a direction audit and a tournament of models (14); and an assistant in the web app, with **Run the queue now** (15). Still to come, so don't expect these to work:
 
 - **Painting and posing in the conversation:** the mask painter, skeleton editor and markup tools as side-panel widgets. For now they're in the web app.
 - **Smaller gaps:** chained tilesets that share a terrain; editing per-frame attachment points by dragging on the asset page (they're set through Claude for now); writing motions out as VRMA files; a picker for Meshy's motion catalogue; painting the area of a model's texture to recolour on the Model page, or having it redrawn from the still (`model_texture_edit` picks by colour for now); warping a still's arms along the rig's bones into a motion's pose (a posed still is redrawn from the rig's render for now).

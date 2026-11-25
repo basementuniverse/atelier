@@ -1,0 +1,165 @@
+// @vitest-environment happy-dom
+// Every route of the web app renders against a real server: the client split into pages/ and
+// components/ (Phase 12) must not lose an import or a page, and old routes must still land.
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Project } from '../src/core/project.js';
+import { Providers } from '../src/providers/registry.js';
+import { importFrames } from '../src/core/ops.js';
+import { createReviewRequest } from '../src/core/human.js';
+import { createTask } from '../src/core/tasks.js';
+import { startWebServer, type WebServer } from '../src/web/server.js';
+import { tempDir, walkFrames } from './helpers.js';
+
+let web: WebServer;
+let project: Project;
+let requestId = '';
+let taskId = '';
+const errors: string[] = [];
+
+/** a 2D context that draws nothing: happy-dom has no canvas */
+function fakeContext(canvas: HTMLCanvasElement): unknown {
+  const target: Record<string, unknown> = {
+    canvas,
+    getImageData: (_x: number, _y: number, w = 1, h = 1) => ({ width: w, height: h, data: new Uint8ClampedArray(Math.max(1, w * h * 4)) }),
+    createImageData: (w = 1, h = 1) => ({ width: w, height: h, data: new Uint8ClampedArray(Math.max(1, w * h * 4)) }),
+    measureText: () => ({ width: 10 }),
+    createLinearGradient: () => ({ addColorStop() {} }),
+    createRadialGradient: () => ({ addColorStop() {} }),
+    createPattern: () => ({}),
+    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+  };
+  return new Proxy(target, { get: (t, k) => (k in t ? t[k as string] : () => {}), set: (t, k, v) => ((t[k as string] = v), true) });
+}
+
+beforeAll(async () => {
+  project = new Project(tempDir());
+  project.init({ name: 'routes', render: 'painted' });
+  project.createAsset({ id: 'hero', description: 'fox', canvas: { width: 32, height: 32 }, directions: '4' });
+  const frames = await walkFrames(4, 32);
+  const dir = path.join(project.root, 'in');
+  fs.mkdirSync(dir, { recursive: true });
+  frames.forEach((png, i) => fs.writeFileSync(path.join(dir, `${i}.png`), png));
+  for (const d of ['s', 'w', 'n']) await importFrames(project, { assetId: 'hero', animation: 'walk', direction: d, files: frames.map((_, i) => `in/${i}.png`) });
+  requestId = createReviewRequest(project, { assetId: 'hero' }).id;
+  taskId = createTask(project, { kind: 'edit', title: 'Fix the ears', assetId: 'hero', instructions: 'bigger ears' }, 'you').id;
+  web = await startWebServer(project, Providers.of({}), { port: 0 });
+
+  (window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM.setURL(`${web.url}/`);
+  HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+    return fakeContext(this);
+  } as unknown as HTMLCanvasElement['getContext'];
+  window.addEventListener('error', e => errors.push(String((e as ErrorEvent).error?.stack ?? (e as ErrorEvent).message)));
+  const consoleError = console.error;
+  console.error = (...args: unknown[]) => {
+    errors.push(args.map(a => (a instanceof Error ? a.stack : String(a))).join(' '));
+    consoleError(...args);
+  };
+  document.body.innerHTML = '<div id="app"></div>';
+  location.hash = '#/';
+  await import('../web/app.js');
+});
+
+afterAll(async () => {
+  await web?.close();
+});
+
+/** wait for the page's fetches to land and the page to settle */
+async function settle(ms = 250) {
+  for (let i = 0; i < 3; i++) {
+    await new Promise(r => setTimeout(r, ms));
+    await (window as unknown as { happyDOM: { waitUntilComplete(): Promise<void> } }).happyDOM.waitUntilComplete();
+  }
+}
+
+type HappyConsole = { read(): { level: number; message: unknown[] }[]; clear(): void };
+const printer = () => (window as unknown as { happyDOM: { virtualConsolePrinter: HappyConsole } }).happyDOM.virtualConsolePrinter;
+
+async function visit(hash: string) {
+  errors.length = 0;
+  printer().clear();
+  location.hash = hash;
+  await settle();
+  // uncaught errors in the page's handlers and effects reach happy-dom's console as errors (level ≥ 3)
+  for (const e of printer().read()) {
+    const text = e.message.map(m => (m instanceof Error ? m.stack : String(m))).join(' ');
+    if (e.level >= 3 && !/ 4\d\d \(/.test(text)) errors.push(text);
+  }
+  const main = document.querySelector('main');
+  const failed = main?.querySelector('[data-page-error]');
+  if (failed) errors.push(failed.textContent ?? 'page error');
+  return { text: main?.textContent ?? '', html: main?.innerHTML ?? '', errors: [...errors] };
+}
+
+describe('every route renders', () => {
+  const routes = () => [
+    '#/',
+    '#/inbox',
+    '#/queue',
+    '#/assets',
+    '#/asset/hero',
+    '#/rig/hero',
+    '#/model/hero',
+    '#/motions',
+    '#/new-asset',
+    '#/new-reference',
+    '#/history',
+    '#/history/hero',
+    '#/style',
+    `#/request/${requestId}`,
+    `#/task/${taskId}`,
+    '#/task/new?asset=hero',
+    '#/export/hero',
+    // Phase 12's sections
+    '#/direction',
+    '#/production',
+    '#/studio',
+    '#/studio/model/hero',
+    '#/studio/joints/hero',
+    '#/studio/motions',
+    '#/work',
+    '#/work/queue',
+    '#/work/runs',
+    '#/ship',
+    '#/ship/hero',
+    '#/settings',
+    '#/settings/history',
+    '#/settings/history/hero',
+    '#/asset/hero/overview',
+    '#/asset/hero/directions',
+    '#/asset/hero/animations',
+    '#/asset/hero/model',
+    '#/asset/hero/finishing',
+    '#/asset/hero/export',
+    '#/asset/hero/history',
+  ];
+
+  it('renders each page without errors', async () => {
+    for (const hash of routes()) {
+      const r = await visit(hash);
+      expect(r.errors, hash).toEqual([]);
+      expect(r.text, hash).not.toMatch(/^Not found$/);
+      expect(r.html.length, hash).toBeGreaterThan(20);
+    }
+  }, 60_000);
+
+  it('sends the routes from before Phase 12 to their sections', async () => {
+    const moved: [string, string][] = [
+      ['#/inbox', '#/work'],
+      ['#/queue', '#/work/queue'],
+      ['#/assets', '#/production'],
+      ['#/style', '#/direction'],
+      ['#/history/hero', '#/settings/history/hero'],
+      ['#/model/hero', '#/studio/model/hero'],
+      ['#/rig/hero', '#/studio/joints/hero'],
+      ['#/motions', '#/studio/motions'],
+      ['#/export/hero', '#/ship/hero'],
+    ];
+    for (const [from, to] of moved) {
+      const r = await visit(from);
+      expect(location.hash, from).toBe(to);
+      expect(r.errors, from).toEqual([]);
+    }
+  }, 60_000);
+});

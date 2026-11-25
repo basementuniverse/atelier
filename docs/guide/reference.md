@@ -7,12 +7,14 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | Tool | Does | Key parameters |
 | --- | --- | --- |
 | `project_init` | Creates `art/` | `render`, `projection`, `mirror` |
-| `project_status` | Config, style summary, assets, pending jobs, keys, web app URL. Over 25 assets they're counted by kind | `compact` (`true` always counts, `false` always lists) |
+| `project_status` | Config, style summary, assets with their stages, pending jobs, keys, web app URL, the first ten next steps. Over 25 assets they're counted by kind and stage | `compact` (`true` always counts, `false` always lists) |
+| `next_steps` | What to do next (free): what waits for you, what's wrong or out of date, each asset's way to its next stage, each with its recipe or web app page | `assetId`, `limit` |
 | `project_config_update` | Edits `art/atelier.json` | `patch`: `budgets`, `export`, `defaults.mirror`, `web` |
 | `style_guide_get` / `style_guide_update` | Reads / edits the style guide | `patch`: `promptPrefix`, `negative`, `palette`, `resolution`, `references`, `providerStyle` (incl. `fal.model`), `views` (`default` and `byKind.<kind>`: `pitch`, `mode`, `fov`, `directions`; `view` is the same as `views.default`) |
 | `style_guide_derive` | Measures reference images and applies the palette, references and scaling; Claude then writes the wording from the images. Proposes each kind's camera pitch from fitted models | `files`, `maxColors`, `name`, `dryRun` |
 | `palette_extract` | Builds a palette from an asset or image files | `assetId` or `files`, `maxColors`, `apply` |
 | `web_app` | Starts the web app and returns its URL | |
+| resource `atelier://playbook` | `docs/playbook.md`: what the live runs taught. Claude reads it at the start of a session | |
 
 **Widgets** ([page 14](14-widgets.md)): where the client renders them (Claude Desktop's chat), `contact_sheet`, `normalise_frames`, `preview_gif`, `qa_report`, `generate_variations`, `human_pick`, `human_review`, `extract_objects { dryRun }`, `task_list`, `usage_report`, `usage_balance` and `export_asset` also show an interactive view in the conversation. The `ui_*` tools (`ui_frames`, `ui_candidates`, `ui_state`, `ui_request_submit`, `ui_tasks_select`, `ui_objects`, `ui_export_preview`) are for those views only: they're hidden from Claude.
 
@@ -21,7 +23,7 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | Tool | Does | Key parameters |
 | --- | --- | --- |
 | `asset_create` | Creates an asset | `id`, `description`, `kind`, `canvas`, `directions` (`"8"`, `"4"`, `"side"`, `"1"` or a list), `mirror`, `references` (standing, e.g. `["ref:knight-turn"]`) |
-| `asset_list` / `asset_get` | Lists assets / shows one, with its frames and jobs | |
+| `asset_list` / `asset_get` | Lists assets / shows one, with its stage (and what the next one needs), frames and jobs | |
 | `asset_update` | Edits the record and says what changed | `patch`: `pivot`, `baselineY`, `canvas`, `animations.<a>.fps`/`contacts`, `attachmentPoints`, `status`, `tileset.tiles.<t>.fields`, `references`, `reference.labels`, `model.front` / `model.rig.front` (`{ yaw, source: 'human' }`), `model.colour.gamma`, `view` (the asset's own camera: `pitch`, `mode`, `fov`), `kind`; `full` (also return the whole record) |
 | `asset_set_mirror` | Changes mirroring | `mirror`: `"flip"`, `"generate"` or a map |
 | `asset_history` | Every generation and operation on an asset | |
@@ -176,6 +178,22 @@ Tasks are written in the web app; Claude works through them. See [The task queue
 | `task_create` | Adds a task, as a draft unless you asked for it to be queued | `kind`, `title`, `assetId`, `scope`, `instructions`, `mode`, `maxUsd`, `dependsOn`, `queue` |
 | prompt `complete-queued-tasks` | The queue run's protocol, for clients that list prompts | `budgetUsd`, `assetId`, `limit`, `tasks` |
 
+A **recipe task** (kind `recipe`) comes from a recipe button that needs Claude's judgement; `task_get` shows the recipe's steps. **Fix this** beside a QA issue queues an `edit` task scoped to the frames it flags.
+
+## Recipes (prompts)
+
+Each is a slash command in clients that list MCP prompts, and a button in the web app. See [page 15](15-workflow.md).
+
+| Prompt | Does | Arguments |
+| --- | --- | --- |
+| `new-prop` | Variations → pick → normalise → QA → review → export | `assetId`, `count`, `prompt` |
+| `new-character` | Stand still → every direction → review | `assetId`, `references`, `notes` |
+| `add-animation` | A new animation from a 3D motion played on the character (its rig's video for Ludo), with `qa` retries, then normalise and QA | `assetId`, `animation`, `motion`, `prompt`, `frames` |
+| `fix-loop` | `motion_edit { cycle }`, then optionally redraw what was drawn from it | `motion`, `saveAs`, `redraw`, `assetId`, `animation` |
+| `vehicle-directions` | Every direction from the asset's model at its camera | `assetId`, `directions`, `output` |
+| `audit-asset` | QA, the mirror check, the export's state, the next steps | `assetId` |
+| `what-next` | The project's next steps | |
+
 ## Jobs and money
 
 | Tool | Does |
@@ -190,7 +208,7 @@ Tasks are written in the web app; Claude works through them. See [The task queue
 
 | Tool | Does |
 | --- | --- |
-| `export_asset` | Sheet, content list and preview page for one asset. The web app's **Export preview** page (`#/export/<id>`) plays the last export through the real packages |
+| `export_asset` | Sheet, content list and preview page for one asset. The web app's **Export preview** page (`#/ship/<id>`) plays the last export through the real packages |
 | `export_cutout` | A character as parts on bones, with motions baked for `CutoutSprite` (`animations`, which can include 3D motions, `directions`, `overlap`, `samples`, `remove`); `export_asset` repeats it |
 | `export_project` | Every asset, plus a combined `exports/content.json` (`onlyApproved`) |
 

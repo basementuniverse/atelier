@@ -13,22 +13,22 @@ Three kinds of work wait for someone:
 | | Who asks | Who does it | Where it lives |
 | --- | --- | --- | --- |
 | Job (`gen_…`) | Claude | a provider | the database |
-| Human request (`hum_…`) | Claude | you | the database, shown in the Inbox |
+| Human request (`hum_…`) | Claude | you | the database, shown in Work |
 | Task (`tsk_…`) | you | Claude | `art/tasks/<id>/`, checked in with the game |
 
 A task goes **draft → queued → claimed → review → done**. Claude can also set it **blocked** with a question, and you can **cancel** it at any time.
 
-- **You write and queue it** on the Queue page, with **New task** on an asset, by marking up a frame, or with **New asset**.
+- **You write and queue it** on Work → Queue, with **New task** on an asset, by marking up a frame, with **New asset**, with **Fix this** beside a QA issue, or with a recipe button that needs Claude's judgement ([page 15](15-workflow.md)).
 - **Claude claims it** in a later conversation, does the work, and leaves it **in review** with a summary.
 - **You accept it**, **reopen it** with a note (and marks, if you like), or **reject it**, which puts the frames back as they were.
 
-Everything Claude generates while it holds a task is tagged with the task. The History page has a Task column, and the task's page lists what was done and what it cost.
+Everything Claude generates while it holds a task is tagged with the task. History (on the Settings page) has a Task column, and the task's page lists what was done and what it cost.
 
 **The web app never queues what it can do itself.** Moving joints, editing a motion and creating an asset's record are free and happen at once. Only the drawing (which needs judgement or money) goes to Claude.
 
 ## Recipe: write a task
 
-In the web app, open an asset, stop playback on the frame that's wrong, and click **New task**. The form starts with that asset, animation, direction and frame. Or click **New task** on the Queue page.
+In the web app, open an asset, stop playback on the frame that's wrong, and click **New task**. The form starts with that asset, animation, direction and frame. Or click **New task** on Work → Queue.
 
 - **Kind:** `edit` (change frames), `regenerate` (redo an animation or a direction), `animate` (add an animation: type its new name), `variations` (options to pick from), `pose` (joints or a motion changed: redraw), `reference` (cut something out of a reference or a mockup, and draw variations, a turnaround or poses from it: see [Reference images](10-references.md#recipe-from-the-web-app)), `brief` (a new asset) or `note` (anything else).
 - **Scope:** which animation, directions and frames the task covers. Leave them empty for all of them.
@@ -91,7 +91,7 @@ Below the editor, the **motion keyframes** strip edits one of the skeleton's mot
 
 ## Recipe: describe a new asset
 
-On the Assets page, click **New asset**:
+On the Production page, click **New asset**:
 
 - **id, kind and description:** what it is and what it looks like.
 - **Canvas:** the sizes your other assets use are offered first ("32×32 like hero"), then common sizes.
@@ -103,7 +103,7 @@ On the Assets page, click **New asset**:
 
 ## Recipe: run the queue
 
-On the Queue page, drag the tasks into the order you want, tick some (or none, for all of them), type a budget and click **Copy prompt**. Paste it into a conversation with Atelier connected:
+On Work → Queue, drag the tasks into the order you want, tick some (or none, for all of them), type a budget and click **Copy prompt**. Paste it into a conversation with Atelier connected:
 
 > Using Atelier, complete the queued tasks within a budget of **$<2>**.
 
@@ -119,7 +119,7 @@ Claude doesn't stop to ask you anything mid-run. A question blocks that task and
 
 ## Recipe: review the results
 
-Finished tasks show up under **Waiting for you**, in the Inbox and on the Queue page. A task's page shows Claude's summary, what it spent, any pick it left for you, and the frames **before and after**:
+Finished tasks show up under **Waiting for you**, on Home and in Work. A task's page shows Claude's summary, what it spent, any pick it left for you, and the frames **before and after**:
 
 - **Slider:** drag across the frame. Before is left of the line, after is right of it.
 - **Onion:** before laid faintly over after.

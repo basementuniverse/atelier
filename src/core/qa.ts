@@ -489,7 +489,9 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
     issues.push({ level: 'error', where: asset.id, message: 'no normalised frames: run normalise_frames (checking raw frames instead)' });
   }
   if (!Object.keys(onDisk).length) {
-    return { assetId, status: 'fail', stage, issues: [{ level: 'error', where: asset.id, message: 'no frames at all' }], walk: [], skeleton: [], proportions: [] };
+    const none: QaIssue[] = [{ level: 'error', where: asset.id, message: 'no frames at all' }];
+    recordQa(project, assetId, 'fail', stage, none);
+    return { assetId, status: 'fail', stage, issues: none, walk: [], skeleton: [], proportions: [] };
   }
 
   const palette = style.palette.enforce !== 'off' ? stylePalette(project) : undefined;
@@ -607,7 +609,22 @@ export async function qaReport(project: Project, assetId: string): Promise<QaRep
   }
 
   const status = issues.some(i => i.level === 'error') ? 'fail' : issues.some(i => i.level === 'warn') ? 'warn' : 'pass';
+  recordQa(project, assetId, status, stage, issues);
   return { assetId, status, stage, issues, walk, skeleton, proportions };
+}
+
+/** The last report on the record (Phase 12): asset stages and next steps read it. Leaves the export as it was. */
+function recordQa(project: Project, assetId: string, status: QaReport['status'], stage: FrameStage, issues: QaIssue[]) {
+  const count = (level: QaLevel) => issues.filter(i => i.level === level).length;
+  const qa = {
+    at: new Date().toISOString(),
+    status,
+    stage,
+    counts: { error: count('error'), warn: count('warn'), info: count('info') },
+    issues: issues.filter(i => i.level !== 'info').slice(0, 12),
+  };
+  // replaced whole: a merge would keep the last run's issues past this one's
+  project.replaceAsset(assetId, a => void (a.qa = qa), 'qa_report');
 }
 
 export function formatIssues(issues: QaIssue[]): string {

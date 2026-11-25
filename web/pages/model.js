@@ -871,7 +871,7 @@ export function ModelCard({ assetId }) {
   return html`<div class="card stack">
     <div class="row" style="justify-content:space-between">
       <strong>Model</strong>
-      <a class="button" href=${`#/model/${encodeURIComponent(assetId)}`}>Open</a>
+      <a class="button" href=${`#/studio/model/${encodeURIComponent(assetId)}`}>Open</a>
     </div>
     ${rec
       ? html`<span class="muted">${rec.source}, front ${rec.front.yaw}°${rec.fit ? `, fitted to ${rec.fit.direction} (IoU ${rec.fit.iou}, pitch ${rec.fit.pitch}°)` : ', not fitted yet'}</span>`

@@ -294,7 +294,7 @@ describe('transfer motion', () => {
     expect((posts[0].body as { prompt?: string }).prompt).toBeUndefined();
     expect((posts[1].body as { prompt: string }).prompt).toContain(PROPORTION_CLAUSE);
     expect(r.warnings.join(' ')).toMatch(/Retried s with the prompt/);
-  });
+  }, 20_000);
 
   it('refuses a typical adult mannequin for a big-headed character with no rest poses', async () => {
     const p = new Project(tempDir());

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Project } from './project.js';
 import { newId } from './project.js';
-import { Annotation, AssetKind, BriefAnimation, FrameAt, Task, TaskKind, TaskMode, TaskScope, TaskStatus, type ThreadEntry } from './schema.js';
+import { Annotation, AssetKind, BriefAnimation, FrameAt, Task, TaskBrief, TaskKind, TaskMode, TaskScope, TaskStatus, type ThreadEntry } from './schema.js';
 import { listGenerations, revertAsset } from './revert.js';
 import { checkPaintover, normaliseMask } from '../image/markup.js';
 import { resolveRef } from './references.js';
@@ -33,7 +33,8 @@ export const OPEN_STATUSES: TaskStatus[] = ['draft', 'queued', 'claimed', 'revie
 
 const now = () => new Date().toISOString();
 
-function alive(pid: number): boolean {
+/** Whether a process is still running (a claim's, a recipe run's) */
+export function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
@@ -132,7 +133,7 @@ export const TaskInput = z.object({
   status: z.enum(['draft', 'queued']).optional(),
   /** pins, boxes and strokes on frames, each with a note (Phase 6) */
   annotations: z.array(Annotation).optional(),
-  brief: z.object({ animations: z.array(BriefAnimation) }).optional(),
+  brief: TaskBrief.optional(),
 });
 export type TaskInput = z.infer<typeof TaskInput>;
 

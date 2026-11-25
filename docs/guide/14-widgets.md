@@ -77,7 +77,7 @@ It runs only free tools (`contact_sheet`, `qa_report`, `human_pick`, `export_ass
 
 ## The export preview in the web app
 
-The same player is the web app's **Export preview** page: on an asset that has been exported, press **Export preview** at the top of its page (or open `#/export/<id>`). It plays the last export through the packages the game uses: the game's own `node_modules` first, then `ATELIER_GAME_COMPONENTS`, then the published packages.
+The same player is the web app's **Export preview** page: on an asset that has been exported, press **Export preview** at the top of its page (or open `#/ship/<id>`). It plays the last export through the packages the game uses: the game's own `node_modules` first, then `ATELIER_GAME_COMPONENTS`, then the published packages.
 
 ## Troubleshooting
 

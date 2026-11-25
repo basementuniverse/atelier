@@ -34,10 +34,12 @@ A local MCP server for producing 2D game art with AI. It owns everything that ma
 
 > Phase 11 fixes what the Recycling Centre's character QA found: Ludo's lengths checked per model before anything is sent (with `fitDuration` to play a short loop slowed to one it takes), QA retries that say what to keep and redraw jumpy loops in the same call, contacts from the motion, a server version that follows the tool schemas, and a check for one arm held out. It also adds a camera per kind of asset (`style.views`), so props and vehicles can be drawn from higher up than characters, a fit that searches the whole turn when a hand-set front doesn't match, and the logo.
 
+> Phase 12 adds the workflow spine: every asset has a stage (concept → still → directions → model → animated → checked → approved → exported), `next_steps` says what each needs, and the proven pipelines are recipes, from a button in the web app or a slash command in Claude (`new-prop`, `new-character`, `add-animation`, `fix-loop`, `vehicle-directions`, `audit-asset`, `what-next`). The web app is rebuilt round them: Home, Direction, Production (a board by stage), Studios, Work, Ship and Settings, with the Asset page in tabs. Claude reads a playbook of what the live runs taught.
+
 **Documentation:**
 
 - **[docs/SETUP.md](docs/SETUP.md)**: step-by-step installation, API keys (PixelLab, Ludo, OpenAI, Replicate, fal), connecting to Claude, first run.
-- **[docs/guide/](docs/guide/README.md)**: **start here to learn Atelier.** Tutorials and recipes with example prompts: art direction, characters, props and mockups, tilesets, effects, review and export, skeletons, the task queue, references, 3D models, 3D motions, animated 3D characters and widgets.
+- **[docs/guide/](docs/guide/README.md)**: **start here to learn Atelier.** Tutorials and recipes with example prompts: art direction, characters, props and mockups, tilesets, effects, review and export, skeletons, the task queue, references, 3D models, 3D motions, animated 3D characters, widgets, and stages, next steps and recipes.
 - **[docs/SPEC.md](docs/SPEC.md)**: architecture, data model, provider notes, roadmap.
 
 ## Setup

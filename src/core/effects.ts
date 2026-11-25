@@ -32,12 +32,43 @@ function effectContext(project: Project, asset: AssetRecord): EffectContext {
 }
 
 function hasEffects(asset: AssetRecord) {
-  return asset.effects.length > 0 || Object.keys(asset.variants).length > 0;
+  const a = live(asset);
+  return a.effects.length > 0 || Object.keys(a.variants).length > 0;
+}
+
+/** The effects and variants that are on: one turned off in the web app (Phase 12) is kept but not applied */
+export function live(asset: AssetRecord): Pick<AssetRecord, 'effects' | 'variants'> {
+  return { effects: asset.effects.filter(e => !e.off), variants: Object.fromEntries(Object.entries(asset.variants).filter(([, v]) => !v.off)) };
 }
 
 /** Source animations of a variant: its list, else every animation that isn't derived */
 function variantSources(asset: AssetRecord, v: Variant): string[] {
   return v.animations ?? Object.keys(asset.animations).filter(a => !asset.animations[a].derived);
+}
+
+/**
+ * One effect (or a variant's) on one frame before the effects, for the web
+ * app's Finishing tab (Phase 12). `at` is "<animation>/<direction>/<n>".
+ */
+export async function previewEffect(project: Project, assetId: string, opts: { at?: string; index?: number; variant?: string }): Promise<Buffer> {
+  const asset = project.asset(assetId);
+  const effect = opts.variant !== undefined ? asset.variants[opts.variant]?.effect : opts.index !== undefined ? asset.effects[opts.index] : undefined;
+  if (!effect) throw new Error(opts.variant !== undefined ? `"${assetId}" has no variant "${opts.variant}"` : `"${assetId}" has no effect ${opts.index}`);
+  const plain = (anim: string, dir: string) => {
+    const base = project.listFrameFiles(asset.id, 'base', anim, dir);
+    return base.length ? base : project.listFrameFiles(asset.id, 'frames', anim, dir);
+  };
+  let [anim, dir, n] = (opts.at ?? '').split('/');
+  if (!anim || !dir || !plain(anim, dir).length) {
+    const onDisk = project.framesOnDisk(asset.id, 'frames');
+    anim = Object.keys(onDisk).find(a => !asset.animations[a]?.derived) ?? Object.keys(onDisk)[0];
+    dir = anim ? (asset.directions.find(d => onDisk[anim][d]) ?? Object.keys(onDisk[anim])[0]) : '';
+    n = '1';
+  }
+  const files = anim && dir ? plain(anim, dir) : [];
+  if (!files.length) throw new Error(`"${assetId}" has no normalised frames: run normalise_frames first`);
+  const file = files[Math.min(files.length, Math.max(1, Number(n) || 1)) - 1];
+  return encode(applyEffect(await decode(file), { ...effect, off: undefined } as Effect, effectContext(project, asset)).img);
 }
 
 export type EffectsResult = {
@@ -56,8 +87,9 @@ export async function applyAssetEffects(project: Project, assetId: string, anima
   let asset = project.asset(assetId);
   const result: EffectsResult = { derived: [], warnings: {} };
   const ctx = effectContext(project, asset);
-  const pre = asset.effects.filter(e => EFFECT_ORDER[e.type] < EFFECT_ORDER.drop_shadow);
-  const shadows = asset.effects.filter(e => e.type === 'drop_shadow');
+  const on = live(asset);
+  const pre = on.effects.filter(e => EFFECT_ORDER[e.type] < EFFECT_ORDER.drop_shadow);
+  const shadows = on.effects.filter(e => e.type === 'drop_shadow');
   const onDisk = project.framesOnDisk(asset.id, 'frames');
   const warn = (key: string, msg: string) => (result.warnings[key] ??= []).push(msg);
 
@@ -74,11 +106,11 @@ export async function applyAssetEffects(project: Project, assetId: string, anima
       project.writeFrames(asset.id, 'base', anim, dir, base);
       const decoded = await Promise.all(base.map(b => decode(b)));
 
-      if (asset.effects.length) {
+      if (on.effects.length) {
         let clipped = 0;
         const out: Buffer[] = [];
         for (const img of decoded) {
-          const r = applyEffects(img, asset.effects, ctx);
+          const r = applyEffects(img, on.effects, ctx);
           clipped += r.clipped;
           out.push(await encode(r.img));
         }
@@ -86,7 +118,7 @@ export async function applyAssetEffects(project: Project, assetId: string, anima
         if (clipped) warn(`${anim}/${dir}`, `effects cut off at the canvas edge (${clipped} px): enlarge the canvas or move the pivot`);
       }
 
-      for (const [name, v] of Object.entries(asset.variants)) {
+      for (const [name, v] of Object.entries(on.variants)) {
         if (!variantSources(asset, v).includes(anim)) continue;
         const target = derivedName(anim, name);
         const withShadow = v.shadow ?? v.effect.type !== 'silhouette';
@@ -104,7 +136,7 @@ export async function applyAssetEffects(project: Project, assetId: string, anima
         result.derived.push({ animation: target, direction: dir, frames: out.length, from: anim, variant: name });
       }
     }
-    for (const [name, v] of Object.entries(asset.variants)) {
+    for (const [name, v] of Object.entries(on.variants)) {
       if (!variantSources(asset, v).includes(anim)) continue;
       const target = derivedName(anim, name);
       asset = project.updateAsset(asset.id, {
@@ -116,7 +148,7 @@ export async function applyAssetEffects(project: Project, assetId: string, anima
   // derived animations whose variant (or source) is gone
   for (const [name, spec] of Object.entries(asset.animations)) {
     if (!spec.derived) continue;
-    const v = asset.variants[spec.derived.variant];
+    const v = live(asset).variants[spec.derived.variant];
     if (v && variantSources(asset, v).includes(spec.derived.from) && asset.animations[spec.derived.from]) continue;
     fs.rmSync(path.join(project.assetDir(asset.id), 'frames', name), { recursive: true, force: true });
     asset = project.updateAsset(asset.id, { animations: { [name]: null } });

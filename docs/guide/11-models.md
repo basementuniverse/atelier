@@ -99,7 +99,7 @@ What happens to each render depends on `model.output`, whose default follows you
 
 ## The Model page
 
-Open it from **Model** on an asset's page, or ask Claude to open it for you (`human_model`). Everything on it is free and saved as you go.
+Open it from **Model** on an asset's page (or its **Model and rig** tab, or **Studios**), or ask Claude to open it for you (`human_model`). Everything on it is free and saved as you go.
 
 - **Orbit view:** drag to turn the model, scroll to zoom. **Game view** snaps to the game's camera at the selected direction.
 - **Front:** turn the model until the ring's `s` shows its front, then **Save front**. The ±90° and 180° buttons fix a model that came back turned.

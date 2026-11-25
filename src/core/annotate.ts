@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import type { Project } from './project.js';
-import type { Annotation } from './schema.js';
-import { frameFileAt } from './tasks.js';
+import type { Annotation, Task } from './schema.js';
+import { createTask, frameFileAt } from './tasks.js';
 import { drawAnnotations } from '../image/annotate.js';
 import { alphaBBox, decode } from '../image/raw.js';
 import { visibleStrays } from '../image/strays.js';
-import { qaReport } from './qa.js';
+import { qaReport, type QaIssue } from './qa.js';
 
 /**
  * Marks on frames, both ways: Claude drawing on frames to show the user
@@ -77,12 +77,43 @@ export async function qaAnnotations(project: Project, assetId: string): Promise<
     const key = `${issue.where}: ${issue.message}`;
     if (boxed.has(key)) continue;
     boxed.add(key);
-    const frame = Number(/frame\(s\) (\d+)/.exec(issue.message)?.[1] ?? 1);
-    const file = files[Math.min(files.length, Math.max(1, frame)) - 1];
-    const img = await decode(file);
-    const box = alphaBBox(img);
-    const rect = box ? { x: box.left, y: box.top, width: box.right - box.left + 1, height: box.bottom - box.top + 1 } : { x: 0, y: 0, width: img.width, height: img.height };
-    out.push({ type: 'box', at: `${animation}/${direction}/${Math.min(files.length, Math.max(1, frame))}`, rect, note: `${issue.level}: ${issue.message}`, colour: issue.level === 'error' ? '#ff3b30' : '#ff9500' });
+    out.push(await issueBox(files, animation, direction, issue));
   }
   return { stage, annotations: out };
+}
+
+/** A box round the sprite on the frame an issue names (its first "frame(s) N", else frame 1), with the issue as the note */
+async function issueBox(files: string[], animation: string, direction: string, issue: QaIssue): Promise<AnnotationDraft> {
+  const frame = Math.min(files.length, Math.max(1, Number(/frame\(s\) (\d+)/.exec(issue.message)?.[1] ?? 1)));
+  const img = await decode(files[frame - 1]);
+  const box = alphaBBox(img);
+  const rect = box ? { x: box.left, y: box.top, width: box.right - box.left + 1, height: box.bottom - box.top + 1 } : { x: 0, y: 0, width: img.width, height: img.height };
+  return { type: 'box', at: `${animation}/${direction}/${frame}`, rect, note: `${issue.level}: ${issue.message}`, colour: issue.level === 'error' ? '#ff3b30' : '#ff9500' };
+}
+
+/**
+ * QA → task (Phase 12): Fix this beside a QA issue queues an edit task scoped
+ * to the frames it flags, with the issue as a box on the frame it names.
+ */
+export async function taskFromQaIssue(project: Project, assetId: string, issue: QaIssue, opts: { queue?: boolean } = {}): Promise<Task> {
+  const asset = project.asset(assetId);
+  const [animation, direction] = issue.where.split('/');
+  const known = !!asset.animations[animation] || !!project.framesOnDisk(assetId, 'raw')[animation];
+  const dir = direction && asset.directions.includes(direction) ? direction : undefined;
+  const stage: 'raw' | 'frames' = project.listFrameFiles(assetId, 'frames', animation, dir ?? asset.directions[0]).length ? 'frames' : 'raw';
+  const files = known && dir ? project.listFrameFiles(assetId, stage, animation, dir) : [];
+  const annotations = files.length ? numbered([await issueBox(files, animation, dir!, issue)]) : [];
+  return createTask(
+    project,
+    {
+      kind: 'edit',
+      title: `Fix ${issue.where}: ${issue.message.length > 60 ? `${issue.message.slice(0, 57)}…` : issue.message}`,
+      assetId,
+      scope: known ? { stage, animation, ...(dir ? { directions: [dir] } : {}) } : undefined,
+      instructions: `QA found: ${issue.where}: ${issue.message}. Fix it, then normalise and QA again.`,
+      annotations: annotations as Annotation[],
+      status: opts.queue === false ? 'draft' : 'queued',
+    },
+    'you'
+  );
 }

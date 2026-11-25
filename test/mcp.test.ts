@@ -161,6 +161,8 @@ describe('MCP server', () => {
         'ui_request_submit',
         'ui_state',
         'ui_tasks_select',
+        // Phase 12
+        'next_steps',
       ].sort()
     );
   });

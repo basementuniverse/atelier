@@ -20,7 +20,8 @@ for (const name of Object.values(KEYS)) delete process.env[name];
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const realFetch = globalThis.fetch;
 globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
-  const url = new URL(input instanceof Request ? input.url : String(input));
+  // relative URLs come from the web app's pages, rendered in a DOM (test/routes.test.ts)
+  const url = new URL(input instanceof Request ? input.url : String(input), (globalThis as { location?: { href: string } }).location?.href);
   if (url.protocol.startsWith('http') && !LOCAL_HOSTS.has(url.hostname)) {
     return Promise.reject(new Error(`Test tried to reach a real host: ${url.origin}. Inject a fake fetch instead.`));
   }

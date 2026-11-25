@@ -74,7 +74,7 @@ export function resolveMirror(m: boolean | 'flip' | 'generate' | Record<string, 
 }
 
 /** Asset fields whose changes leave the export as it was */
-const NO_EXPORT_EFFECT = /^(status|reviewNotes|description|kind|history|provider|rig|references|reference|model|modelHistory)(\.|$)|^animations\.[^.]+\.(contacts|action|skeleton)$/;
+const NO_EXPORT_EFFECT = /^(status|reviewNotes|description|kind|history|provider|rig|references|reference|model|modelHistory|qa)(\.|$)|^animations\.[^.]+\.(contacts|action|skeleton)$/;
 
 /** Whether changes at these asset paths (from changedPaths) alter the exported output */
 export function affectsExport(paths: string[]): boolean {
@@ -108,6 +108,19 @@ export function deepMerge<T>(base: T, patch: unknown): T {
     else out[k] = deepMerge(out[k], v);
   }
   return out as T;
+}
+
+export type ExportState = { exported: false } | { exported: true; exportedAt: string; stale: boolean; changesSince: string[] };
+
+/** Project.exportState from an asset's provenance, for callers that read it once for many assets */
+export function exportStateOf(history: ProvenanceEntry[]): ExportState {
+  const last = history.map(e => e.op).lastIndexOf('export_asset');
+  if (last < 0) return { exported: false };
+  const changesSince = history
+    .slice(last + 1)
+    .filter(e => e.affectsExport !== false && e.op !== 'export_asset')
+    .map(e => (e.note ? `${e.op} (${e.note.length > 60 ? e.note.slice(0, 57) + '…' : e.note})` : e.op));
+  return { exported: true, exportedAt: history[last].time, stale: changesSince.length > 0, changesSince };
 }
 
 export class Project {
@@ -405,15 +418,8 @@ export class Project {
    * Whether the asset's export is up to date: anything recorded after the last
    * export_asset that changes the output (frames, geometry, timing) makes it stale.
    */
-  exportState(id: string): { exported: false } | { exported: true; exportedAt: string; stale: boolean; changesSince: string[] } {
-    const history = this.provenance(id);
-    const last = history.map(e => e.op).lastIndexOf('export_asset');
-    if (last < 0) return { exported: false };
-    const changesSince = history
-      .slice(last + 1)
-      .filter(e => e.affectsExport !== false && e.op !== 'export_asset')
-      .map(e => (e.note ? `${e.op} (${e.note.length > 60 ? e.note.slice(0, 57) + '…' : e.note})` : e.op));
-    return { exported: true, exportedAt: history[last].time, stale: changesSince.length > 0, changesSince };
+  exportState(id: string): ExportState {
+    return exportStateOf(this.provenance(id));
   }
 
   // ---------------------------------------------------------------------------

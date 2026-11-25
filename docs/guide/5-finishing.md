@@ -12,6 +12,8 @@ These steps run locally, so they're **free and instant**. They're saved on the a
 
 Effects always apply in the same order, whatever order you add them: palette swap, outline, hit flash or silhouette, drop shadow. An outline never goes around the shadow.
 
+**In the web app,** the asset's **Finishing** tab lists its effects and variants, each with an on/off switch and **Preview** (that one effect alone, on the frame in the viewer). An effect turned off stays on the record (`off: true`) but is left out when the frames are normalised, and they're re-normalised at once; a variant turned off loses its animations until it's on again. Setting an effect again through Claude turns it back on.
+
 ## Recipe: the usual finishing set for a character
 
 > Give `**<hero>**` a 1 px dark outline (**<#1a1020>**) and a ground shadow. Add a white hit flash for **<walk and idle>**, and a feet collision box. Re-normalise and show me the sheet.

@@ -4,6 +4,7 @@ import type { ProviderName } from './env.js';
 import type { Task } from './schema.js';
 import { usdRate } from './costs.js';
 import { directionsToGenerate } from './directions.js';
+import { recipe } from './recipes/index.js';
 import { modeOf, scopeKeys } from './tasks.js';
 import { ROUTES } from '../providers/registry.js';
 import { ROUGH_PER_IMAGE } from '../providers/openai.js';
@@ -175,6 +176,15 @@ function workFor(project: Project, task: Task): Work[] | undefined {
 /** A task's estimate. Plan mode spends nothing: Claude only writes the plan. */
 export function estimateTask(project: Project, has: (p: ProviderName) => boolean, task: Task): Estimate {
   if (modeOf(project, task) === 'plan') return { usd: 0, basis: 'free', note: 'plan only: nothing is spent' };
+  if (task.kind === 'recipe' && task.brief?.recipe) {
+    // the recipe prices itself (Phase 12)
+    try {
+      const r = recipe(task.brief.recipe.id);
+      return r.estimate(project, r.inputs.parse(task.brief.recipe.args) as never, has);
+    } catch (e) {
+      return { usd: null, basis: 'unknown', note: `recipe ${task.brief.recipe.id}: ${e instanceof Error ? e.message : e}` };
+    }
+  }
   const work = workFor(project, task);
   if (!work) return { usd: null, basis: 'unknown', note: 'a note in words: Claude decides the work' };
   const parts = work.map(w => estimateWork(project, has, { ...w, assetId: task.assetId }));

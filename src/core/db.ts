@@ -122,6 +122,29 @@ export type LedgerEntry = {
   task?: string;
 };
 
+/** A recipe run (Phase 12): running · waiting (on a request or provider jobs) · done · stopped · failed · interrupted */
+export type RunStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'failed' | 'interrupted';
+export type RunLogEntry = { at: string; step: string; note: string };
+export type RecipeRunRow = {
+  id: string;
+  recipe: string;
+  assetId?: string;
+  status: RunStatus;
+  /** the step to run next (or the one waiting) */
+  step: number;
+  args: Record<string, unknown>;
+  state: Record<string, unknown>;
+  log: RunLogEntry[];
+  /** "request:<id>" or "jobs:<genId>,…" while waiting */
+  waitingOn?: string;
+  error?: string;
+  task?: string;
+  /** the process running it, while running */
+  pid?: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type HumanKind = 'pick' | 'review' | 'mask' | 'pose' | 'annotate' | 'look' | 'model';
 export type HumanStatus = 'pending' | 'done' | 'cancelled';
 
@@ -185,6 +208,23 @@ CREATE TABLE IF NOT EXISTS human_requests (
   result TEXT
 );
 CREATE INDEX IF NOT EXISTS human_status ON human_requests (status);
+CREATE TABLE IF NOT EXISTS recipe_runs (
+  id TEXT PRIMARY KEY,
+  recipe TEXT NOT NULL,
+  asset_id TEXT,
+  status TEXT NOT NULL,
+  step INTEGER NOT NULL DEFAULT 0,
+  args TEXT NOT NULL,
+  state TEXT NOT NULL,
+  log TEXT NOT NULL,
+  waiting_on TEXT,
+  error TEXT,
+  task TEXT,
+  pid INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS recipe_runs_status ON recipe_runs (status);
 `;
 
 type Row = Record<string, unknown>;
@@ -435,5 +475,83 @@ export class AtelierDb {
       .prepare(`UPDATE human_requests SET status = ?, result = ?, updated_at = ? WHERE id = ? AND status = 'pending'`)
       .run(status, result ? JSON.stringify(result) : null, now(), id);
     return Number(r.changes) > 0;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Recipe runs (Phase 12)
+  // ---------------------------------------------------------------------------
+
+  addRun(run: { id: string; recipe: string; assetId?: string; args: Record<string, unknown>; pid: number }): RecipeRunRow {
+    const t = now();
+    this.db
+      .prepare(
+        `INSERT INTO recipe_runs (id, recipe, asset_id, status, step, args, state, log, pid, created_at, updated_at)
+         VALUES (?, ?, ?, 'running', 0, ?, '{}', '[]', ?, ?, ?)`
+      )
+      .run(run.id, run.recipe, run.assetId ?? null, JSON.stringify(run.args), run.pid, t, t);
+    return this.run(run.id)!;
+  }
+
+  run(id: string): RecipeRunRow | undefined {
+    const r = this.db.prepare('SELECT * FROM recipe_runs WHERE id = ?').get(id) as Row | undefined;
+    return r ? this.toRun(r) : undefined;
+  }
+
+  runs(filter: { status?: RunStatus[]; assetId?: string; limit?: number } = {}): RecipeRunRow[] {
+    const where: string[] = [];
+    const args: (string | number)[] = [];
+    if (filter.status?.length) {
+      where.push(`status IN (${filter.status.map(() => '?').join(', ')})`);
+      args.push(...filter.status);
+    }
+    if (filter.assetId) {
+      where.push('asset_id = ?');
+      args.push(filter.assetId);
+    }
+    const sql = `SELECT * FROM recipe_runs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC LIMIT ?`;
+    return (this.db.prepare(sql).all(...args, filter.limit ?? 100) as Row[]).map(r => this.toRun(r));
+  }
+
+  updateRun(id: string, patch: Partial<Pick<RecipeRunRow, 'status' | 'step' | 'state' | 'log' | 'waitingOn' | 'error' | 'pid'>>): void {
+    const cols: string[] = [];
+    const vals: (string | number | null)[] = [];
+    const set = (col: string, v: string | number | null) => {
+      cols.push(`${col} = ?`);
+      vals.push(v);
+    };
+    if (patch.status !== undefined) set('status', patch.status);
+    if (patch.step !== undefined) set('step', patch.step);
+    if (patch.state !== undefined) set('state', JSON.stringify(patch.state));
+    if (patch.log !== undefined) set('log', JSON.stringify(patch.log));
+    if ('waitingOn' in patch) set('waiting_on', patch.waitingOn ?? null);
+    if ('error' in patch) set('error', patch.error ?? null);
+    if ('pid' in patch) set('pid', patch.pid ?? null);
+    set('updated_at', now());
+    this.db.prepare(`UPDATE recipe_runs SET ${cols.join(', ')} WHERE id = ?`).run(...vals, id);
+  }
+
+  /** Take a waiting run for this process: false when another process got there first */
+  claimRun(id: string, pid: number): boolean {
+    const r = this.db.prepare(`UPDATE recipe_runs SET status = 'running', pid = ?, updated_at = ? WHERE id = ? AND status = 'waiting'`).run(pid, now(), id);
+    return Number(r.changes) > 0;
+  }
+
+  private toRun(r: Row): RecipeRunRow {
+    return {
+      id: String(r.id),
+      recipe: String(r.recipe),
+      assetId: str(r.asset_id),
+      status: String(r.status) as RunStatus,
+      step: Number(r.step),
+      args: JSON.parse(String(r.args)),
+      state: JSON.parse(String(r.state)),
+      log: JSON.parse(String(r.log)),
+      waitingOn: str(r.waiting_on),
+      error: str(r.error),
+      task: str(r.task),
+      pid: r.pid == null ? undefined : Number(r.pid),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
   }
 }

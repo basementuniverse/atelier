@@ -75,6 +75,10 @@ import { defaultPort, findServing, listInstances } from '../web/registry.js';
 import { fitWithin } from '../image/raw.js';
 import { contactSheet } from '../image/sheet.js';
 import { assetVersion, clientHasWidgets, registerApps, uiMeta } from './apps.js';
+import { PLAYBOOK_URI, registerWorkflow } from './workflow.js';
+import { assetStage, stageContext, stageLine } from '../core/stage.js';
+import { formatSuggestions, projectNextSteps } from '../core/nextsteps.js';
+import { recipe as recipeOf } from '../core/recipes/index.js';
 
 const VERSION = '0.2.0';
 
@@ -190,6 +194,8 @@ const vecSchema = z.object({ x: z.number(), y: z.number() });
 /** Told to every client on connect: how the task queue works, so "complete any queued tasks" needs no prompt */
 export const INSTRUCTIONS = `Atelier makes 2D game art for one game project: a style guide, assets with fixed canvases, provider generation (paid, budgeted), local frame processing, QA and export.
 
+Read the playbook (resource ${PLAYBOOK_URI}) at the start of a session: what the live runs taught about generators, durations and prompts. Every asset has a stage (concept → stills → directions → model → animated → checked → approved → exported; asset_get and asset_list show it), and next_steps (free) says what to do next. The proven pipelines are recipes, also prompts: new-prop, new-character, add-animation, fix-loop, vehicle-directions, audit-asset, what-next.
+
 Reference images are assets of kind 'reference' (art direction, never exported): reference_create from images, reference_extract to cut props or a character out of a mockup (boxes, a mask, or a task's marks), reference_generate for variations, a turnaround or poses. Other assets draw from them with references: ["ref:<id>"] or ["ref:<id>/<label>"], per call or standing on the asset (asset_create / asset_update { references }).
 
 3D models (Phase 7): generate_model (paid) makes a GLB of an asset from its still; model_fit_view (free) finds the view the still was drawn at; generate_rotation { method: 'model' } renders any number of directions (directionPreset compass-16 or yaw-32) at the asset's camera (style.views, by kind) with one scale; human_model opens the Model page.
@@ -220,6 +226,7 @@ function queuePrompt(args: { budgetUsd?: string; assetId?: string; limit?: strin
    - Masks and paint-overs are on raw frames (maskAt, paintoverAt). A paint-over: edit_image { paintover, mask if there is one } on that frame, with the instructions as the prompt; other frames in the scope get the same change by edit_image with the paint-over's result as reference, or by regenerating them. Annotations are on the scope's stage; their numbers match their notes.
    - A brief: the asset exists already. Draw it (generate_character, or generate_image for a prop) with the task's references as references and styleReferences as styleReferences (an asset with its own references, ref: ids picked in the brief, uses them when a call passes none: pass both when the task has references too), then each animation in brief.animations (animate_from_skeleton for one with a motion: { animation } for a skeleton motion, { motion } for a 3D one from motion_list; else animate_from_prompt with its frames and beats), at its fps.
    - A reference task: it's on a reference or a scene (mockup). Cut out what its boxes or mask show with reference_extract { taskId } into a new reference with a clear description (cleanup "redraw" when the cut is cluttered or partly hidden), then reference_generate what the instructions ask for (variations, a turnaround, poses). Name new references after what they show. Note their ref: ids in the summary.
+   - A recipe task: task_get shows the recipe's steps (recipe.steps) with its inputs filled in. Follow them; the instructions, if any, are the user's extra words.
    - A pose task: the joints were changed in the web app. Redraw the animations in scope with animate_from_skeleton, then skeleton QA.
    - Policy "candidates": generate variations, create a human_pick for them, and task_complete without waiting for the pick.
    - Policy "plan": spend nothing. Write the plan and its estimate with task_update { plan }, which blocks the task for the user's go-ahead.
@@ -278,6 +285,16 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   };
 
   registerApps(server, project);
+  registerWorkflow(server, project);
+  /** A recipe task's steps, as task_get shows them */
+  const recipeTaskView = (r: { id: string; args: Record<string, unknown> }) => {
+    try {
+      const rc = recipeOf(r.id);
+      return { id: r.id, title: rc.title, args: r.args, steps: rc.instructions(project, rc.inputs.parse(r.args) as never) };
+    } catch (e) {
+      return { id: r.id, args: r.args, error: e instanceof Error ? e.message : String(e) };
+    }
+  };
   /** The web app's URL for a hash route, for a widget's link; undefined when it can't start */
   const webLink = async (route: string): Promise<string | undefined> => {
     try {
@@ -342,7 +359,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     'project_status',
     {
       title: 'Project status',
-      description: "Project config, style guide summary, assets, pending provider jobs, and which API keys are configured. With more than 25 assets the list is counted by kind unless compact is false; compact true always counts.",
+      description: "Project config, style guide summary, assets (each with its stage), pending provider jobs, which API keys are configured, and the first next steps. With more than 25 assets the list is counted by kind unless compact is false; compact true always counts.",
       inputSchema: { compact: z.boolean().optional().describe('count assets by kind instead of listing each (default: when there are more than 25)') },
     },
     args =>
@@ -354,10 +371,13 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         const style = project.styleGuide();
         const all = project.listAssets();
         const compact = args.compact ?? all.length > 25;
+        const ctx = stageContext(project);
+        const stages = new Map(all.map(a => [a.id, assetStage(project, a, ctx)]));
         const assets = all.map(a => ({
           id: a.id,
           kind: a.kind,
           status: a.status,
+          stage: stages.get(a.id)!.stage,
           directions: a.directions.length,
           animations: Object.keys(a.animations),
           pending: project.pending(a.id).length,
@@ -383,6 +403,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
                     byKind: Object.fromEntries([...new Set(all.map(a => a.kind))].map(k => [k, all.filter(a => a.kind === k).length])),
                     pending: assets.filter(a => a.pending).map(a => `${a.id} (${a.pending})`),
                     stale: assets.filter(a => a.export.startsWith('stale')).map(a => a.id),
+                    byStage: Object.fromEntries([...new Set(assets.map(a => a.stage))].map(st => [st, assets.filter(a => a.stage === st).length])),
                     note: 'asset_list lists them; project_status { compact: false } for each one here',
                   },
                 }
@@ -394,6 +415,8 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
             tasks: Object.fromEntries(OPEN_STATUSES.map(st => [st, listTasks(project, { status: [st] }).length]).filter(([, n]) => n)),
             webApp: webUrl,
             directionPresets: PRESETS,
+            /** the first ten; next_steps lists them all (Phase 12) */
+            nextSteps: formatSuggestions(projectNextSteps(project), 10).split('\n'),
           }),
         ];
       })
@@ -532,28 +555,32 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
 
   server.registerTool(
     'asset_list',
-    { title: 'List assets', description: 'All assets in the project.', inputSchema: {} },
+    { title: 'List assets', description: 'All assets in the project, each with its stage and what the next one needs.', inputSchema: {} },
     () =>
-      run(() => [
+      run(() => {
+        const ctx = stageContext(project);
+        return [
         text(
           project.listAssets().map(a => ({
             id: a.id,
             kind: a.kind,
             status: a.status,
+            stage: stageLine(assetStage(project, a, ctx)),
             export: exportLabel(project.exportState(a.id)),
             canvas: a.canvas,
             directions: a.directions,
             animations: a.animations,
           }))
         ),
-      ])
+      ];
+      })
   );
 
   server.registerTool(
     'asset_get',
     {
       title: 'Get asset',
-      description: 'Asset record, frames on disk (raw and normalised), and pending provider jobs.',
+      description: 'Asset record, its stage (and what the next one needs), frames on disk (raw and normalised), and pending provider jobs.',
       inputSchema: { id: z.string() },
     },
     ({ id }) =>
@@ -565,9 +592,11 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
               Object.fromEntries(Object.entries(dirs).map(([d, f]) => [d, f.length])),
             ])
           );
+        const stage = assetStage(project, project.asset(id));
         return [
           text({
             asset: project.asset(id),
+            stage: { stage: stage.stage, next: stage.next, stages: stage.stages.map(s => `${s.id}${s.done ? ' ✓' : ''}`).join(' → ') },
             export: project.exportState(id),
             raw: summarise('raw'),
             frames: summarise('frames'),
@@ -2951,6 +2980,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         const out: Content[] = [
           text({
             ...taskSummary(project, task),
+            ...(task.kind === 'recipe' && task.brief?.recipe ? { recipe: recipeTaskView(task.brief.recipe) } : {}),
             estimate: `${formatEstimate(e)} (${e.note})`,
             files: project.rel(project.taskDir(id)),
             url: await taskUrl(id),

@@ -391,8 +391,12 @@ export type AnimationSpec = z.infer<typeof AnimationSpec>;
 
 export const Hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, '#rrggbb');
 
+/** Turned off in the web app's Finishing tab (Phase 12): kept on the record, not applied by normalise_frames */
+const off = { off: z.boolean().optional() };
+
 export const OutlineEffect = z.object({
   type: z.literal('outline'),
+  ...off,
   colour: Hex.default('#000000'),
   /** px */
   width: z.number().int().min(1).max(8).default(1),
@@ -404,6 +408,7 @@ export const OutlineEffect = z.object({
 
 export const DropShadowEffect = z.object({
   type: z.literal('drop_shadow'),
+  ...off,
   /** ellipse: a ground shadow under the pivot (top-down/side games); offset: the sprite's silhouette, shifted (UI, icons) */
   shape: z.enum(['ellipse', 'offset']).default('ellipse'),
   colour: Hex.default('#000000'),
@@ -417,6 +422,7 @@ export const DropShadowEffect = z.object({
 
 export const HitFlashEffect = z.object({
   type: z.literal('hit_flash'),
+  ...off,
   colour: Hex.default('#ffffff'),
   /** 1 = flat colour, 0.5 = halfway */
   strength: z.number().min(0).max(1).default(1),
@@ -424,12 +430,14 @@ export const HitFlashEffect = z.object({
 
 export const SilhouetteEffect = z.object({
   type: z.literal('silhouette'),
+  ...off,
   colour: Hex.default('#000000'),
   opacity: z.number().min(0).max(1).default(1),
 });
 
 export const PaletteSwapEffect = z.object({
   type: z.literal('palette_swap'),
+  ...off,
   /** from → to, e.g. { "#3b5dc9": "#c93b3b" } */
   map: z.record(Hex, Hex).default({}),
   /** colour distance (0–255) within which a pixel counts as a `from` colour; it keeps its offset from it, so shading survives */
@@ -447,6 +455,7 @@ export type EffectType = Effect['type'];
 /** Extra animations made from others: animation "walk" + variant "hit" → "walk-hit" */
 export const Variant = z.object({
   effect: Effect,
+  ...off,
   /** source animations (default: every animation that isn't itself derived) */
   animations: z.array(z.string()).optional(),
   /** give the variant frames the asset's baked drop shadow too (default: yes, except silhouettes) */
@@ -860,6 +869,17 @@ export const AssetRecord = z.object({
    */
   references: z.array(z.string()).optional(),
   status: z.enum(['draft', 'approved', 'rejected']).default('draft'),
+  /** the last qa_report (Phase 12): asset stages tell from it whether QA is older than the frames */
+  qa: z
+    .object({
+      at: z.string(),
+      status: z.enum(['pass', 'warn', 'fail']),
+      stage: z.enum(['raw', 'frames']),
+      counts: z.object({ error: z.number().int().nonnegative(), warn: z.number().int().nonnegative(), info: z.number().int().nonnegative() }),
+      /** its errors and warnings, the first 12: next steps name them */
+      issues: z.array(z.object({ level: z.enum(['error', 'warn', 'info']), where: z.string(), message: z.string() })).default([]),
+    })
+    .optional(),
   /** Notes from the last human review */
   reviewNotes: z.string().optional(),
   provider: z
@@ -987,7 +1007,7 @@ export type MotionHistory = z.infer<typeof MotionHistory>;
 // tasks/<id>/task.json — work you ask Claude for (the reverse of a human request)
 // -----------------------------------------------------------------------------
 
-export const TaskKind = z.enum(['brief', 'edit', 'regenerate', 'animate', 'pose', 'variations', 'reference', 'note']);
+export const TaskKind = z.enum(['brief', 'edit', 'regenerate', 'animate', 'pose', 'variations', 'reference', 'note', 'recipe']);
 export type TaskKind = z.infer<typeof TaskKind>;
 export const TaskStatus = z.enum(['draft', 'queued', 'claimed', 'review', 'done', 'blocked', 'cancelled']);
 export type TaskStatus = z.infer<typeof TaskStatus>;
@@ -1037,7 +1057,11 @@ export const BriefAnimation = z.object({
   motion: z.string().optional(),
 });
 export type BriefAnimation = z.infer<typeof BriefAnimation>;
-export const TaskBrief = z.object({ animations: z.array(BriefAnimation).default([]) });
+export const TaskBrief = z.object({
+  animations: z.array(BriefAnimation).default([]),
+  /** a recipe task (Phase 12): the recipe that needs judgement, and its inputs */
+  recipe: z.object({ id: z.string(), args: z.record(z.string(), z.unknown()).default({}) }).optional(),
+});
 
 export const Task = z.object({
   version: z.literal(1).default(1),

@@ -363,7 +363,7 @@ describe('the Model page API', () => {
       const glb = await fetch(`${web.url}${view.body.glb}`);
       expect(glb.headers.get('content-type')).toBe('model/gltf-binary');
 
-      for (const p of ['/render/raster.js', '/render/camera.js', '/model.js', '/vendor/three/build/three.module.js', '/vendor/three/examples/jsm/controls/OrbitControls.js']) {
+      for (const p of ['/render/raster.js', '/render/camera.js', '/pages/model.js', '/vendor/three/build/three.module.js', '/vendor/three/examples/jsm/controls/OrbitControls.js']) {
         expect((await call(p)).status).toBe(200);
       }
       expect((await call('/vendor/three/package.json')).status).toBe(404);

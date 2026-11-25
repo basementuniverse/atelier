@@ -34,7 +34,9 @@ Budgets are in `art/atelier.json` and apply **per session**, which is one run of
 - `perSessionUsd` caps the estimated dollar spend.
 - `perSessionUnits` caps raw units: `ludo:credits`, `pixellab:generations`.
 - `usdPerUnit` turns units into dollars for the USD cap and the dashboard. Work it out as plan price ÷ credits.
-- `perDayUsd` and `perDayUnits` cap a calendar day. They're added up from the ledger, so unlike the per-session caps they hold across restarts.
+- `perDayUsd` and `perDayUnits` cap a calendar day. They're added up from the ledger, so unlike the per-session caps they hold across restarts. Paid recipes run from the web app only once `perDayUsd` is set ([page 15](15-workflow.md)).
+
+The web app's **Settings** page sets `perDayUsd` and `perSessionUsd` too, and shows the spend, keys, balances and the cost ledger. Home shows today's spend against the daily cap.
 
 A call that would go over a cap is refused **before** it's sent. Raise the cap, or restart the session (the per-day caps wait for tomorrow).
 
@@ -58,7 +60,7 @@ Generation tools wait up to `timeoutSec`, then return. **A job that hasn't finis
 
 Pending jobs survive restarts, and `project_status` lists them. A PixelLab animation takes about 2 minutes per direction; Claude sets timeouts to match. Replicate deletes outputs an hour after a run, so collect Replicate jobs promptly.
 
-Human requests (`hum_…`) work the same way: Claude gives you the link, opens it, then waits with `job_wait`. If the wait times out, the request stays in your Inbox.
+Human requests (`hum_…`) work the same way: Claude gives you the link, opens it, then waits with `job_wait`. If the wait times out, the request stays in the web app's Work section, and on Home.
 
 ## When something goes wrong
 

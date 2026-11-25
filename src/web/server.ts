@@ -64,6 +64,13 @@ import { describeViewSource, viewOf, viewSourceOf } from '../core/view.js';
 import { yawOf } from '../core/directions.js';
 import { lightVector, modelPath } from '../core/render.js';
 import { previewBundle } from '../export/preview.js';
+import { exportAsset, exportProject } from '../export/export.js';
+import { assetStage, stageContext, STAGES, STAGE_LABELS, type StageContext } from '../core/stage.js';
+import { assetNextSteps, projectNextSteps } from '../core/nextsteps.js';
+import { RECIPES, recipe as recipeOf } from '../core/recipes/index.js';
+import { listRuns, needsJudgement, parseArgs, RecipeError, resumeRuns, startRecipe, stopRun, viewRun } from '../core/recipes/runs.js';
+import { taskFromQaIssue } from '../core/annotate.js';
+import { previewEffect } from '../core/effects.js';
 
 /**
  * The companion web app: a small JSON API over the same Project and database
@@ -136,6 +143,16 @@ class HttpError extends Error {
     super(message);
   }
 }
+
+/** What the Settings page may change in atelier.json: the budgets */
+const BudgetPatch = z.object({
+  budgets: z
+    .object({
+      perSessionUsd: z.number().nonnegative().nullable().optional(),
+      perDayUsd: z.number().nonnegative().nullable().optional(),
+    })
+    .strict(),
+});
 
 const AssetPatch = z
   .object({
@@ -361,6 +378,61 @@ export async function startWebServer(
   };
 
   const has = (p: Parameters<Providers['has']>[0]) => providers.has(p);
+
+  /** An asset's stage as the Production board and the Asset page show it, with its first next step */
+  const stageView = (a: AssetRecord, ctx?: StageContext) => {
+    const s = assetStage(project, a, ctx);
+    const next = assetNextSteps(project, a, s, ctx);
+    return {
+      stage: s.stage,
+      stageLabel: s.label,
+      stages: s.stages,
+      nextStage: s.next,
+      next,
+      qa: a.qa ? { ...a.qa, current: s.facts.qaCurrent } : undefined,
+    };
+  };
+
+  /** The recipes for an asset (by its kind) or for the project, each with its estimate and whether it would be a task */
+  const recipesView = (assetId?: string) => {
+    const asset = assetId && project.hasAsset(assetId) ? project.asset(assetId) : undefined;
+    if (assetId && !asset) throw new HttpError(404, `No asset ${assetId}`);
+    return {
+      stages: STAGES.map(st => ({ id: st, label: STAGE_LABELS[st] })),
+      perDayUsd: project.config().budgets.perDayUsd ?? null,
+      recipes: RECIPES.filter(r => (asset ? r.kinds?.includes(asset.kind) : true)).map(r => {
+        const defaults = asset ? { assetId: asset.id } : {};
+        let judgement: boolean | null = null;
+        let estimate: { text: string; usd: number | null; basis: string; note: string } | null = null;
+        try {
+          const { args } = parseArgs(r, defaults);
+          judgement = needsJudgement(project, r, args);
+          const e = r.estimate(project, args as never, has);
+          estimate = { text: formatEstimate(e), usd: e.usd, basis: e.basis, note: e.note };
+        } catch {
+          // needs more inputs than the asset gives: the form asks for them
+        }
+        return {
+          id: r.id,
+          title: r.title,
+          description: r.description,
+          kinds: r.kinds,
+          inputs: z.toJSONSchema(r.inputs, { io: 'input', unrepresentable: 'any' }),
+          defaults,
+          judgement,
+          estimate,
+          paid: r.steps(project, (parseArgsSafe(r, defaults) ?? {}) as never).some(st => st.paid),
+        };
+      }),
+    };
+  };
+  const parseArgsSafe = (r: (typeof RECIPES)[number], args: Record<string, unknown>) => {
+    try {
+      return parseArgs(r, args).args;
+    } catch {
+      return undefined;
+    }
+  };
   const estimateOf = (t: Task) => {
     const e = estimateTask(project, has, t);
     return { ...e, text: formatEstimate(e) };
@@ -555,7 +627,68 @@ export async function startWebServer(
           /** queued or claimed: waiting for Claude */
           queued: listTasks(project, { status: ['queued', 'claimed'] }).length,
         },
+        /** recipe runs on the server (Phase 12); the last finished one, for the page's notifications */
+        runs: (() => {
+          const all = db.runs({ limit: 50 });
+          const last = all.find(r => ['done', 'stopped', 'failed', 'interrupted'].includes(r.status));
+          return {
+            running: all.filter(r => r.status === 'running').length,
+            waiting: all.filter(r => r.status === 'waiting').length,
+            last: last ? { id: last.id, recipe: last.recipe, assetId: last.assetId, status: last.status, at: last.updatedAt } : undefined,
+          };
+        })(),
+        reviews: listTasks(project, { status: ['review', 'blocked'] }).map(t => ({ id: t.id, title: t.title, status: t.status, at: t.updatedAt })),
+        config: { budgets: project.config().budgets },
       };
+    }
+
+    if (resource === 'config' && method === 'PATCH') {
+      // the Settings page: budgets only; keys stay in .env
+      const b = BudgetPatch.parse(body);
+      project.updateConfig({ budgets: b.budgets });
+      return { budgets: project.config().budgets };
+    }
+
+    if (resource === 'next' && method === 'GET') {
+      const assetId = query.get('assetId') ?? undefined;
+      if (assetId && !project.hasAsset(assetId)) throw new HttpError(404, `No asset ${assetId}`);
+      return projectNextSteps(project, { assetId });
+    }
+
+    if (resource === 'recipes') {
+      if (!id && method === 'GET') return recipesView(query.get('assetId') ?? undefined);
+      if (id && !sub && method === 'POST') {
+        const b = z.object({ args: z.record(z.string(), z.unknown()).default({}), note: z.string().optional() }).parse(body ?? {});
+        try {
+          const r = await startRecipe(project, providers, id, b.args, { note: b.note });
+          return r.kind === 'task' ? { kind: 'task', task: taskRow(r.task), estimate: { ...r.estimate, text: formatEstimate(r.estimate) } } : r;
+        } catch (e) {
+          if (e instanceof RecipeError || (e instanceof Error && /^No (recipe|asset)/.test(e.message))) throw new HttpError(400, e.message);
+          throw e;
+        }
+      }
+    }
+
+    if (resource === 'runs') {
+      // waiting runs carry on as soon as anyone looks: requests answered here or in a widget, jobs finished
+      await resumeRuns(project, providers).catch(e => log('runs:', e instanceof Error ? e.message : e));
+      if (!id && method === 'GET') return listRuns(project, { assetId: query.get('assetId') ?? undefined, limit: Number(query.get('limit') ?? 30) });
+      const row = id ? db.run(id) : undefined;
+      if (!row) throw new HttpError(404, `No run ${id}`);
+      if (!sub && method === 'GET') return viewRun(project, row);
+      if (sub === 'stop' && method === 'POST') {
+        try {
+          return stopRun(project, id!);
+        } catch (e) {
+          throw new HttpError(400, e instanceof Error ? e.message : String(e));
+        }
+      }
+    }
+
+    if (resource === 'export' && method === 'POST' && !id) {
+      // Ship: every asset's export and the combined content list
+      const r = await exportProject(project);
+      return { exported: r.exported.map(e => e.assetId), skipped: r.skipped, content: project.rel(r.content), items: r.items.length };
     }
 
     if (resource === 'motions') {
@@ -643,7 +776,8 @@ export async function startWebServer(
       return db.ledger({ limit: Number(query.get('limit') ?? 100), sessionId: query.get('session') ?? undefined });
     }
     if (resource === 'history' && method === 'GET') {
-      return project.provenance(query.get('assetId') ?? undefined).slice(-200).reverse().map(e => ({ ...e, request: undefined }));
+      const limit = Math.min(200, Math.max(1, Number(query.get('limit') ?? 200) || 200));
+      return project.provenance(query.get('assetId') ?? undefined).slice(-limit).reverse().map(e => ({ ...e, request: undefined }));
     }
 
     if (resource === 'style' && method === 'GET') return styleView();
@@ -673,9 +807,18 @@ export async function startWebServer(
         }
         return { ...req, candidates, image, mask };
       }
-      if (!sub && method === 'POST') return submitRequest(project, id, body);
+      if (!sub && method === 'POST') {
+        const done = await submitRequest(project, id, body);
+        // a recipe run waiting on this request carries on (Phase 12)
+        resumeRuns(project, providers).catch(e => log('runs:', e instanceof Error ? e.message : e));
+        return done;
+      }
       if (sub === 'preview' && method === 'POST' && req.kind === 'pose') return posePreview(project, req, body);
-      if (sub === 'cancel' && method === 'POST') return { cancelled: cancelRequest(project, id) };
+      if (sub === 'cancel' && method === 'POST') {
+        const cancelled = cancelRequest(project, id);
+        resumeRuns(project, providers).catch(e => log('runs:', e instanceof Error ? e.message : e));
+        return { cancelled };
+      }
     }
 
     if (resource === 'widget') {
@@ -728,7 +871,9 @@ export async function startWebServer(
 
     if (resource === 'assets') {
       if (!id && method === 'GET') {
+        const ctx = stageContext(project);
         return project.listAssets().map(a => ({
+          ...stageView(a, ctx),
           id: a.id,
           kind: a.kind,
           description: a.description,
@@ -748,6 +893,7 @@ export async function startWebServer(
       if (!sub && method === 'GET') {
         return {
           asset: project.asset(id),
+          ...stageView(project.asset(id)),
           pixel: project.isPixelArt(project.asset(id)),
           export: project.exportState(id),
           frames: framesOf(id, 'frames'),
@@ -801,6 +947,44 @@ export async function startWebServer(
         return results.map(r => ({ animation: r.animation, direction: r.direction, frames: r.frames, mirroredFrom: r.mirroredFrom, flags: r.report?.flags }));
       }
       if (sub === 'qa' && method === 'GET') return qaReport(project, id);
+      if (sub === 'qa-task' && method === 'POST') {
+        // QA → task (Phase 12): Fix this beside an issue
+        const issue = z.object({ level: z.enum(['error', 'warn', 'info']).default('warn'), where: z.string(), message: z.string() }).parse(body);
+        return taskRow(await taskFromQaIssue(project, id, issue));
+      }
+      if (sub === 'effects' && method === 'POST' && !parts[3]) {
+        // the Finishing tab (Phase 12): an effect or variant on or off, kept on the record either way, then re-normalised
+        const b = z.object({ index: z.number().int().nonnegative().optional(), variant: z.string().optional(), off: z.boolean() }).parse(body);
+        const asset = project.asset(id);
+        if (b.variant === undefined && (b.index === undefined || !asset.effects[b.index])) throw new HttpError(400, `"${id}" has no effect ${b.index}`);
+        if (b.variant !== undefined && !asset.variants[b.variant]) throw new HttpError(400, `"${id}" has no variant "${b.variant}"`);
+        const r = project.replaceAsset(
+          id,
+          a => {
+            const target = b.variant !== undefined ? a.variants[b.variant] : a.effects[b.index!];
+            if (b.off) target.off = true;
+            else delete target.off;
+          },
+          'web_edit'
+        );
+        if (r.changed.length && Object.keys(project.framesOnDisk(id, 'frames')).length) await normaliseAsset(project, { assetId: id });
+        return { effects: project.asset(id).effects, variants: project.asset(id).variants };
+      }
+      if (sub === 'effects' && parts[3] === 'preview' && method === 'POST') {
+        const b = z.object({ at: z.string().optional(), index: z.number().int().nonnegative().optional(), variant: z.string().optional() }).parse(body);
+        try {
+          const png = await previewEffect(project, id, b);
+          return { image: `data:image/png;base64,${png.toString('base64')}` };
+        } catch (e) {
+          throw new HttpError(400, e instanceof Error ? e.message : String(e));
+        }
+      }
+      if (sub === 'export' && method === 'POST') {
+        const r = await exportAsset(project, id).catch(e => {
+          throw new HttpError(400, e instanceof Error ? e.message : String(e));
+        });
+        return { sheet: project.rel(r.sheet), content: project.rel(r.content), preview: r.preview, warnings: r.warnings, export: project.exportState(id) };
+      }
       if (sub === 'export-preview' && method === 'GET') {
         try {
           return previewBundle(project, project.asset(id));

@@ -68,21 +68,26 @@ Changing geometry re-normalises the frames. If the conversation stopped waiting 
 
 Each game's web app runs at a fixed local address, e.g. `http://127.0.0.1:4903`. "Show me Atelier's web app" (`web_app`) gives you the link.
 
+The header has the sections; [page 15](15-workflow.md) covers them, the stages and the recipe buttons.
+
 | Page | For |
 | --- | --- |
-| Dashboard | Spend this session, today and overall, budget caps, provider balances, jobs, the cost ledger |
-| Inbox | Waiting for you (requests, tasks to review, Claude's questions, including in other games) and what's queued for Claude |
-| Queue | Tasks for Claude: order them, price a batch, copy the prompt for a run |
+| Home | What needs you, the next steps (each with its recipe button), recent work, today's spend |
+| Direction | The style guide, the cameras per kind of asset, the reference library |
+| Production | Every asset on a board by stage, with its next step |
+| Studios | The Model page, Motions and Joints |
+| Work | Waiting for you (requests, tasks to review, Claude's questions, including in other games); the Queue (order tasks, price a batch, copy the prompt for a run); recipe runs |
 | Task | Write and edit a task, read Claude's thread, preview what Claude will see; review the result before and after (slider, onion, side by side) with QA, then accept, reopen (with a note or marks) or reject, which puts the frames back |
-| Assets | Every asset, with "changed since export" marks |
-| Asset | Playback and the review tools above, at any time, not only when asked. **New task** starts a task for what you're looking at. **Pin, Box, Arrow, Mask, Paint** mark up frames for a task. **Edit joints** opens the skeleton editor and the motion keyframes |
-| New asset | Describe an asset: the record is made at once and its drawing queued as a task |
+| Asset | Playback and the review tools above, at any time, not only when asked, with tabs below: Overview, Directions, Animations, Model and rig, Finishing, Export, History. **New task** starts a task for what you're looking at. **Pin, Box, Arrow, Mask, Paint** mark up frames for a task. **Edit joints** opens the skeleton editor and the motion keyframes. **Fix this** beside a QA issue queues a task for it |
+| New asset | Describe an asset: the record is made at once and its drawing queued as a task, or drawn with a recipe |
+| Ship | Each asset's export state, Export per asset or everything at once, and the export preview |
+| Settings | Budgets (the daily cap recipes need), notifications, spend, provider balances, jobs, the cost ledger, and History |
 | Gallery | Picking from variations (`human_pick`) |
 | Mask painter | Painting the area an edit may change (`human_mask`) |
 | Point it out / Look | Marking what Claude asked about (`human_annotate`), or seeing Claude's marks (`annotate_frames`) |
-| Style guide | The palette and references; editing the prompt prefix, negatives and notes. Click a reference to open it full size, with the same zoom and pan as the asset viewer (Esc closes it) |
-| History | Every generation and operation, by asset or kind, with the ids `asset_revert` takes |
-| Export preview | The last export played through `content-manager`, `texture-atlas` and `sprite`, as the game will play it (**Export preview** on an exported asset's page) |
+| Style guide (on Direction) | The palette and references; editing the prompt prefix, negatives and notes. Click a reference to open it full size, with the same zoom and pan as the asset viewer (Esc closes it) |
+| History (on Settings) | Every generation and operation, by asset or kind, with the ids `asset_revert` takes |
+| Export preview (on Ship) | The last export played through `content-manager`, `texture-atlas` and `sprite`, as the game will play it (**Export preview** on an exported asset's page) |
 | Widget preview | `/widgets`: any of Atelier's widgets as Claude Desktop would show it ([page 14](14-widgets.md)) |
 
 With no Claude session running, `atelier web` in the game folder serves it on its own.
@@ -105,7 +110,7 @@ In Claude Desktop's chat the export plays right in the conversation; elsewhere, 
 
 **`export_project`** exports every asset with normalised frames and writes `art/exports/content.json`, every item in one list. Add `onlyApproved: true` to include only approved assets.
 
-**Stale exports:** after an asset changes, `project_status` and the Assets page mark it "changed since export". Export it again.
+**Stale exports:** after an asset changes, `project_status`, Home and the Ship page mark it "changed since export". Export it again (**Export** on Ship, or on the asset's Export tab).
 
 ### Load it in the game
 
