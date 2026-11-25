@@ -38,7 +38,7 @@ The stages count in order: an approved asset whose frames changed after its QA g
 `next_steps` is free. It lists, most pressing first:
 
 - **What waits for you:** picks and reviews, tasks to review, and tasks where Claude asks something.
-- **What's wrong or out of date:** QA older than the frames, each QA error, an export older than the asset, a model with no fit or a poor one (below 85% overlap), a fitted camera far from the asset's own, a direction one animation lacks that others have, and a loop drawn from a motion whose seam jumps more than 1.5 steps.
+- **What's wrong or out of date:** QA older than the frames, each QA error, an export older than the asset, a model with no fit or a poor one (below 85% overlap), a fitted camera far from the asset's own, a still the direction audit found drawn as another direction (more than 22.5° off), a direction one animation lacks that others have, and a loop drawn from a motion whose seam jumps more than 1.5 steps.
 - **The way forward:** what takes each asset to its next stage, such as drawing its still, its other directions, a model, an animation, a QA check, your approval, an export. While a request or a recipe run for an asset is under way, its way forward waits.
 
 Each line names the recipe or the web app page that deals with it. `project_status` shows the first ten.
@@ -51,7 +51,7 @@ Each line names the recipe or the web app page that deals with it. `project_stat
 | `new-character` | The stand still from the concept or references, every direction, then your review | A task for Claude |
 | `add-animation` | A new animation in every drawn direction. With a rig: the seam checked, the motion played on the character's own model as Ludo's guide, small heads and seams redrawn (`qa` retries), then normalise and QA | A task for Claude |
 | `fix-loop` | Keeps one whole cycle of a looping motion and spreads what's left of the seam across it. With `redraw`, also redraws what was drawn from it | On the server (free); with `redraw`, a task |
-| `vehicle-directions` | Every direction rendered from the asset's model at its camera, then normalised and QA'd | On the server when the model fits its still at 85% or more and the output isn't a redraw (free); otherwise a task |
+| `vehicle-directions` | The stills audited against the model (where each was really drawn), then every direction rendered from the model at its camera, normalised and QA'd. Without a model, the task makes one (a tournament, if it's worth it) | On the server when the model fits its still at 85% or more and the output isn't a redraw (free); otherwise a task |
 | `audit-asset` | QA (with the mirror check), the export's state, and the next steps | On the server (free) |
 | `what-next` | The project's next steps | On the server (free) |
 | `kit-add-part` | A new part for a character kit: painted through its slot's masks on the bare head in each direction, cut, then swept ([page 16](16-character-kits.md)) | On the server (paid: needs a daily cap) |

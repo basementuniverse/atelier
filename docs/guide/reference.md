@@ -9,7 +9,7 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `project_init` | Creates `art/` | `render`, `projection`, `mirror` |
 | `project_status` | Config, style summary, assets with their stages, pending jobs, keys, web app URL, the first ten next steps. Over 25 assets they're counted by kind and stage | `compact` (`true` always counts, `false` always lists) |
 | `next_steps` | What to do next (free): what waits for you, what's wrong or out of date, each asset's way to its next stage, each with its recipe or web app page | `assetId`, `limit` |
-| `project_config_update` | Edits `art/atelier.json` | `patch`: `budgets`, `export`, `defaults.mirror`, `web` |
+| `project_config_update` | Edits `art/atelier.json` | `patch`: `budgets`, `export`, `defaults.mirror`, `web`, `render` (`engine`: `builtin` \| `blender`, `blender` (its path), `samples`) |
 | `style_guide_get` / `style_guide_update` | Reads / edits the style guide | `patch`: `promptPrefix`, `negative`, `palette`, `resolution`, `references`, `providerStyle` (incl. `fal.model`), `views` (`default` and `byKind.<kind>`: `pitch`, `mode`, `fov`, `directions`; `view` is the same as `views.default`) |
 | `style_guide_derive` | Measures reference images and applies the palette, references and scaling; Claude then writes the wording from the images. Proposes each kind's camera pitch from fitted models | `files`, `maxColors`, `name`, `dryRun` |
 | `palette_extract` | Builds a palette from an asset or image files | `assetId` or `files`, `maxColors`, `apply` |
@@ -37,8 +37,8 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `generate_image` | One still (prop, icon, tile, one direction) | `prompt`, `animation`, `direction`, `transparent`, `seed`, `references`, `styleReferences` |
 | `generate_variations` | 2–8 candidates for one still | `n`, `prompt`, `direction`, `references`, `styleReferences` |
 | `candidate_select` | Promotes a candidate into `raw/` | `index`, `genId` |
-| `generate_rotation` | Turns one still into the other directions. `method: 'proxy'` renders them from a 3D model (Ludo). `method: 'model'` renders the asset's own model at the game's camera, in any number of directions, free unless redrawn | `from`, `animation`, `directions`, `method`, `proxy` (`model`, `style`, `styleParams`, `perspective`, `image`, `backImage`, `redraw`, `rebuild`, `preview`), `directionPreset` (`compass-16`, `yaw-32`), `model` (`output`: `direct` \| `pixel` \| `redraw`, `scale`, `supersample`, `styleImage`; `rig`, `motion` or `clip` and `at` render the rigged model, at rest or posed) |
-| `generate_model` | A 3D model (GLB) of an asset from its still: fal (TRELLIS.2, Hunyuan3D, SAM 3D, or multi-view Hunyuan3D and TRELLIS) or Ludo (`prop`, `hero`). Warns when a character comes back flat from the side | `from`, `animation`, `image`, `backImage`, `sideImage`, `views: 'auto'` (the asset's own n and w stills), `seed`, `provider`, `model` |
+| `generate_rotation` | Turns one still into the other directions. `method: 'proxy'` renders them from a 3D model (Ludo). `method: 'model'` renders the asset's own model at the game's camera, in any number of directions, free unless redrawn | `from`, `animation`, `directions`, `method`, `proxy` (`model`, `style`, `styleParams`, `perspective`, `image`, `backImage`, `redraw`, `rebuild`, `preview`), `directionPreset` (`compass-16`, `yaw-32`), `model` (`output`: `direct` \| `pixel` \| `redraw`, `scale`, `supersample`, `styleImage`, `perImage` (redraws to a call), `pixel` (`local` \| `pixellab`), `engine` (`builtin` \| `blender`); `rig`, `motion` or `clip` and `at` render the rigged model, at rest or posed). Each model render also writes its shadow, for `drop_shadow { shape: 'model' }` |
+| `generate_model` | A 3D model (GLB) of an asset from its still: fal (TRELLIS.2, Hunyuan3D, SAM 3D, Tripo, or multi-view Hunyuan3D and TRELLIS) or Ludo (`prop`, `hero`, rigged with `rig`). Warns when a character comes back flat from the side. `candidates` runs a tournament: a model per entrant, scored against every still, the best kept | `from`, `animation`, `image`, `backImage`, `sideImage`, `views: 'auto'` (the asset's own n and w stills), `sheet` (`ref:` a model sheet), `acceptSheet`, `seed`, `provider`, `model`, `rig`, `candidates` (`'default'` or `[{ provider, model, seed?, views?, sheet?, rig? }]`) |
 | `animate_from_prompt` | Animates a character or still | `animation`, `action` or `template`, `frames`, `fps`, `mode`, `directions` |
 | `animate_from_keyframes` | Interpolates between up to 3 key poses (Ludo) | `animation`, `direction`, `initial`, `middle`, `final` |
 | `animate_transfer_motion` | Puts a named motion, a video's, or a 3D motion on a character (Ludo). A 3D motion is played by the character's own rigged model if it has one, else a mannequin; Ludo is told the guide's length, checked against what its model takes (hydra 3–5 s) before sending; `qa` redraws small heads and jumpy seams with a prompt saying what to keep | `animation`, `preset`, `video` or `motion`, `videoFormat`, `directions`, `frames`, `duration`, `fps`, `mode`, `prompt`, `model`, `fitDuration`, `confirmTypicalBody`, `acceptSeam`, `qa` (`minHeadRatio`, `maxSeam`, `retries`), `sheet` |
@@ -88,7 +88,7 @@ See [3D motions](12-motions.md).
 | `rig_model` | Rigs the asset's model (paid: Ludo 1 credit, or Meshy on fal about $0.20), and measures the rig's own front | `type` (`humanoid`, `quadruped`, `other`), `provider` (`ludo` \| `fal`) |
 | `model_clip` | Adds a motion made for the rig (paid, Ludo): a preset, or candidates from a prompt | `preset` or `prompt`, `name`, `mirror`, `inPlace`, `variants`, `loop` |
 | `animate_from_model` | Plays a library motion or a clip on the rig, per direction; `frames: 1` renders a still (rest pose, or posed `at`) | `motion` or `clip`, `animation`, `directions` (a list or a preset), `output` (`direct`, `pixel`, `video`, `keypoints`), `frames`, `at`, `fps`; video: `prompt`, `fromAnimation`, `duration`, `fitDuration`, `model`, `qa` (`minHeadRatio`, `maxSeam`, `retries`); `acceptSeam`, `sheet` |
-| `model_texture_edit` | Recolours part of the model's texture, in the model and its rig, by colour range (free) | `select` (`hue`, `saturation`, `value`), `to` or `sample`, `grow`, `dryRun` |
+| `model_texture_edit` | Recolours part of the model's texture, in the model and its rig, by colour range (free) | `select` (`hue`, `saturation`, `value`), `to` or `sample`, `grow`, `dryRun`. On the Model page's Texture tab: painted areas, a colour picked on the model, or the still's own colours |
 | `model_share` | Gives an asset another asset's model, rig and clips, front and fit included (free) | `from`, `to` |
 
 `render_model` takes `motion` or `clip` and `at` (0–1) to show the rig posed. The rig is turned by its own front (`model.rig.front`), not the model's. See [Animated 3D characters](13-animated-models.md). `animate_from_skeleton`, `skeleton_render_guides`, `animate_transfer_motion` and `export_cutout` take 3D motions too.
@@ -109,7 +109,7 @@ Art direction for other assets, never exported. See [Reference images](10-refere
 | --- | --- | --- |
 | `reference_create` | A reference from images (free); `split` cuts a sheet into its figures | `id`, `description`, `images`, `labels`, `split`, `append` |
 | `reference_extract` | Cuts things out of an image into a reference, by boxes, a mask or a task's marks. Free, unless `cleanup` is `background` or `redraw` | `assetId`, `id`, `description`, `image`, `regions`, `mask`, `taskId`, `marks`, `padding`, `cleanup`, `append` |
-| `reference_generate` | Draws variations, a turnaround, poses or anything else from references (paid: PixelLab or OpenAI) | `id`, `from`, `mode` (`variations` \| `turnaround` \| `poses` \| `custom`), `items`, `count`, `directions`, `layout` (`separate` \| `sheet`), `description`, `prompt`, `append` |
+| `reference_generate` | Draws variations, a turnaround, poses or anything else from references (paid: PixelLab or OpenAI) | `id`, `from`, `mode` (`variations` \| `turnaround` \| `poses` \| `custom` \| `model-sheet`: front, side and back, level, for image → 3D, checked), `items`, `count`, `directions`, `layout` (`separate` \| `sheet`), `description`, `prompt`, `append` |
 | `reference_list` | Every reference and mockup, with its `ref:` names and the assets drawn from it (free) | |
 
 ## Processing and QA (free)
@@ -131,7 +131,7 @@ Art direction for other assets, never exported. See [Reference images](10-refere
 | Tool | Does | Key parameters |
 | --- | --- | --- |
 | `outline` | An outline (bake or variant) | `width`, `colour`, `corners`, `inner`, `as`, `name` |
-| `drop_shadow` | A ground ellipse or offset shadow | `shape`, `opacity`, `width`, `height`, `offset` |
+| `drop_shadow` | A ground ellipse, an offset shadow, or the shadow the asset's 3D model casts (`model`) | `shape` (`ellipse` \| `offset` \| `model`), `opacity`, `width`, `height`, `offset` |
 | `hit_flash` | `<anim>-hit` variants | `colour`, `strength`, `animations` |
 | `silhouette` | `<anim>-silhouette` variants | `colour`, `opacity` |
 | `palette_swap` | A recolour (new asset, bake or variant) | `map`, `tolerance`, `hue`, `saturation`, `lightness`, `as`, `newId` |
@@ -146,6 +146,8 @@ All effect tools take `remove: true` to undo.
 | Tool | Does | Key parameters |
 | --- | --- | --- |
 | `model_fit_view` | Finds the pitch, turn, scale and offset the still was drawn at, by overlap; sets the model's front unless set by hand, and lifts a texture that renders darker than the still (`model.colour.gamma`). With a front set by hand, searches ±30° round it, then the whole turn if that overlaps under 50%; says when the pitch is far from the asset's camera | `direction`, `animation`, `frame`, `pitch` (fix it), `keepFront` |
+| `direction_audit` | The yaw and pitch each drawn still was really drawn at, against the model (`drawnAt`), with each still beside the model at that angle; without a model, the stills and a rubric to judge by eye | `animation`, `directions`, `record` (what you saw, without a model), `rename` (`from`, `to`), `keepAsReference`, `referenceId` |
+| `model_score` | Scores the model against every still at the angle it was drawn: overlap, colour, flatness; the report card | `tournament` (its models), `all` (the history too), `pick` (keep the best) |
 | `render_model` | The model from any view, as images, without writing frames | `direction` or `yaw`, `pitch`, `mode`, `fov`, `passes` (`colour`, `lit`, `depth`, `normals`, `mask` (white on black), `parts`), `size`, `supersample` |
 
 `generate_model` (paid) is under Generating; `generate_rotation { method: 'model' }` writes the frames.
@@ -270,7 +272,7 @@ atelier balance [provider] [--json]
 ## Files
 
 ```
-art/atelier.json                      settings: export, budgets, defaults, tasks, web
+art/atelier.json                      settings: export, budgets, defaults, tasks, web, render
 art/style/style-guide.json            the look
 art/style/refs/                       reference images and mockups (convention)
 art/style/palette.hex, palette.png    palette (from palette_extract)
@@ -283,6 +285,7 @@ art/assets/<id>/candidates/<genId>/   variations
 art/assets/<id>/layers/<genId>/       decompose_layers output
 art/assets/<id>/depth/                normal_map depth, kept by frame hash
 art/assets/<id>/models/               3D models: generate_model's GLBs, the box editor's, rig-<gen>.glb (rig_model) and clips/ (model_clip)
+art/assets/<id>/shadow/<anim>/<dir>/  the model's shadow beside each render (drop_shadow { shape: 'model' })
 art/motions/<id>.json                 3D motions this game uses (copied from the library when first used)
 ~/.local/share/atelier/library/motions/  the motion library shared by every game ($ATELIER_LIBRARY_DIR)
 art/assets/<id>/masks/                masks from the mask painter

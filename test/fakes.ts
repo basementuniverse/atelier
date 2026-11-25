@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import { LudoClient } from '../src/providers/ludo.js';
 import { PixelLabClient } from '../src/providers/pixellab.js';
 import { OpenAIClient } from '../src/providers/openai.js';
@@ -34,8 +35,10 @@ export function fakeLudo(
     stillHeights?: Record<string, number>;
     /** previews fail with this HTTP status */
     failPreview?: number;
-    /** rigModel returns this GLB; animate3DModel(Preset) these clips */
+    /** rigModel (and create3DModel with rig: true) returns this GLB; animate3DModel(Preset) these clips */
     rigGlb?: Buffer;
+    /** create3DModel returns this GLB */
+    modelGlb?: Buffer;
     clipGlbs?: Buffer[];
     /** the first N transfer-motion results end on a frame far from their first: a loop that jumps at its seam */
     seamJumps?: number;
@@ -98,11 +101,12 @@ export function fakeLudo(
     }
     if (path === '/assets/3d-model') {
       if (body.model === 'hero' && body.back_image) return json(400, { message: 'hero takes the front image only' });
-      const glb = Buffer.from('glTF fake model');
+      // rig: true (Phase 14) comes back rigged, for a credit more
+      const glb = body.rig ? (opts.rigGlb ?? Buffer.from('glTF fake rig')) : (opts.modelGlb ?? Buffer.from('glTF fake model'));
       return queue(
         'create3DModel',
-        { model_url: serve(`model-${n}.glb`, glb), snapshots: [serve(`shot-${n}.png`, await figurePng({ size: 64, canvas: size }))] },
-        body.model === 'hero' ? 15 : 4,
+        { model_url: serve(`model-${n}.glb`, glb), snapshots: [serve(`shot-${n}.png`, await figurePng({ size: 64, canvas: size }))], ...(body.rig ? { rigged: true } : {}) },
+        (body.model === 'hero' ? 15 : 4) + (body.rig ? 1 : 0),
         opts.failModel
       );
     }
@@ -299,6 +303,11 @@ export function fakeReplicate(opts: { layerScale?: number; layers?: (w: number, 
           grey.data.set([v, v, v, 255], i * 4);
         }
         output = { color_depth: serve(`${id}-colour.png`, await figurePng({ size: 8 })), grey_depth: serve(`${id}-grey.png`, await encode(grey)) };
+      } else if (model.startsWith('qwen/qwen-image-edit')) {
+        // Qwen draws opaque: the figure on the white it was asked for, at the first image's size
+        const first = await decode(Buffer.from(String(body.input.image[0]).split(',')[1], 'base64'));
+        const fig = await figurePng({ size: Math.round(first.height * 0.6), canvas: first.width });
+        output = [serve(`${id}-edit.png`, await sharp(fig).resize(first.width, first.height, { fit: 'contain', background: '#ffffff' }).flatten({ background: '#ffffff' }).png().toBuffer())];
       } else if (model === 'qwen/qwen-image-layered') {
         const k = opts.layerScale ?? 1;
         const layers = await (opts.layers ?? fakeLayers)(img.width * k, img.height * k);

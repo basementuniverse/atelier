@@ -524,7 +524,7 @@ export async function extractReference(project: Project, providers: Providers, o
 // reference_generate
 // -----------------------------------------------------------------------------
 
-export type ReferenceMode = 'variations' | 'turnaround' | 'poses' | 'custom';
+export type ReferenceMode = 'variations' | 'turnaround' | 'poses' | 'custom' | 'model-sheet';
 
 export type GenerateReferenceOptions = {
   /** the reference to make (or add to, with append) */
@@ -558,7 +558,7 @@ export type GenerateReferenceOptions = {
 export type ReferencePlanItem = { label: string; prompt: string };
 
 /** What each image should show, and its label */
-export function referencePlan(mode: ReferenceMode, subject: string, sources: number, opts: Pick<GenerateReferenceOptions, 'items' | 'count' | 'directions'>): ReferencePlanItem[] {
+export function referencePlan(mode: ReferenceMode, subject: string, sources: number, opts: Pick<GenerateReferenceOptions, 'items' | 'count' | 'directions'> & { character?: boolean }): ReferencePlanItem[] {
   const them = sources > 1 ? 'the input images' : 'the input image';
   const keep = 'keeping its design, outfit, colours and proportions exactly';
   switch (mode) {
@@ -577,6 +577,16 @@ export function referencePlan(mode: ReferenceMode, subject: string, sources: num
     case 'poses':
       if (!opts.items?.length) throw new Error('mode "poses" needs items: the poses, e.g. ["running", "swinging a sword", "crouching"]');
       return opts.items.map((pose, i) => ({ label: slugLabel(pose, `pose-${i + 1}`), prompt: `${subject}: the same character as in ${them}, ${pose}, full body, ${keep}` }));
+    case 'model-sheet': {
+      // Phase 14: what image-to-3D wants: level, orthographic, flat light, one scale and ground line
+      const level = 'seen exactly level (the camera at mid-height, no view from above or below), orthographic with no perspective, flat even lighting with no cast shadows, full figure, nothing cut off, on a plain background';
+      const pose = opts.character ? ', standing in an A-pose (arms held a little away from the body, legs slightly apart)' : '';
+      return [
+        { label: 'front', prompt: `${subject}: the same ${opts.character ? 'character' : 'object'} as in ${them}, from the front${pose}, ${level}, ${keep}` },
+        { label: 'side', prompt: `${subject}: the same ${opts.character ? 'character' : 'object'} as in ${them}, from its left side (facing left)${pose}, ${level}, ${keep}` },
+        { label: 'back', prompt: `${subject}: the same ${opts.character ? 'character' : 'object'} as in ${them}, from behind${pose}, ${level}, ${keep}` },
+      ];
+    }
     case 'custom':
       if (!opts.items?.length) throw new Error('mode "custom" needs items: what each image shows');
       return opts.items.map((item, i) => ({ label: slugLabel(item, `image-${i + 1}`), prompt: `${subject}: ${item}, keeping the design of ${them}` }));
@@ -602,8 +612,9 @@ export async function generateReference(project: Project, providers: Providers, 
   const sources = readLabelledRefs(project, sourceAsset ?? ({ id: '' } as AssetRecord), specs);
   if (!sources.length) throw new Error(`Nothing to draw from in ${opts.from.join(', ')}`);
   const references = sources.slice(0, 4).map(s => s.png);
-  const plan = referencePlan(opts.mode, subject, references.length, opts);
-  const layout = opts.layout ?? 'separate';
+  const plan = referencePlan(opts.mode, subject, references.length, { ...opts, character: sourceAsset?.kind === 'character' });
+  // a model sheet's views share one scale and ground line only when drawn on one image
+  const layout = opts.layout ?? (opts.mode === 'model-sheet' ? 'sheet' : 'separate');
   const provider = providers.choose(project, 'image', opts.provider, n => n !== 'ludo');
   const description = opts.description ?? `${opts.mode} of ${sourceAsset?.id ?? 'a reference'}: ${subject}`;
   const { asset, created } = targetReference(project, opts.id, description, opts.append, { made: 'generate', mode: opts.mode, from: { sources: specs } });
@@ -667,4 +678,51 @@ export async function generateReference(project: Project, providers: Providers, 
 export async function referenceFromCrop(project: Project, id: string, description: string, crop: Rgba, from: string): Promise<void> {
   newReferenceAsset(project, id, description, { made: 'extract', from: { sources: [from] } });
   await placeReference(project, id, { labels: ['1'] }, [await encode(crop)]);
+}
+
+// -----------------------------------------------------------------------------
+// Model sheets (Phase 14)
+// -----------------------------------------------------------------------------
+
+export type SheetCheck = { ok: boolean; warnings: string[]; heights: Record<string, number>; widths: Record<string, number> };
+
+/**
+ * Before a model sheet goes to image-to-3D: its front, side and back are the
+ * same height (one scale), and the side is a plausible depth for the front
+ * (between a sixth and six times its width).
+ */
+export function checkModelSheet(images: { label: string; img: Rgba }[]): SheetCheck {
+  const heights: Record<string, number> = {}, widths: Record<string, number> = {};
+  const warnings: string[] = [];
+  for (const { label, img } of images) {
+    const box = alphaBBox(img, 127);
+    if (!box) continue;
+    heights[label] = box.bottom - box.top + 1;
+    widths[label] = box.right - box.left + 1;
+  }
+  for (const l of ['front', 'side', 'back']) if (!(l in heights)) warnings.push(`the sheet has no "${l}" view (labels: ${images.map(i => i.label).join(', ')})`);
+  const hs = Object.values(heights);
+  if (hs.length > 1) {
+    const spread = (Math.max(...hs) - Math.min(...hs)) / Math.max(...hs);
+    if (spread > 0.06) warnings.push(`the views aren't one height (${Object.entries(heights).map(([l, h]) => `${l} ${h}`).join(', ')} px; ${Math.round(spread * 100)}% apart): drawn at different scales, a model can't agree with all of them`);
+  }
+  if (widths.front && widths.side) {
+    const r = widths.side / widths.front;
+    if (r < 1 / 6 || r > 6) warnings.push(`the side is ${r.toFixed(2)}× the front's width: one of them isn't the view it's labelled`);
+  }
+  return { ok: !warnings.length, warnings, heights, widths };
+}
+
+/** A model sheet's views by label, checked */
+export async function sheetViews(project: Project, spec: string, accept?: boolean): Promise<{ front: Buffer; side?: Buffer; back?: Buffer; warnings: string[] }> {
+  const ref = spec.startsWith('ref:') ? spec : `ref:${spec}`;
+  const images = resolveRef(project, ref);
+  const decoded = await Promise.all(images.map(async i => ({ label: i.label, img: await decode(i.file), file: i.file })));
+  const check = checkModelSheet(decoded);
+  if (!check.ok && !accept) throw new Error(`The model sheet ${ref} fails its checks: ${check.warnings.join('; ')}. Draw it again (reference_generate { mode: 'model-sheet' }), fix its labels, or pass acceptSheet.`);
+  const by = (l: string) => decoded.find(d => d.label === l);
+  const front = by('front');
+  if (!front) throw new Error(`${ref} has no "front" image`);
+  const read = (l: string) => (by(l) ? fs.readFileSync(by(l)!.file) : undefined);
+  return { front: fs.readFileSync(front.file), side: read('side'), back: read('back'), warnings: check.ok ? [] : check.warnings.map(w => `model sheet: ${w}`) };
 }

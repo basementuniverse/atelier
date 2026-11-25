@@ -105,12 +105,16 @@ export async function applyAssetEffects(project: Project, assetId: string, anima
       const base = files.map(f => fs.readFileSync(f));
       project.writeFrames(asset.id, 'base', anim, dir, base);
       const decoded = await Promise.all(base.map(b => decode(b)));
+      // the model's shadow, rendered with the frames (drop_shadow { shape: 'model' })
+      const modelShadow = shadows.some(e => e.type === 'drop_shadow' && e.shape === 'model') ? await shadowFrames(project, asset, anim, dir, decoded.length) : undefined;
+      if (modelShadow && !modelShadow.some(Boolean)) warn(`${anim}/${dir}`, `no model shadow: render ${dir} from the model (generate_rotation { method: 'model' }) to have one`);
+      const at = (i: number): EffectContext => (modelShadow?.[i] ? { ...ctx, shadow: modelShadow[i] } : ctx);
 
       if (on.effects.length) {
         let clipped = 0;
         const out: Buffer[] = [];
-        for (const img of decoded) {
-          const r = applyEffects(img, on.effects, ctx);
+        for (const [i, img] of decoded.entries()) {
+          const r = applyEffects(img, on.effects, at(i));
           clipped += r.clipped;
           out.push(await encode(r.img));
         }
@@ -124,10 +128,10 @@ export async function applyAssetEffects(project: Project, assetId: string, anima
         const withShadow = v.shadow ?? v.effect.type !== 'silhouette';
         let clipped = 0;
         const out: Buffer[] = [];
-        for (const img of decoded) {
+        for (const [i, img] of decoded.entries()) {
           const p = applyEffects(img, pre, ctx);
           const e = applyEffect(p.img, v.effect, ctx);
-          const s = withShadow ? applyEffects(e.img, shadows, ctx) : { img: e.img, clipped: 0 };
+          const s = withShadow ? applyEffects(e.img, shadows, at(i)) : { img: e.img, clipped: 0 };
           clipped += p.clipped + e.clipped + s.clipped;
           out.push(await encode(s.img));
         }
@@ -155,6 +159,33 @@ export async function applyAssetEffects(project: Project, assetId: string, anima
   }
   if (!hasEffects(asset)) fs.rmSync(path.join(project.assetDir(asset.id), 'base'), { recursive: true, force: true });
   return result;
+}
+
+/**
+ * The model's shadow for each frame of a set, at the canvas size: rendered
+ * beside the frames at the working scale (shadow/), scaled as normalise scales
+ * model renders (a flipped direction has its own; failing that its source's, flipped). An animation with no shadow
+ * of its own uses its direction's from the default animation (an object's
+ * still); a frame past the last shadow uses the last.
+ */
+async function shadowFrames(project: Project, asset: AssetRecord, animation: string, direction: string, count: number): Promise<(Rgba | undefined)[]> {
+  // its own when it has one (a flipped direction's shadow still falls away from the light), else its source's flipped
+  const own = (d: string) => {
+    const files = project.listFrameFiles(asset.id, 'shadow', animation, d);
+    return files.length ? files : project.listFrameFiles(asset.id, 'shadow', asset.defaultAnimation ?? 'stand', d);
+  };
+  let files = own(direction);
+  const from = files.length ? undefined : asset.mirror[direction];
+  if (from) files = own(from);
+  if (!files.length) return Array(count).fill(undefined);
+  const pixel = project.isPixelArt(asset);
+  const scaled = await Promise.all(
+    files.map(async f => {
+      const img = await decode(await sharp(f).resize(asset.canvas.width, asset.canvas.height, { fit: 'fill', kernel: pixel ? 'nearest' : 'lanczos3' }).png().toBuffer());
+      return from ? flipAroundColumn(img, asset.pivot.x) : img;
+    })
+  );
+  return Array.from({ length: count }, (_, i) => scaled[Math.min(i, scaled.length - 1)]);
 }
 
 // -----------------------------------------------------------------------------

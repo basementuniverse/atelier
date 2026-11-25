@@ -618,36 +618,52 @@ export async function importRig(project: Project, provider: Provider, assetId: s
   fs.mkdirSync(dir, { recursive: true });
   const rel = `models/rig-${op.id}.glb`;
   fs.writeFileSync(path.join(project.assetDir(assetId), rel), glb);
-  const L = await loadRigFile(path.join(project.assetDir(assetId), rel));
-  const warnings: string[] = [];
   const type = op.rig?.type ?? 'humanoid';
-  if (type === 'humanoid' && !L.humanoid) warnings.push(`${op.id}: the rig's bones weren't all recognised as a humanoid's (${REQUIRED.filter(b => L.map[b] === undefined).join(', ')} missing), so library motions can't play on it; its clips can.`);
-  if (!L.rig.skins.length) warnings.push(`${op.id}: the GLB came back with no skin: nothing will move.`);
   const asset = project.asset(assetId);
   const record = modelOf(project, asset)!;
-  const bones = Object.fromEntries(Object.entries(L.map).map(([b, n]) => [b, L.rig.nodes[n].name]));
-  // the rigged mesh faces its own way: measured now, so its sheet and every render face s
-  const front = await measureRigFront(project, asset, record, L);
-  if (front.yaw !== record.front.yaw) warnings.push(`${op.id}: the rigged mesh faces another way from the model (its front ${front.yaw}°, measured from its ${front.how === 'skeleton' ? 'skeleton' : 'silhouette'}; the model's ${record.front.yaw}°): each is turned by its own front. If the rig sheet faces the wrong way, set model.rig.front { yaw, source: 'human' } with asset_update.`);
+  const { rig, warnings } = await rigRecordFor(project, asset, record, rel, { genId: op.id, type, source: `${provider.name}:${provider instanceof FalClient ? 'meshy' : type === 'humanoid' ? 'humanoid_template' : 'general'}` });
   project.saveAsset({
     ...asset,
-    model: {
-      ...record,
-      rig: {
-        file: rel,
-        source: `${provider.name}:${provider instanceof FalClient ? 'meshy' : type === 'humanoid' ? 'humanoid_template' : 'general'}`,
-        type,
-        genId: op.id,
-        humanoid: L.humanoid,
-        bones,
-        joints: jointNodes(L.rig).length,
-        front: { yaw: front.yaw, source: 'measured', ...(front.how === 'silhouette' ? { against: record.front.yaw } : {}) },
-        clips: [],
-      },
-    },
+    model: { ...record, rig },
     ...(record.rig ? { modelHistory: archiveModel(asset, record) } : {}),
   });
   return warnings;
+}
+
+/**
+ * A rig's record from its GLB: its bones mapped to VRM's, and its own front
+ * measured. rig_model's import, and a model that came back rigged (Ludo's
+ * create3DModel { rig: true }, Phase 14), both make one.
+ */
+export async function rigRecordFor(
+  project: Project,
+  asset: AssetRecord,
+  record: ModelRecord,
+  rel: string,
+  opts: { genId: string; type: RigType; source: string }
+): Promise<{ rig: NonNullable<ModelRecord['rig']>; warnings: string[] }> {
+  const L = await loadRigFile(path.join(project.assetDir(asset.id), rel));
+  const warnings: string[] = [];
+  if (opts.type === 'humanoid' && !L.humanoid) warnings.push(`${opts.genId}: the rig's bones weren't all recognised as a humanoid's (${REQUIRED.filter(b => L.map[b] === undefined).join(', ')} missing), so library motions can't play on it; its clips can.`);
+  if (!L.rig.skins.length) warnings.push(`${opts.genId}: the GLB came back with no skin: nothing will move.`);
+  const bones = Object.fromEntries(Object.entries(L.map).map(([b, n]) => [b, L.rig.nodes[n].name]));
+  // the rigged mesh faces its own way: measured now, so its sheet and every render face s
+  const front = await measureRigFront(project, asset, record, L);
+  if (front.yaw !== record.front.yaw) warnings.push(`${opts.genId}: the rigged mesh faces another way from the model (its front ${front.yaw}°, measured from its ${front.how === 'skeleton' ? 'skeleton' : 'silhouette'}; the model's ${record.front.yaw}°): each is turned by its own front. If the rig sheet faces the wrong way, set model.rig.front { yaw, source: 'human' } with asset_update.`);
+  return {
+    rig: {
+      file: rel,
+      source: opts.source,
+      type: opts.type,
+      genId: opts.genId,
+      humanoid: L.humanoid,
+      bones,
+      joints: jointNodes(L.rig).length,
+      front: { yaw: front.yaw, source: 'measured', ...(front.how === 'silhouette' ? { against: record.front.yaw } : {}) },
+      clips: [],
+    },
+    warnings,
+  };
 }
 
 

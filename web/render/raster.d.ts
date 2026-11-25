@@ -13,12 +13,15 @@ export type RenderOptions = {
   model?: ArrayLike<number>;
   supersample?: number;
   light?: { direction?: number[]; ambient?: number };
+  /** also return each pixel's texture coordinates (Phase 14: painting a render onto the texture) */
+  uvs?: boolean;
 };
 
-export type RenderResult = Partial<Record<Pass, PassImage>> & { partIds?: Int32Array };
+/** uvs: u, v per pixel, NaN off the model */
+export type RenderResult = Partial<Record<Pass, PassImage>> & { partIds?: Int32Array; uvs?: Float32Array };
 
 export declare function partColour(i: number): [number, number, number];
 export declare function frontMatrix(yaw?: number): Float64Array;
 export declare function render(scene: Pick<Scene, 'meshes'>, camera: Camera, opts?: RenderOptions): RenderResult;
 export declare function scenePoints(scene: Pick<Scene, 'meshes'>, model?: ArrayLike<number>): Float64Array;
-export declare function groundScene(scene: Pick<Scene, 'meshes'> & { bounds?: Scene['bounds'] }): { radius: number; size: number[] };
+export declare function groundScene(scene: Pick<Scene, 'meshes'> & { bounds?: Scene['bounds']; offset?: number[] }): { radius: number; size: number[] };

@@ -22,6 +22,8 @@ Last updated: 25 Nov 2026 (Phase 12), from the QA rounds of 28–29 Oct, 1 Nov a
 | Anything, through Hunyuan3D v2 | Its input is flattened onto white now | It refused a transparent still with a 422 (IndexError). If it refuses, pass another `seed` or switch generator. |
 
 - After `rig_model`, check the rig's front separately from the model's (`model.rig.front`). Ludo's rigging step returns the mesh already turned to face +Z.
+- **Audit the stills before trusting their names** (`direction_audit`, free, seconds). The Recycling Centre's car `s` still was drawn at −38° (really `sw`) and its `n` at 92° (really `e`), each at its own pitch (14° and 35° down): a model fitted to "`s`" alone would have been turned 38° wrong. Score a model against every still (`model_score`), not one.
+- **Blender and the built-in renderer agree** to 0.999 IoU on the car, so fits and scores (always built-in) hold for Blender renders. Blender's shadows need the world light off in the shadow pass: on, the sky's light blocked near the model greys the whole ground.
 
 ## Animation through Ludo
 

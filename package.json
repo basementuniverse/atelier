@@ -10,6 +10,7 @@
   "files": [
     "dist",
     "web",
+    "scripts/blender-render.py",
     "docs/playbook.md"
   ],
   "engines": {

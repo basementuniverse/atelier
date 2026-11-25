@@ -73,6 +73,7 @@ function sample(tex, u, v, out) {
  * @param {ArrayLike<number>} [opts.model] a matrix applied to the scene first (frontMatrix)
  * @param {number} [opts.supersample] samples per pixel along each axis (default 1)
  * @param {{ direction?: number[], ambient?: number }} [opts.light] camera space, pointing at the light
+ * @param {boolean} [opts.uvs] also return out.uvs: each pixel's texture coordinates
  */
 export function render(scene, camera, opts = {}) {
   const passes = opts.passes ?? ['colour'];
@@ -294,6 +295,25 @@ export function render(scene, camera, opts = {}) {
     }
     out.partIds = partIds;
   }
+  if (opts.uvs) {
+    // texture coordinates at each pixel's centre sample (NaN off the model or where a mesh has none): painting on a render lands on texels
+    const uvs = new Float32Array(w * h * 2).fill(NaN);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * ss + (ss >> 1)) * W + x * ss + (ss >> 1);
+        const t = triOf[i];
+        if (t < 0) continue;
+        const mesh = prepared[meshOf[i]].mesh;
+        const uv = mesh.uvs;
+        if (!uv) continue;
+        const a = mesh.indices[t], b = mesh.indices[t + 1], c = mesh.indices[t + 2];
+        const k1 = b1buf[i], k2 = b2buf[i], k0 = 1 - k1 - k2;
+        uvs[(y * w + x) * 2] = uv[a * 2] * k0 + uv[b * 2] * k1 + uv[c * 2] * k2;
+        uvs[(y * w + x) * 2 + 1] = uv[a * 2 + 1] * k0 + uv[b * 2 + 1] * k1 + uv[c * 2 + 1] * k2;
+      }
+    }
+    out.uvs = uvs;
+  }
   return out;
 }
 
@@ -404,5 +424,7 @@ export function groundScene(scene) {
     }
   }
   scene.bounds = { min: [min[0] + dx, 0, min[2] + dz], max: [max[0] + dx, max[1] + dy, max[2] + dz] };
+  // how far it moved: another renderer (Blender) sets the file on the same spot
+  scene.offset = [dx, dy, dz];
   return { radius: radius || 1, size: [max[0] - min[0], max[1] - min[1], max[2] - min[2]] };
 }

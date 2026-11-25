@@ -59,6 +59,7 @@ Claude looks at the mockup, then calls **`reference_extract`** with a box round 
 - **`reference_generate { mode: "turnaround" }`** draws her facing `s`, `w` and `n` by default. Pass `directions` for others, e.g. all eight, or `["s", "sw", "w", "nw", "n"]`. Labels are the direction names, so `ref:barmaid-turn/w` is her side view.
 - **`reference_generate { mode: "poses", items: [...] }`** draws one image per pose, labelled from the pose words (`carrying-a-tray`).
 - `mode: "custom"` takes `items` describing each image freely ("a close-up of her face", "her apron alone").
+- `mode: "model-sheet"` draws front, side and back, level, orthographic and flat-lit (a character in an A-pose), as one sheet, and checks it: one height, a plausible side. It's what image → 3D models want; `generate_model { sheet: "ref:<id>" }` takes it ([page 11](11-models.md#recipe-a-model-sheet-and-a-tournament-of-models)).
 
 ## Recipe: a sprite from a reference
 

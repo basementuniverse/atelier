@@ -11,6 +11,7 @@ import {
   type ImageRequest,
   type JobState,
   type Provider,
+  type PixelArtRequest,
   type RemoveBackgroundRequest,
   type ResultImage,
   type RotateRequest,
@@ -288,6 +289,7 @@ export class PixelLabClient implements Provider {
     'animate-character',
     'tileset',
     'skeleton',
+    'pixelart',
     'balance',
   ];
   private readonly apiKey: string;
@@ -575,6 +577,21 @@ export class PixelLabClient implements Provider {
         height: Math.max(16, Math.min(400, req.size.height)),
         seed: req.seed,
         no_background: req.transparent ?? true,
+      })
+    );
+  }
+
+  /** /image-to-pixelart (synchronous, about $0.02): a picture redrawn as pixel art at a smaller size, framed the same */
+  async pixelArt(req: PixelArtRequest): Promise<Submitted> {
+    const size = await imageSize(req.image);
+    const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(n)));
+    return this.post(
+      '/image-to-pixelart',
+      stripUndefined({
+        image: b64(req.image),
+        image_size: { width: clamp(size.width, 16, 2048), height: clamp(size.height, 16, 2048) },
+        output_size: { width: clamp(req.size.width, 16, 512), height: clamp(req.size.height, 16, 512) },
+        seed: req.seed,
       })
     );
   }

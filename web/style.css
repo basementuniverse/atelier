@@ -252,6 +252,16 @@ ol.marks.read li { align-items: baseline; padding: 0; }
 .model-shapes button { text-align: left; }
 .model-shapes button.active { border-color: var(--accent); color: var(--accent); }
 .card input[type='number'] { width: 70px; }
+/* Phase 14: the angle each still was drawn at, on the ring; the report card; the fit's handles; texture painting */
+.model-ring .ring-drawn { position: absolute; transform: translate(-50%, -50%); font-size: 10px; padding: 0 4px; border-radius: 8px; background: var(--ok); color: #fff; white-space: nowrap; pointer-events: none; }
+.model-ring .ring-drawn.off { background: var(--bad); }
+.report-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.report-still { margin: 0; padding: 8px; }
+.report-still img { width: 120px; height: 120px; object-fit: contain; }
+.report-still figcaption { font-size: 12px; margin-top: 4px; }
+tr.warn-row td { background: color-mix(in srgb, var(--bad) 7%, transparent); }
+.fit-canvas { cursor: move; touch-action: none; }
+.texture-paint { cursor: crosshair; touch-action: none; }
 
 /* The Motions page (Phase 8) */
 .motion-list { max-height: 360px; overflow: auto; }

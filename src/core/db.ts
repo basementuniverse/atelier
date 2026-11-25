@@ -58,7 +58,7 @@ export type PendingOp = {
   /** the task this op was submitted for (Phase 5), so a cost recorded when it's collected is tagged too */
   task?: string;
   /** model (Phase 7): the provider's model name, the hash of the image and the direction it was made from */
-  model3d?: { name: string; fromHash: string; direction: string };
+  model3d?: { name: string; fromHash: string; direction: string; tournament?: string };
   /** rig (Phase 9): what kind of body was rigged */
   rig?: { type: 'humanoid' | 'quadruped' | 'other' };
   /** clip (Phase 9): the clip's name, and what made it */
@@ -70,7 +70,16 @@ export type PendingOp = {
   /** edit: the frame it was made from and its mask are in sources/<id>/ (input-frame.png, input-mask.png), so the result is put back on the frame */
   edit?: { masked: boolean };
   /** redraw (Phase 7): a model render repainted in the asset's style, laid back on the render (sources/<id>/render.png) */
-  redraw?: { animation: string; direction: string; width: number; height: number };
+  redraw?: {
+    animation: string;
+    direction: string;
+    width: number;
+    height: number;
+    /** perImage (Phase 14): where each direction sits in render.png, when it holds several */
+    cells?: { direction: string; left: number; top: number; width: number; height: number }[];
+    /** PixelLab /image-to-pixelart: placed with nearest scaling */
+    pixel?: boolean;
+  };
   /**
    * reference: images for a reference asset, kept as drawn (trimmed, never fitted to a canvas).
    * `labels` name them in order; `frame` (0-based) replaces one image; `append` adds after the

@@ -9,6 +9,14 @@ import { getMotion, hasMotion, seamReport, SEAM_WARN_STEPS } from './motions.js'
 import { listTasks } from './tasks.js';
 import { isReferenceKind } from './references.js';
 import { anchorGaps } from './kit.js';
+import { DRAWN_OFF, directionOfYaw } from './audit.js';
+import { yawOf } from './directions.js';
+
+const wrapYaw = (d: number) => {
+  let v = ((d % 360) + 360) % 360;
+  if (v > 180) v -= 360;
+  return v;
+};
 
 /** a recipe to run, a page of the web app to open, or words to give Claude */
 export type SuggestionAction =
@@ -116,7 +124,22 @@ export function assetNextSteps(project: Project, asset: AssetRecord, stage?: Ass
     }
   }
 
-  // a stand still whose drawn yaw differs from its name: Phase 14's direction_audit records asset.drawnAt
+  // a still drawn as another direction than its name (Phase 14's direction_audit, asset.drawnAt)
+  for (const [key, v] of Object.entries(asset.drawnAt ?? {})) {
+    const direction = key.split('/')[1];
+    const named = yawOf(direction);
+    if (named === undefined) continue;
+    const delta = wrapYaw(v.yaw - named);
+    if (Math.abs(delta) <= DRAWN_OFF) continue;
+    const really = directionOfYaw(asset, v.yaw);
+    out.push({
+      id: id(`drawn:${key}`),
+      level: 'fix',
+      assetId: asset.id,
+      text: `${asset.id}'s ${key} was drawn at ${Math.round(v.yaw)}° (${really}), not ${named}°`,
+      action: { kind: 'prompt', text: `Using Atelier, direction_audit { assetId: "${asset.id}", rename: { from: "${direction}", to: "${really}" } }, or keep it as a reference at its real angle ({ keepAsReference: "${direction}" }).` },
+    });
+  }
 
   // briefs and directions
   for (const name of f.briefOnly) {

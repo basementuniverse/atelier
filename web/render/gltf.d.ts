@@ -28,6 +28,8 @@ export type Scene = {
   images: SceneImage[];
   warnings: string[];
   bounds: { min: number[]; max: number[] };
+  /** set by groundScene: how far the file's own coordinates moved to stand on the ground */
+  offset?: number[];
 };
 
 export type Gltf = { json: any; bin: Uint8Array | null };

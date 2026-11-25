@@ -114,6 +114,8 @@ export function turnDirection(direction: string, degrees: number): string {
 
 /** create3DModel generators: credits per call */
 export const LUDO_MODEL_CREDITS = { prop: 4, hero: 15 } as const;
+/** rig: true on create3DModel */
+export const LUDO_RIG_ON_MODEL_CREDITS = 1;
 export const LUDO_READY_IMAGE_CREDITS = 0.5;
 export const LUDO_STILL_CREDITS = 0.5;
 
@@ -123,6 +125,8 @@ export type LudoModelRequest = {
   /** the same subject from behind (prop only) */
   backImage?: Buffer;
   model?: keyof typeof LUDO_MODEL_CREDITS;
+  /** rigged as it's made (1 credit more; the spec's pricing, 1 Nov 2026) */
+  rig?: boolean;
 };
 
 export type LudoStillsRequest = {
@@ -446,6 +450,7 @@ export class LudoClient implements Provider {
         image: typeof req.image === 'string' ? req.image : dataUrl(req.image),
         back_image: req.backImage ? dataUrl(req.backImage) : undefined,
         model: req.model ?? 'prop',
+        rig: req.rig || undefined,
       })
     );
   }
@@ -455,11 +460,11 @@ export class LudoClient implements Provider {
     const model = req.model ?? 'prop';
     if (model !== 'prop' && model !== 'hero') throw new Error(`Ludo's 3D models are "prop" and "hero", not "${model}"`);
     if (model === 'hero' && req.backImage) throw new Error('The hero generator takes the front image only. Use model "prop" with a back image.');
-    return this.create3DModel({ image: req.image, backImage: req.backImage, model });
+    return this.create3DModel({ image: req.image, backImage: req.backImage, model, rig: req.rig });
   }
 
-  estimateModel(model?: string): Usage {
-    const credits = LUDO_MODEL_CREDITS[model === 'hero' ? 'hero' : 'prop'];
+  estimateModel(model?: string, opts: { rig?: boolean } = {}): Usage {
+    const credits = LUDO_MODEL_CREDITS[model === 'hero' ? 'hero' : 'prop'] + (opts.rig ? LUDO_RIG_ON_MODEL_CREDITS : 0);
     return { amount: credits, unit: 'credits' };
   }
 
@@ -467,7 +472,7 @@ export class LudoClient implements Provider {
     const p = payload as Record<string, unknown> | undefined;
     const url = typeof p?.model_url === 'string' ? p.model_url : undefined;
     if (!url) throw new Error('Ludo returned no model');
-    return { glb: await this.download(url), url };
+    return { glb: await this.download(url), url, rigged: p?.rigged === true };
   }
 
   /** rigModel (Phase 9): a skeleton and skin weights for a GLB. 1 credit */

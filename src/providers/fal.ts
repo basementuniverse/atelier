@@ -87,6 +87,13 @@ export const FAL_MODELS: Record<string, FalModelSpec> = {
     note: 'TRELLIS (v1) from several views of the same subject',
     multiView: true,
   },
+  tripo: {
+    endpoint: 'tripo3d/tripo/v2.5/image-to-3d',
+    // fal's API page, 25 Nov 2026: model_mesh is the GLB; $0.30 with standard textures (no textures $0.20, HD $0.40)
+    input: (image, req) => stripUndefined({ image_url: image, texture: 'standard', texture_alignment: 'original_image', orientation: 'align_image', seed: req.seed }),
+    usd: 0.3,
+    note: 'Tripo v2.5 (on fal), standard textures, turned to match the image; untested live',
+  },
   sam3d: {
     endpoint: 'fal-ai/sam-3/3d-objects',
     // one object, cut out by the sprite's own alpha; without a mask it segments by `prompt`, which defaults to "car"

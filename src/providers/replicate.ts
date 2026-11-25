@@ -6,6 +6,7 @@ import {
   type Balance,
   type Capability,
   type DepthRequest,
+  type EditRequest,
   type JobState,
   type LayersRequest,
   type Provider,
@@ -19,7 +20,9 @@ import type { Usage } from '../core/costs.js';
  * Client for Replicate's HTTP API (https://replicate.com/docs/reference/http).
  * Atelier uses it for the steps the image providers don't do well: layer
  * decomposition (qwen/qwen-image-layered), matting (bria/remove-background)
- * and depth (chenxwh/depth-anything-v2).
+ * depth (chenxwh/depth-anything-v2) and, from Phase 14, redraws of model
+ * renders (qwen/qwen-image-edit-2511, which takes the render and the style
+ * image together).
  *
  * A prediction is created with POST /models/{owner}/{name}/predictions
  * (official models) or POST /predictions with a version ("owner/name:version"
@@ -33,6 +36,7 @@ export const REPLICATE_BASE_URL = 'https://api.replicate.com/v1';
 
 export const DEFAULT_LAYERS_MODEL = 'qwen/qwen-image-layered';
 export const DEFAULT_MATTING_MODEL = 'bria/remove-background';
+export const DEFAULT_EDIT_MODEL = 'qwen/qwen-image-edit-2511';
 /** A community model, so a version is needed; pinned, since a new one could change the output */
 export const DEFAULT_DEPTH_MODEL = 'chenxwh/depth-anything-v2:b239ea33cff32bb7abb5db39ffe9a09c14cbc2894331d1ef66fe096eed88ebd4';
 
@@ -55,12 +59,17 @@ export class ReplicateError extends ProviderError {
  * is $0.03 per run with go_fast ($0.07 without) plus $0.01 per output image;
  * bria/remove-background is $0.018 per output image. depth-anything-v2 is billed
  * by the second ($0.00115, list price 1 Nov 2026); before a run, 3 s is about its
- * listed median of $0.0035.
+ * listed median of $0.0035. The Qwen edit models are about $0.03 per output
+ * image (qwen-image-edit's list price; 2511's isn't published in the API, so
+ * it's estimated the same until a live run's bill says otherwise).
  */
 export const REPLICATE_PRICES: Record<string, (input: Record<string, unknown>, outputs: number, seconds?: number) => number> = {
   'qwen/qwen-image-layered': (input, outputs) => (input.go_fast === false ? 0.07 : 0.03) + 0.01 * outputs,
   'bria/remove-background': (_input, outputs) => 0.018 * outputs,
   'chenxwh/depth-anything-v2': (_input, _outputs, seconds = 3) => 0.00115 * seconds,
+  'qwen/qwen-image-edit': (_input, outputs) => 0.03 * outputs,
+  'qwen/qwen-image-edit-plus': (_input, outputs) => 0.03 * outputs,
+  'qwen/qwen-image-edit-2511': (_input, outputs) => 0.03 * outputs,
 };
 
 /** Cost of a prediction from the price table, or undefined for a model it doesn't know */
@@ -82,6 +91,7 @@ export type ReplicateStyleArgs = {
   layersModel: string;
   mattingModel: string;
   depthModel: string;
+  editModel: string;
   /** qwen-image-layered go_fast (cheaper and quicker) */
   goFast: boolean;
 };
@@ -101,6 +111,12 @@ const TERMINAL = new Set(['succeeded', 'failed', 'canceled']);
 
 const dataUrl = (buf: Buffer) => `data:image/png;base64,${buf.toString('base64')}`;
 
+/** A transparent PNG flattened on white (Qwen reads transparency as black) */
+async function onWhite(png: Buffer): Promise<Buffer> {
+  const sharp = (await import('sharp')).default;
+  return sharp(png).flatten({ background: '#ffffff' }).png().toBuffer();
+}
+
 /** Every URL in a prediction's output (a URL, a list of URLs, or an object of them) */
 export function outputUrls(output: unknown): string[] {
   if (typeof output === 'string') return /^(https?:|data:)/.test(output) ? [output] : [];
@@ -111,14 +127,14 @@ export function outputUrls(output: unknown): string[] {
 
 export class ReplicateClient implements Provider {
   readonly name = 'replicate' as const;
-  readonly capabilities: readonly Capability[] = ['remove-background', 'layers', 'depth'];
+  readonly capabilities: readonly Capability[] = ['edit', 'remove-background', 'layers', 'depth'];
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
   readonly pollInterval: number;
   private readonly retryDelays?: number[];
   private readonly createRetries: number;
-  style: ReplicateStyleArgs = { layersModel: DEFAULT_LAYERS_MODEL, mattingModel: DEFAULT_MATTING_MODEL, depthModel: DEFAULT_DEPTH_MODEL, goFast: true };
+  style: ReplicateStyleArgs = { layersModel: DEFAULT_LAYERS_MODEL, mattingModel: DEFAULT_MATTING_MODEL, depthModel: DEFAULT_DEPTH_MODEL, editModel: DEFAULT_EDIT_MODEL, goFast: true };
 
   constructor(opts: ReplicateClientOptions) {
     this.apiKey = opts.apiKey;
@@ -263,6 +279,28 @@ export class ReplicateClient implements Provider {
 
   async decomposeLayers(req: LayersRequest): Promise<Submitted> {
     return this.predict(this.style.layersModel, ReplicateClient.layersInput(req, this.style));
+  }
+
+  /**
+   * An edit through Qwen-Image-Edit: the image, then the reference (the style
+   * to keep), in one prompt. It draws opaque, so the image is sent on white and
+   * the redraw's background is keyed out when it's imported. It takes no mask.
+   */
+  static editInput(req: EditRequest, style: ReplicateStyleArgs): Record<string, unknown> {
+    if (req.mask) throw new Error("Replicate's Qwen edit takes no mask: edit with a masked area through openai, ludo or pixellab (provider).");
+    return stripUndefined({
+      image: [req.image, ...(req.reference ? [req.reference] : [])].map(dataUrl),
+      prompt: req.transparent ? `${req.prompt.replace(/\s*Transparent background\.?/i, '')} Plain flat white background.` : req.prompt,
+      go_fast: style.goFast,
+      aspect_ratio: 'match_input_image',
+      output_format: 'png',
+      seed: req.seed,
+    });
+  }
+
+  async editImage(req: EditRequest): Promise<Submitted> {
+    const image = req.transparent ? await onWhite(req.image) : req.image;
+    return this.predict(this.style.editModel, ReplicateClient.editInput({ ...req, image }, this.style));
   }
 
   estimateDepth(req: DepthRequest): Promise<Submitted> {

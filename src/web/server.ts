@@ -52,6 +52,10 @@ import type { AssetRecord, Task } from '../core/schema.js';
 import { isReferenceKind, referenceImages, resolveRef } from '../core/references.js';
 import { createReference, extractReference, slugLabel } from '../core/refsheets.js';
 import { editModel, fitModelView, modelOf, rotateFromModel } from '../core/models.js';
+import { DRAWN_OFF, directionAudit, keepStillAsReference, renameStill } from '../core/audit.js';
+import { reportCard, scoreModels } from '../core/tournament.js';
+import { blenderPath } from '../core/blender.js';
+import { editModelTexture } from '../core/modeltools.js';
 import { MotionExistsError, deleteMotion, editStoredMotion, getMotion, historySummary, motionSeconds, libraryDir, listMotions, describeSeam, seamReport, stepHistory } from '../core/motions.js';
 import { importMotionFile } from '../core/motionImport.js';
 import { renderRigImages } from '../core/rigmodel.js';
@@ -1119,18 +1123,54 @@ export async function startWebServer(
             const seconds = b.motion ? motionSeconds(getMotion(project, b.motion!).motion) : clip ? clip.frames / clip.fps : 1;
             return { frames, fps: count / Math.max(seconds, 1e-6) };
           }
+          // Phase 14: the report card, the direction audit, scores and texture painting (all free)
+          if (method === 'GET' && parts[3] === 'report') {
+            const card = await reportCard(project, id);
+            if (!card) return { score: null, stills: [] };
+            const url = (b: Buffer) => `data:image/png;base64,${b.toString('base64')}`;
+            return { score: card.record.score, source: card.record.source, stills: card.stills.map(({ still, render, ...s }) => ({ ...s, still: url(still), render: url(render) })) };
+          }
+          if (method === 'POST' && parts[3] === 'audit') {
+            const b = z.object({ rename: z.object({ from: z.string(), to: z.string() }).optional(), keep: z.string().optional() }).strict().parse(body ?? {});
+            if (b.rename) return { ...(await modelView(id)), notes: renameStill(project, id, b.rename) };
+            if (b.keep) return { ...(await modelView(id)), notes: [`Kept as reference ${await keepStillAsReference(project, id, { direction: b.keep })}.`] };
+            const r = await directionAudit(project, { assetId: id });
+            return { ...(await modelView(id)), notes: r.notes, entries: r.entries };
+          }
+          if (method === 'POST' && parts[3] === 'score') {
+            const b = z.object({ tournament: z.string().optional(), pick: z.boolean().optional(), all: z.boolean().optional() }).strict().parse(body ?? {});
+            const s = await scoreModels(project, id, b);
+            return { ...(await modelView(id)), notes: s.notes, standings: s.models.map(m => ({ ...m, score: { total: m.score.total, iou: m.score.iou, colour: m.score.colour } })) };
+          }
+          if (method === 'POST' && parts[3] === 'texture') {
+            const uvs = z.array(z.number()).max(400000);
+            const b = z
+              .object({
+                paint: z.object({ uvs, radius: z.number().min(0).max(32).optional() }),
+                to: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+                sampleAt: uvs.optional(),
+                fromStill: z.boolean().optional(),
+                grow: z.number().int().min(0).max(32).optional(),
+                dryRun: z.boolean().optional(),
+              })
+              .strict()
+              .parse(body);
+            const r = await editModelTexture(project, { assetId: id, ...b });
+            return { ...(await modelView(id)), notes: r.notes, sheet: `data:image/png;base64,${r.sheet.toString('base64')}` };
+          }
           if (method === 'POST' && parts[3] === 'render') {
             const b = z
               .object({
                 animation: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional(),
                 directions: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
                 output: z.enum(['direct', 'pixel']).optional(),
+                engine: z.enum(['builtin', 'blender']).optional(),
               })
               .strict()
               .parse(body ?? {});
             const animation = b.animation ?? 'stand';
             // free outputs only: a redraw is paid, so the page queues it as a task instead
-            const r = await rotateFromModel(project, providers, { assetId: id, animation, directions: b.directions, output: b.output ?? (project.styleGuide().render === 'pixel' ? 'pixel' : 'direct') });
+            const r = await rotateFromModel(project, providers, { assetId: id, animation, directions: b.directions, engine: b.engine, output: b.output ?? (project.styleGuide().render === 'pixel' ? 'pixel' : 'direct') });
             await normaliseAsset(project, { assetId: id, animation });
             return { ...(await modelView(id)), animation, warnings: r.warnings };
           }
@@ -1224,6 +1264,12 @@ export async function startWebServer(
   }
 
   /** Everything the Model page needs: the record, the GLB, the camera, the stills and what was rendered */
+  let blenderFound: boolean | undefined;
+  /** whether Blender runs, checked once (it's slow to start) */
+  function blenderAvailable(): boolean {
+    return (blenderFound ??= !!blenderPath(project));
+  }
+
   async function modelView(id: string) {
     const asset = project.asset(id);
     const model = modelOf(project, asset) ?? null;
@@ -1259,6 +1305,12 @@ export async function startWebServer(
       stills,
       rendered: Object.fromEntries(Object.entries(asset.animations).filter(([, a]) => a.rendered).map(([name, a]) => [name, a.rendered])),
       export: project.exportState(id),
+      // Phase 14: the angle each still was drawn at, the models scored, and the render engine
+      drawnAt: asset.drawnAt ?? {},
+      drawnOff: DRAWN_OFF,
+      history: (asset.modelHistory ?? []).map(m => ({ file: m.file, source: m.source, tournament: m.tournament, score: m.score ? { total: m.score.total, iou: m.score.iou, at: m.score.at } : undefined })),
+      engine: { name: project.config().render.engine, blender: blenderAvailable() },
+      shadows: Object.keys(project.framesOnDisk(id, 'shadow')),
     };
   }
 

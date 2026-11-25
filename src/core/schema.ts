@@ -65,6 +65,16 @@ export const ProjectConfig = z.object({
       perDayUnits: z.record(z.string(), z.number().nonnegative()).default({}),
     })
     .prefault({}),
+  /** How models are rendered into frames (Phase 14): the built-in rasteriser, or Blender (render_glb.py's look, real shadows) */
+  render: z
+    .object({
+      engine: z.enum(['builtin', 'blender']).default('builtin'),
+      /** the blender executable (default: blender on the PATH) */
+      blender: z.string().optional(),
+      /** Cycles samples per frame */
+      samples: z.number().int().positive().default(16),
+    })
+    .prefault({}),
   /** The task queue (art/tasks/) */
   tasks: z
     .object({
@@ -221,6 +231,8 @@ export const ReplicateStyle = z.object({
   goFast: z.boolean().default(true),
   /** Depth model for normal_map's depth method */
   depthModel: z.string().default('chenxwh/depth-anything-v2:b239ea33cff32bb7abb5db39ffe9a09c14cbc2894331d1ef66fe096eed88ebd4'),
+  /** Edit model (Phase 14: a model render redrawn in the style, provider: 'replicate'); takes several images, no mask */
+  editModel: z.string().default('qwen/qwen-image-edit-2511'),
 });
 
 /** fal.ai (image → 3D, Phase 7): which model generate_model uses by default, and the endpoint behind each name */
@@ -409,8 +421,8 @@ export const OutlineEffect = z.object({
 export const DropShadowEffect = z.object({
   type: z.literal('drop_shadow'),
   ...off,
-  /** ellipse: a ground shadow under the pivot (top-down/side games); offset: the sprite's silhouette, shifted (UI, icons) */
-  shape: z.enum(['ellipse', 'offset']).default('ellipse'),
+  /** ellipse: a ground shadow under the pivot (top-down/side games); offset: the sprite's silhouette, shifted (UI, icons); model: the 3D model's own shadow on the ground, rendered with its frames (Phase 14) */
+  shape: z.enum(['ellipse', 'offset', 'model']).default('ellipse'),
   colour: Hex.default('#000000'),
   opacity: z.number().min(0).max(1).default(0.35),
   /** ellipse size in canvas px (the tool fills these in from the sprite's footprint) */
@@ -654,7 +666,7 @@ export const ReferenceInfo = z.object({
   /** how it was made */
   made: z.enum(['import', 'extract', 'generate']).optional(),
   /** generate: what was asked for */
-  mode: z.enum(['variations', 'turnaround', 'poses', 'custom']).optional(),
+  mode: z.enum(['variations', 'turnaround', 'poses', 'custom', 'model-sheet']).optional(),
   /** the image it was cut from or drawn from */
   from: z
     .object({
@@ -779,6 +791,23 @@ export const ModelRecord = z.object({
     .optional(),
   /** what the provider said about the object's pose (SAM 3D: rotation, translation, scale, camera pose) */
   pose: z.record(z.string(), z.unknown()).optional(),
+  /** the generate_model { candidates } round it was made in (Phase 14) */
+  tournament: z.string().optional(),
+  /** how well it matches every drawn still (Phase 14, scoreModel) */
+  score: z
+    .object({
+      at: z.string(),
+      /** mean silhouette IoU over the stills, each fitted near its audited angle */
+      iou: z.number(),
+      /** mean colour distance (0 same, 1 far) */
+      colour: z.number(),
+      flat: z.object({ whole: z.number(), head: z.number() }),
+      /** colour distance at the back still alone: what the generator invented behind */
+      back: z.number().optional(),
+      total: z.number(),
+      stills: z.array(z.object({ key: z.string(), yaw: z.number(), pitch: z.number(), iou: z.number(), colour: z.number() })).default([]),
+    })
+    .optional(),
   /** the model rigged (Phase 9): a GLB with a skeleton and skin weights, and the clips made for it */
   rig: z
     .object({
@@ -991,6 +1020,14 @@ export const AssetRecord = z.object({
    */
   references: z.array(z.string()).optional(),
   status: z.enum(['draft', 'approved', 'rejected']).default('draft'),
+  /**
+   * The angle each drawn still was really drawn at (Phase 14, direction_audit):
+   * "<animation>/<direction>" → yaw (the direction convention: s 0, e 90, w −90)
+   * and pitch, from fitting the model to it (with its IoU) or judged by eye.
+   */
+  drawnAt: z
+    .record(z.string(), z.object({ yaw: z.number(), pitch: z.number(), iou: z.number().optional(), source: z.enum(['model', 'vision', 'human']), at: z.string() }))
+    .optional(),
   /** the last qa_report (Phase 12): asset stages tell from it whether QA is older than the frames */
   qa: z
     .object({

@@ -44,7 +44,7 @@ import { formatIssues, qaReport, qaWalkCycle } from '../core/qa.js';
 import { cancelRequest, createAnnotateRequest, createLookRequest, createMaskRequest, createModelRequest, createPickRequest, createPoseRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
 import { drawOnFrames, numbered, qaAnnotations, type AnnotationDraft } from '../core/annotate.js';
 import { decomposeLayers, extractObjects, layerSheet, listLayerSets } from '../core/layers.js';
-import { createReference, extractReference, generateReference, referenceSheet } from '../core/refsheets.js';
+import { createReference, extractReference, generateReference, referenceSheet, sheetViews } from '../core/refsheets.js';
 import { isReferenceKind, referenceImages, resolveRef } from '../core/references.js';
 import { generateTileset, importTileSheet } from '../core/tiles.js';
 import { animateFromSkeleton, cameraPitch, createSkeleton, estimateRest, renderGuides, resolveSkeleton, restSheet, setMotion } from '../core/rig.js';
@@ -75,6 +75,8 @@ import { defaultPort, findServing, listInstances } from '../web/registry.js';
 import { fitWithin } from '../image/raw.js';
 import { contactSheet } from '../image/sheet.js';
 import { assetVersion, clientHasWidgets, registerApps, uiMeta } from './apps.js';
+import { modelTournament, reportCard, type Standings } from '../core/tournament.js';
+import { registerModelTools } from './models.js';
 import { PLAYBOOK_URI, registerWorkflow } from './workflow.js';
 import { registerKitTools } from './kit.js';
 import { assetStage, stageContext, stageLine } from '../core/stage.js';
@@ -178,6 +180,15 @@ export type ServerOptions = {
   /** start the companion web app immediately (the CLI does; tests don't) */
   startWeb?: boolean;
 };
+
+/** A tournament's standings as lines, best first */
+function standingsLines(s: Standings): string[] {
+  return [
+    'Standings (total = mean IoU − 0.3 × colour distance − flat-model penalties):',
+    ...s.models.map((m, i) => `${i + 1}. ${m.source} ${m.genId ?? m.file}: total ${m.score.total}, IoU ${m.score.iou}, colour ${m.score.colour}, flat ${m.score.flat.whole}/${m.score.flat.head}${m.score.back !== undefined ? `, back ${m.score.back}` : ''}${m.current ? ' (current)' : ''}`),
+    ...s.notes,
+  ];
+}
 
 /** 'not exported' | 'up to date' | 'stale: …' */
 function exportLabel(state: ReturnType<Project['exportState']>): string {
@@ -288,6 +299,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   registerApps(server, project);
   registerWorkflow(server, project);
   registerKitTools(server, project, providers);
+  registerModelTools(server, project);
   /** A recipe task's steps, as task_get shows them */
   const recipeTaskView = (r: { id: string; args: Record<string, unknown> }) => {
     try {
@@ -791,7 +803,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Generate rotations',
       description:
-        "Turn one still (raw/<animation>/<from>) into the asset's other non-mirrored directions. method 'redraw' (default): an image model draws each direction, which keeps a painted look best (PixelLab returns 8 rotations in one job; Ludo makes one camera-rotated image per direction, 0.5 credits each, from the larger original behind the still). method 'proxy' (Ludo Directional Sprites): builds a 3D model from the front view (prop 4 credits, hero 15), then renders each direction from it (0.5 credits each), so body shape, scale and details agree between directions. It reads as a 3D render, not a painting, and the back is invented unless proxy.backImage is given; try it with the user's approval when consistency matters more than brushwork. The model is kept, so later calls only pay for stills. proxy.preview shows a style for free once a model exists. Waits up to timeoutSec, then leaves jobs pending for job_wait; after that, call this again and it carries on from the last step. method 'model' (Phase 7): renders the asset's own 3D model (generate_model, or the Model page's boxes) at the asset's camera (style.views, by kind) in any directions, including directionPreset compass-16 or yaw-32, with one scale for all of them and the model's ground point on the pivot, so size and footing agree exactly; run model_fit_view first so the model keeps the source's size and front. model.rig, model.motion or model.clip render the rigged model instead (at rest, or a pose `at` through the motion), with output redraw too, for a painted still in the motion's pose. Its frames are normalised straight away. Returns a contact sheet.",
+        "Turn one still (raw/<animation>/<from>) into the asset's other non-mirrored directions. method 'redraw' (default): an image model draws each direction, which keeps a painted look best (PixelLab returns 8 rotations in one job; Ludo makes one camera-rotated image per direction, 0.5 credits each, from the larger original behind the still). method 'proxy' (Ludo Directional Sprites): builds a 3D model from the front view (prop 4 credits, hero 15), then renders each direction from it (0.5 credits each), so body shape, scale and details agree between directions. It reads as a 3D render, not a painting, and the back is invented unless proxy.backImage is given; try it with the user's approval when consistency matters more than brushwork. The model is kept, so later calls only pay for stills. proxy.preview shows a style for free once a model exists. Waits up to timeoutSec, then leaves jobs pending for job_wait; after that, call this again and it carries on from the last step. method 'model' (Phase 7): renders the asset's own 3D model (generate_model, or the Model page's boxes) at the asset's camera (style.views, by kind) in any directions, including directionPreset compass-16 or yaw-32, with one scale for all of them and the model's ground point on the pivot, so size and footing agree exactly; run model_fit_view first so the model keeps the source's size and front. Each render also gets the model's shadow on the ground beside it, for drop_shadow { shape: 'model' }. model.rig, model.motion or model.clip render the rigged model instead (at rest, or a pose `at` through the motion), with output redraw too, for a painted still in the motion's pose. Its frames are normalised straight away. Returns a contact sheet.",
       inputSchema: {
         assetId: z.string(),
         from: z.string().optional().describe("source direction (default 's')"),
@@ -801,10 +813,13 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         directionPreset: z.string().optional().describe("method 'model': a preset instead of a list (compass-8, compass-16, yaw-32), which becomes the asset's directions"),
         model: z
           .object({
-            output: z.enum(['direct', 'pixel', 'redraw']).optional().describe("direct: the render as it is (free; right for prerendered-3d). pixel: the render, then the asset's pixelate recipe and palette (free). redraw: each render repainted in the source's style by an edit model (paid, one call a direction), laid back on the render's outline and checked against it. Default by render: pixel → pixel, painted → redraw, prerendered-3d → direct"),
+            output: z.enum(['direct', 'pixel', 'redraw']).optional().describe("direct: the render as it is (free; right for prerendered-3d). pixel: the render, then the asset's pixelate recipe and palette (free). redraw: each render repainted in the source's style by an edit model (paid, one call a direction, or perImage directions to a call; provider replicate is Qwen-Image-Edit), laid back on the render's outline and checked against it. Default by render: pixel → pixel, painted → redraw, prerendered-3d → direct"),
             scale: z.number().positive().optional().describe("canvas px per model unit for every direction (default: model_fit_view's, so the model keeps the source's size; else one that fits every direction)"),
             supersample: z.number().int().min(1).max(4).optional().describe('samples per pixel along each side (default 3, or 1 for direct renders in pixel styles)'),
             styleImage: z.string().optional().describe('redraw: the picture whose style to keep (default: the larger original behind the fitted still)'),
+            perImage: z.number().int().min(1).max(8).optional().describe('redraw: directions to a call, side by side in one image, so the model repaints them alike (default 1). Suits Qwen (provider replicate), which keeps the image\'s shape; OpenAI draws square or 3:2, so use 4 there'),
+            pixel: z.enum(['local', 'pixellab']).optional().describe("pixel: 'local' (default, free) pixelates with the asset's recipe; 'pixellab' sends each render to PixelLab's /image-to-pixelart (about $0.02 a direction), drawn at the canvas size"),
+            engine: z.enum(['builtin', 'blender']).optional().describe("what renders the model (default atelier.json render.engine). blender: Cycles light and the model's own soft shadow, needs Blender installed; rigs always use the built-in renderer"),
             rig: z.boolean().optional().describe('render the rigged model (rig_model) at rest instead of the static one'),
             motion: z.string().optional().describe('the rigged model posed by a library motion, `at` through it: e.g. a still in a carry pose to start animate_transfer_motion from (fromAnimation)'),
             clip: z.string().optional().describe("the rigged model posed by one of its clips, `at` through it"),
@@ -1055,11 +1070,11 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Draw a reference from a reference',
       description:
-        "New reference images drawn from existing ones (an image model with the source as its subject reference; PixelLab or OpenAI, not Ludo), into a reference asset. mode: variations (more of the same kind of thing: trees from a tree, bushes, flowers; items name each, or count), turnaround (the same character in directions, default s w n: front, side, back), poses (items: \"running\", \"swinging a sword\"…) or custom (items: what each shows). layout separate (default): one image per item, one request each, labelled. sheet: one image with them all side by side (one request, more consistent between them, smaller each), cut into its figures and labelled when the count matches. The subject is the source's description unless description is given, so write a good one. Results are ref:<id>/<label>: point a character at them (generate_character { references: [\"ref:<id>/s\"] }, or asset_create { references }) to draw a sprite from the sheet. Waits up to timeoutSec, then leaves the job for job_wait.",
+        "New reference images drawn from existing ones (an image model with the source as its subject reference; PixelLab or OpenAI, not Ludo), into a reference asset. mode: variations (more of the same kind of thing: trees from a tree, bushes, flowers; items name each, or count), turnaround (the same character in directions, default s w n: front, side, back), poses (items: \"running\", \"swinging a sword\"…) custom (items: what each shows), or model-sheet (Phase 14: front, side and back, level and orthographic, flat light, one scale and ground line, a character in an A-pose, on one sheet by default: what image-to-3D wants; checked for equal heights and a plausible side, then generate_model { sheet: 'ref:<id>' }). layout separate (default): one image per item, one request each, labelled. sheet: one image with them all side by side (one request, more consistent between them, smaller each), cut into its figures and labelled when the count matches. The subject is the source's description unless description is given, so write a good one. Results are ref:<id>/<label>: point a character at them (generate_character { references: [\"ref:<id>/s\"] }, or asset_create { references }) to draw a sprite from the sheet. Waits up to timeoutSec, then leaves the job for job_wait.",
       inputSchema: {
         id: z.string().describe('the reference to make, e.g. "knight-turnaround"'),
         from: z.array(z.string()).min(1).describe('what to draw from: "ref:<asset>", "ref:<asset>/<label>", a bare asset id, or an image path (up to 4 images are sent)'),
-        mode: z.enum(['variations', 'turnaround', 'poses', 'custom']),
+        mode: z.enum(['variations', 'turnaround', 'poses', 'custom', 'model-sheet']),
         items: z.array(z.string()).optional().describe('variations: what each should be ("a pine", "a birch"); poses: the poses; custom: what each image shows'),
         count: z.number().int().min(1).max(8).optional().describe('variations without items (default 4)'),
         directions: z.array(z.string()).optional().describe('turnaround facings (default ["s", "w", "n"]); any of s sw w nw n ne e se'),
@@ -1076,8 +1091,17 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     args =>
       run(async () => {
         const r = await generateReference(project, providers, args);
-        const lines = [`Plan (${args.layout ?? 'separate'}): ${r.plan.map(p => p.label).join(', ')}`, opSummary(r.result)];
+        const lines = [`Plan (${args.layout ?? (args.mode === 'model-sheet' ? 'sheet' : 'separate')}): ${r.plan.map(p => p.label).join(', ')}`, opSummary(r.result)];
         if (r.result.done.length) lines.unshift(referenceText(args.id));
+        // a model sheet is checked before anything is paid for in 3D (Phase 14)
+        if (args.mode === 'model-sheet' && r.result.done.length) {
+          try {
+            const v = await sheetViews(project, `ref:${args.id}`, true);
+            lines.push(v.warnings.length ? v.warnings.map(w => `! ${w}`).join('\n') : `The sheet passes its checks: give it to generate_model { sheet: "ref:${args.id}" } (or candidates: 'default').`);
+          } catch (e) {
+            lines.push(`! ${e instanceof Error ? e.message : e}`);
+          }
+        }
         return [text(lines.join('\n')), ...(r.result.done.length ? await refSheet(args.id) : [])];
       })
   );
@@ -1921,10 +1945,10 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Drop shadow',
       description:
-        "A shadow baked under the sprite. 'ellipse' (default): a ground shadow centred on the pivot's column with its middle on the baseline, sized from the sprite's width unless width/height are given, and raised when the canvas has no room under the baseline (top-down, 3/4 and side games). 'offset': the sprite's silhouette shifted by offset (UI, icons). Pixel art gets a hard-edged checkerboard below 75% opacity rather than soft alpha. Re-applied whenever normalise_frames runs; variants get it too unless shadow: false.",
+        "A shadow baked under the sprite. 'ellipse' (default): a ground shadow centred on the pivot's column with its middle on the baseline, sized from the sprite's width unless width/height are given, and raised when the canvas has no room under the baseline (top-down, 3/4 and side games). 'offset': the sprite's silhouette shifted by offset (UI, icons). 'model': the asset's 3D model's own shadow on the ground, cast by the style guide's light, rendered beside each direction by generate_rotation { method: 'model' } (Blender's when render.engine is blender); directions with no render get none. Pixel art gets a hard-edged checkerboard below 75% opacity rather than soft alpha. Re-applied whenever normalise_frames runs; variants get it too unless shadow: false.",
       inputSchema: {
         ...effectArgs,
-        shape: z.enum(['ellipse', 'offset']).optional(),
+        shape: z.enum(['ellipse', 'offset', 'model']).optional(),
         colour: Hex.optional(),
         opacity: z.number().min(0).max(1).optional().describe('default 0.35'),
         width: z.number().int().positive().optional().describe('ellipse px'),
@@ -2332,12 +2356,34 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         views: z.literal('auto').optional().describe("the asset's own raw stand/n as the back and stand/w as the side, for a fal multi-view model"),
         seed: z.number().int().nonnegative().optional(),
         provider: z.enum(['fal', 'ludo']).optional(),
-        model: z.string().optional().describe("fal: trellis-2 | hunyuan3d | hunyuan3d-mv | trellis-multi | sam3d | an endpoint id (default providerStyle.fal.model). ludo: prop | hero"),
+        model: z.string().optional().describe("fal: trellis-2 | hunyuan3d | hunyuan3d-mv | trellis-multi | tripo | sam3d | an endpoint id (default providerStyle.fal.model). ludo: prop | hero"),
+        rig: z.boolean().optional().describe("Ludo: rigged as it's made (1 credit more), so rig_model isn't needed"),
+        sheet: z.string().optional().describe("a model sheet (reference_generate { mode: 'model-sheet' }): 'ref:<id>', its front as the image and its back and side as the other views; checked first"),
+        acceptSheet: z.boolean().optional().describe('use a sheet that fails its checks anyway'),
+        candidates: z
+          .union([
+            z.literal('default'),
+            z.array(z.object({ provider: z.enum(['fal', 'ludo']).optional(), model: z.string().optional(), seed: z.number().int().nonnegative().optional(), views: z.literal('auto').optional(), sheet: z.boolean().optional(), rig: z.boolean().optional() })).min(1),
+          ])
+          .optional()
+          .describe("Phase 14: a tournament. Several models in one round, each kept in modelHistory, scored against every drawn still at its audited angle (direction_audit), and the best kept as the model. 'default': the multi-view generators from the sheet, plus Ludo hero (or prop) and TRELLIS.2 from the front still. An entrant's sheet: true takes the sheet"),
         timeoutSec: timeoutArg,
       },
     },
     args =>
       run(async () => {
+        if (args.candidates) {
+          const t = await modelTournament(project, providers, { assetId: args.assetId, candidates: args.candidates, sheet: args.sheet, acceptSheet: args.acceptSheet, from: args.from, timeoutSec: args.timeoutSec });
+          const lines = [
+            `Tournament ${t.tournament}: ${t.entrants.length} entrant(s).`,
+            ...t.entrants.map(e => `- ${e.provider ?? 'default'}:${e.model ?? 'default'}${e.sheet ? ' (sheet)' : ''}${e.rig ? ' (rigged)' : ''}: ${e.genId ?? 'not made'}${e.warnings.length ? ` (${e.warnings.join('; ')})` : ''}`),
+            opSummary(t.result),
+            ...(t.scored ? standingsLines(t.scored) : []),
+            ...t.notes,
+          ];
+          const card = t.scored ? await reportCard(project, args.assetId) : undefined;
+          return [text(lines.join('\n')), ...(card ? [image(card.sheet)] : [])];
+        }
         const r = await generateModel(project, providers, args);
         const lines = [opSummary(r)];
         const model = project.asset(args.assetId).model;

@@ -6,7 +6,7 @@ import type { AssetRecord, ModelRecord } from './schema.js';
 import { viewOf, type View, type ViewSubject } from './view.js';
 import { yawOf } from './directions.js';
 import { loadScene, type Scene } from '../../web/render/gltf.js';
-import { fitScale, viewCamera, type Camera } from '../../web/render/camera.js';
+import { fitScale, multiply, viewCamera, viewRotation, type Camera } from '../../web/render/camera.js';
 import { frontMatrix, groundScene, render, scenePoints, type Pass, type PassImage, type RenderResult, type Texture } from '../../web/render/raster.js';
 
 /**
@@ -162,6 +162,36 @@ export function renderView(
  */
 export function sharedScale(model: LoadedModel, views: { pitch: number; yaw: number }[], frame: Omit<Frame, 'scale'>, frontYaw = 0, fill = 0.9): number {
   return fitScale(scenePoints(model.scene, frontMatrix(frontYaw)), views, { ...frame, fill });
+}
+
+/**
+ * The model's shadow on the ground (Phase 14, drop_shadow { shape: 'model' }):
+ * every vertex slid down the light onto y = 0, rendered as a mask from the same
+ * camera. The light is in camera space, as the lit pass takes it, so the shadow
+ * falls the same way on screen in every direction.
+ */
+export function renderShadow(model: LoadedModel, view: View & { yaw: number }, frame: Frame, opts: { frontYaw?: number; light?: number[]; supersample?: number } = {}): PassImage {
+  const front = frontMatrix(opts.frontYaw ?? 0);
+  const m = multiply(viewRotation(view.pitch, view.yaw), front);
+  const lc = opts.light ?? [-0.5, 0.6, 0.62];
+  // camera space to the model's own: the transpose of its rotation (column-major)
+  let l = [0, 1, 2].map(i => m[i * 4] * lc[0] + m[i * 4 + 1] * lc[1] + m[i * 4 + 2] * lc[2]);
+  const len = Math.hypot(l[0], l[1], l[2]) || 1;
+  l = l.map(v => v / len);
+  // a light near the horizon throws shadows off the canvas: no lower than about 15°
+  const ly = Math.max(l[1], 0.26);
+  const meshes = model.scene.meshes.map(mesh => {
+    const p = mesh.positions;
+    const flat = new Float32Array(p.length);
+    for (let i = 0; i < p.length; i += 3) {
+      const t = p[i + 1] / ly;
+      flat[i] = p[i] - t * l[0];
+      flat[i + 1] = 0;
+      flat[i + 2] = p[i + 2] - t * l[2];
+    }
+    return { ...mesh, positions: flat };
+  });
+  return render({ ...model.scene, meshes }, cameraFor(model, view, frame), { passes: ['mask'], model: front, supersample: opts.supersample }).mask!;
 }
 
 export async function passPng(img: PassImage): Promise<Buffer> {

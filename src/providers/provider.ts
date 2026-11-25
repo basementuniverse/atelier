@@ -38,6 +38,8 @@ export type Capability =
   | 'rig'
   /** motion clips for a rigged model: presets or a prompt (Ludo) */
   | 'animate-model'
+  /** a picture → pixel art at a smaller size (PixelLab /image-to-pixelart) */
+  | 'pixelart'
   | 'balance';
 
 export type JobState = {
@@ -101,6 +103,13 @@ export type EditRequest = {
   transparent?: boolean;
 };
 
+export type PixelArtRequest = {
+  image: Buffer;
+  /** the pixel art's size, px (PixelLab: 16–512; about a quarter of the image's suits it best) */
+  size: ImageSize;
+  seed?: number;
+};
+
 export type RemoveBackgroundRequest = { image: Buffer; size: ImageSize; hint?: string };
 
 export type LayersRequest = {
@@ -122,8 +131,10 @@ export type ModelRequest = {
   /** the subject's left side (seen facing w) and right side (facing e): fal's multi-view models */
   leftImage?: Buffer;
   rightImage?: Buffer;
-  /** the provider's model name (fal: trellis-2, hunyuan3d, sam3d; Ludo: prop, hero) */
+  /** the provider's model name (fal: trellis-2, hunyuan3d, sam3d, tripo; Ludo: prop, hero) */
   model?: string;
+  /** Ludo: rig it as it's made (create3DModel { rig: true }, 1 credit more) */
+  rig?: boolean;
   /** white = the object, for models that segment (SAM 3D) */
   mask?: Buffer;
   /** what the object is, for models that segment by words */
@@ -132,7 +143,7 @@ export type ModelRequest = {
 };
 
 /** A finished model: the GLB, where it came from, and any pose the provider gave */
-export type ModelResult = { glb: Buffer; url?: string; pose?: Record<string, unknown> };
+export type ModelResult = { glb: Buffer; url?: string; pose?: Record<string, unknown>; /** the GLB came back rigged (Ludo's rig: true) */ rigged?: boolean };
 
 export type RotateRequest = {
   image: Buffer;
@@ -212,6 +223,7 @@ export interface Provider {
   generateImage?(req: ImageRequest): Promise<Submitted>;
   editImage?(req: EditRequest): Promise<Submitted>;
   removeBackground?(req: RemoveBackgroundRequest): Promise<Submitted>;
+  pixelArt?(req: PixelArtRequest): Promise<Submitted>;
   rotate?(req: RotateRequest): Promise<Submitted>;
   animateImage?(req: AnimateImageRequest): Promise<Submitted>;
   transferMotion?(req: TransferMotionRequest): Promise<Submitted>;
@@ -226,7 +238,7 @@ export interface Provider {
   /** the model in a finished job's payload (or a synchronous response) */
   resultModel?(payload: unknown): Promise<ModelResult>;
   /** the cost of imageTo3d before it's made, for the budget check */
-  estimateModel?(model?: string): Usage | undefined;
+  estimateModel?(model?: string, opts?: { rig?: boolean }): Usage | undefined;
 }
 
 export class ProviderError extends Error {

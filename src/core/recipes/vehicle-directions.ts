@@ -1,12 +1,13 @@
-// vehicle-directions: Phase 7's model route. With a model fitted well to the still, rendering every
-// direction is free and needs no judgement; without one, choosing a generator and judging the fit
-// does, so it becomes a task. (Phase 14 brings the tournament of models and the direction audit.)
+// vehicle-directions: the model route. With a model fitted well to the still, auditing the stills and
+// rendering every direction is free and needs no judgement; without one, choosing generators (Phase 14's
+// tournament) and judging the fit does, so it becomes a task.
 import { z } from 'zod';
 import { assetArg, defineRecipe, FREE } from './recipe.js';
 import { estimateWork } from '../estimate.js';
 import { defaultOutput, modelOf, rotateFromModel } from '../models.js';
 import { normaliseAsset } from '../ops.js';
 import { qaReport } from '../qa.js';
+import { directionAudit } from '../audit.js';
 import { FIT_IOU_WARN } from '../nextsteps.js';
 import type { Project } from '../project.js';
 
@@ -39,11 +40,21 @@ export const vehicleDirections = defineRecipe({
   instructions: (project, a) => {
     const has = project.hasAsset(a.assetId) ? modelOf(project, project.asset(a.assetId)) : undefined;
     return `Using Atelier, give "${a.assetId}" every direction from a 3D model (vehicle-directions recipe).
-1. Read the playbook (resource atelier://playbook). ${has ? 'It has a model: ' : 'generate_model from its still (TRELLIS.2 for hard-surface things; read the playbook on which generator suits which body), then '}model_fit_view. The fit should reach ${FIT_IOU_WARN} IoU; if it doesn't, look at the still: it may be drawn turned from its name, or from another camera (style.views by kind). Ask in the task if the camera is in doubt.
+1. Read the playbook (resource atelier://playbook). ${has ? 'It has a model: ' : "generate_model { candidates: 'default' } (a tournament scored against every still; a model sheet from reference_generate { mode: 'model-sheet' } helps the multi-view entrants), or one generator (TRELLIS.2 for hard-surface things; read the playbook on which generator suits which body), then "}model_fit_view. The fit should reach ${FIT_IOU_WARN} IoU; if it doesn't, look at the still: it may be drawn turned from its name, or from another camera (style.views by kind). Ask in the task if the camera is in doubt.
+   direction_audit: a still drawn as another direction is renamed or kept as a reference before rendering (ask in the task if it isn't clear which); model_score shows how well the model agrees with every still.
 2. generate_rotation { assetId: "${a.assetId}", method: 'model', output: '${outputOf(project, a)}'${a.directions ? `, directions: "${a.directions}"` : ''} }.
 3. normalise_frames and qa_report; check the ring of directions turns the right way (e faces right) on the contact sheet.`;
   },
   steps: (project, a) => [
+    {
+      id: 'audit',
+      title: 'Audit the stills',
+      run: async () => {
+        const r = await directionAudit(project, { assetId: a.assetId });
+        const off = r.entries.filter(e => e.really);
+        return { note: off.length ? `drawn as other directions: ${off.map(e => `${e.key} at ${Math.round(e.yaw)}° (${e.really})`).join(', ')}` : `${r.entries.length} still(s) drawn where their names say` };
+      },
+    },
     {
       id: 'render',
       title: 'Render every direction',

@@ -19,7 +19,7 @@ Effects always apply in the same order, whatever order you add them: palette swa
 > Give `**<hero>**` a 1 px dark outline (**<#1a1020>**) and a ground shadow. Add a white hit flash for **<walk and idle>**, and a feet collision box. Re-normalise and show me the sheet.
 
 - **`outline`**: `width` in px, `colour`, and `corners: true` for rounder outlines. `inner: true` recolours the sprite's own edge instead of growing it, which helps when the canvas is tight. **Outer outlines need spare canvas:** QA reports pixels pushed past the edge.
-- **`drop_shadow`**: an ellipse on the baseline, as wide as the body (`opacity` defaults to 0.35). It needs a few rows below the baseline; if there's no room, it's raised. In pixel art it's a hard-edged checkerboard, not soft alpha. For UI and icons, use `shape: "offset"` with an `offset` like `{x: 1, y: 1}`.
+- **`drop_shadow`**: an ellipse on the baseline, as wide as the body (`opacity` defaults to 0.35). It needs a few rows below the baseline; if there's no room, it's raised. In pixel art it's a hard-edged checkerboard, not soft alpha. For UI and icons, use `shape: "offset"` with an `offset` like `{x: 1, y: 1}`. For an asset rendered from a 3D model, `shape: "model"` uses the shadow the model itself casts, rendered beside each direction ([page 11](11-models.md#recipe-the-models-own-shadow)).
 - **`hit_flash`**: adds `walk-hit`, `idle-hit` and so on. In the game, switch to `walk-hit` for a frame or two, keeping the frame index. Limit `animations` to keep the sheet small. Change `colour` (red for poison) and `strength` (1 is flat colour).
 - **`collision_shape`**: see [below](#collision-shapes).
 

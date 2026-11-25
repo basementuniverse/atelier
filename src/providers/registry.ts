@@ -173,9 +173,9 @@ export class Providers {
 }
 
 const STATIC_CAPABILITIES: Record<ImageProviderName, readonly Capability[]> = {
-  pixellab: ['image', 'edit', 'remove-background', 'rotate', 'character', 'animate-character', 'tileset', 'skeleton', 'balance'],
+  pixellab: ['image', 'edit', 'remove-background', 'rotate', 'character', 'animate-character', 'tileset', 'skeleton', 'pixelart', 'balance'],
   ludo: ['image', 'edit', 'remove-background', 'rotate', 'animate-image', 'animate-keyframes', 'transfer-motion', 'proxy', 'model', 'rig', 'animate-model', 'balance'],
   openai: ['image', 'edit'],
-  replicate: ['remove-background', 'layers', 'depth'],
+  replicate: ['edit', 'remove-background', 'layers', 'depth'],
   fal: ['model', 'rig'],
 };

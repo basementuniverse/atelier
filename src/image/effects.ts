@@ -18,6 +18,8 @@ export type EffectContext = {
   pixel: boolean;
   pivot: { x: number; y: number };
   baselineY: number;
+  /** drop_shadow { shape: 'model' }: the model's shadow for this frame, at the canvas size (its alpha is the shadow) */
+  shadow?: Rgba;
 };
 
 export type EffectOutput = {
@@ -133,7 +135,18 @@ export function dropShadow(img: Rgba, e: Extract<Effect, { type: 'drop_shadow' }
     shadow.data[i + 3] = Math.max(shadow.data[i + 3], a);
   };
 
-  if (e.shape === 'offset') {
+  if (e.shape === 'model') {
+    // the shadow rendered with the frame, where it falls (nothing when the frame has none)
+    const s = ctx.shadow;
+    if (s) {
+      for (let y = 0; y < Math.min(h, s.height); y++) {
+        for (let x = 0; x < Math.min(w, s.width); x++) {
+          const a = s.data[(y * s.width + x) * 4 + 3];
+          if (a) put(x + Math.round(e.offset.x), y + Math.round(e.offset.y), a / 255);
+        }
+      }
+    }
+  } else if (e.shape === 'offset') {
     const { x: ox, y: oy } = e.offset;
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {

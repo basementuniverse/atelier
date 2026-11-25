@@ -1,6 +1,8 @@
 // The Model page (SPEC §11, Phase 7): an asset's 3D model in an orbit view, a
 // ring of every direction rendered live, the fit against the source, a lit
-// preview, rendering directions into frames, and the box editor.
+// preview, rendering directions into frames, and the box editor. Phase 14 adds
+// the report card and direction audit, the angle each still was drawn at on the
+// ring, handles on the fit, and painting the texture.
 //
 // Every picture that becomes or judges a frame is drawn by /render/raster.js,
 // the module tools render with in Node, so this page shows exactly what a tool
@@ -12,6 +14,8 @@ import { fitScale, viewCamera } from '/render/camera.js';
 import { loadScene } from '/render/gltf.js';
 import { frontMatrix, groundScene, render, scenePoints } from '/render/raster.js';
 import { bleedTexture, primitiveMeshes } from '/render/primitives.js';
+import { ModelReport } from '../components/model-report.js';
+import { TexturePaint } from '../components/texture-paint.js';
 
 const html = htm.bind(h);
 
@@ -188,7 +192,7 @@ function OrbitView({ glbUrl, frontYaw, view, gameYaw, game }) {
 // The ring: every direction, rendered live by the shared renderer
 // -----------------------------------------------------------------------------
 
-function DirectionRing({ model, d, frontYaw, directions, selected, onSelect }) {
+function DirectionRing({ model, d, frontYaw, directions, selected, onSelect, drawn = [] }) {
   const [shots, setShots] = useState({});
   const size = directions.length > 16 ? 48 : directions.length > 8 ? 64 : 84;
   useEffect(() => {
@@ -235,7 +239,18 @@ function DirectionRing({ model, d, frontYaw, directions, selected, onSelect }) {
         <span>${dir}</span>
       </button>`;
     })}
-    <div class="ring-centre muted">pitch ${d.view.pitch}°<br />${d.view.mode}</div>
+    ${drawn.map(m => {
+      // where the audit found the still was drawn, inside the ring
+      const r = (twoRings ? inner : outer) - size / 2 - 16;
+      const yaw = (m.yaw * Math.PI) / 180;
+      return html`<span
+        class=${`ring-drawn ${m.off ? 'off' : ''}`}
+        style=${`left:${box / 2 + Math.sin(yaw) * r}px;top:${box / 2 + Math.cos(yaw) * r}px`}
+        title=${`${m.key} was drawn at ${Math.round(m.yaw)}°, ${Math.round(m.pitch)}° down (${m.source})`}
+        >${m.label}</span
+      >`;
+    })}
+    <div class="ring-centre muted">pitch ${d.view.pitch}°<br />${d.view.mode}${drawn.length ? html`<br /><span title="Where each still was really drawn (the audit)">● drawn at</span>` : ''}</div>
   </div>`;
 }
 
@@ -294,6 +309,9 @@ function FitCheck({ model, d, frontYaw, fit, onFit, onSave, onAuto, busy }) {
     img.src = still.url;
   }, [still?.url]);
   const [iou, setIou] = useState();
+  // where the handles are, in the still's px: the ground point and the top of the render
+  const placed = useRef();
+  const drag = useRef();
   useEffect(() => {
     if (!model || !src) return;
     const v = frameView(d, fit, src.img);
@@ -335,7 +353,62 @@ function FitCheck({ model, d, frontYaw, fit, onFit, onSave, onAuto, busy }) {
       ctx.drawImage(tr, 0, 0, c.width, c.height);
       ctx.globalAlpha = 1;
     }
+    // the handles: a cross on the ground point (drag the figure to move it), a square at the top (drag it, or scroll, to scale)
+    let top = v.origin.y;
+    find: for (let y = 0; y < r.height; y++) for (let x = 0; x < r.width; x++) if (r.data[(y * r.width + x) * 4 + 3] > 127) {
+      top = y;
+      break find;
+    }
+    placed.current = { zoom, origin: v.origin, top };
+    const ox = v.origin.x * zoom, oy = v.origin.y * zoom, ty = top * zoom;
+    ctx.save();
+    ctx.strokeStyle = '#e0457b';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(ox, oy);
+    ctx.lineTo(ox, ty);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(ox - 9, oy);
+    ctx.lineTo(ox + 9, oy);
+    ctx.moveTo(ox, oy - 9);
+    ctx.lineTo(ox, oy + 9);
+    ctx.stroke();
+    ctx.fillStyle = '#e0457b';
+    ctx.fillRect(ox - 5, ty - 5, 10, 10);
+    ctx.restore();
   }, [model, src, fit, frontYaw, mode, alpha]);
+
+  const stillAt = e => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const k = e.currentTarget.width / rect.width;
+    const p = placed.current;
+    return { x: ((e.clientX - rect.left) * k) / p.zoom, y: ((e.clientY - rect.top) * k) / p.zoom, p };
+  };
+  const ws = d.workingScale;
+  const r4 = v => Math.round(v * 10000) / 10000;
+  const q = v => Math.round(v * 4) / 4;
+  const down = e => {
+    if (!placed.current) return;
+    const { x, y, p } = stillAt(e);
+    const onHandle = Math.abs(x - p.origin.x) * p.zoom < 10 && Math.abs(y - p.top) * p.zoom < 10;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = onHandle && p.origin.y - p.top > 2 ? { kind: 'scale', scale: fit.scale, span: p.origin.y - p.top, oy: p.origin.y } : { kind: 'move', x, y, offset: fit.offset };
+  };
+  const move = e => {
+    const g = drag.current;
+    if (!g || !(e.buttons & 1)) return;
+    const { x, y } = stillAt(e);
+    if (g.kind === 'move') onFit({ ...fit, offset: [q(g.offset[0] + (x - g.x) / ws), q(g.offset[1] + (y - g.y) / ws)] });
+    else onFit({ ...fit, scale: r4(Math.max(0.01, g.scale * (g.oy - y) / g.span)) });
+  };
+  const up = () => (drag.current = undefined);
+  const wheel = e => {
+    e.preventDefault();
+    onFit({ ...fit, scale: r4(Math.max(0.01, fit.scale * (e.deltaY < 0 ? 1.02 : 1 / 1.02))) });
+  };
   if (!still) return html`<p class="muted">No raw/${animation}/${direction} still to fit to.</p>`;
   const field = (label, key, step, idx) => html`<label class="row">
     <span style="width:64px">${label}</span>
@@ -352,7 +425,7 @@ function FitCheck({ model, d, frontYaw, fit, onFit, onSave, onAuto, busy }) {
   </label>`;
   return html`<div class="row" style="align-items:flex-start;gap:16px;flex-wrap:wrap">
     <div class="stack">
-      <canvas class="checker" ref=${canvas}></canvas>
+      <canvas class="checker fit-canvas" ref=${canvas} onPointerDown=${down} onPointerMove=${move} onPointerUp=${up} onWheel=${wheel} title="Drag to move the model; drag the square, or scroll, to scale it about its ground point"></canvas>
       <div class="row">
         <div class="seg">
           <button class=${mode === 'onion' ? 'on' : ''} onClick=${() => setMode('onion')}>Onion skin</button>
@@ -369,7 +442,7 @@ function FitCheck({ model, d, frontYaw, fit, onFit, onSave, onAuto, busy }) {
         <button class="primary" disabled=${busy} onClick=${onSave}>Save fit</button>
         <button disabled=${busy} onClick=${onAuto} title="Search every view for the best overlap (free)">Fit automatically</button>
       </div>
-      <span class="muted">Scale is canvas px per model unit: rendered frames use it, so the model keeps the source's size.</span>
+      <span class="muted">Scale is canvas px per model unit: rendered frames use it, so the model keeps the source's size. On the picture, drag the model to move its ground point (the cross), and drag the square, or scroll, to scale it.</span>
     </div>
   </div>`;
 }
@@ -606,7 +679,7 @@ export function ModelPage({ assetId, request, onSubmitted }) {
   };
   const renderDirections = async () => {
     const directions = renderOpts.preset === 'asset' ? undefined : renderOpts.preset;
-    await post('/render', { animation: renderOpts.animation || 'stand', ...(directions ? { directions } : {}), ...(renderOpts.output ? { output: renderOpts.output } : {}) }, html`Rendered and normalised ${renderOpts.animation || 'stand'}. <a href=${`#/asset/${id}`}>See the frames</a>.`);
+    await post('/render', { animation: renderOpts.animation || 'stand', ...(directions ? { directions } : {}), ...(renderOpts.output ? { output: renderOpts.output } : {}), ...(renderOpts.engine ? { engine: renderOpts.engine } : {}) }, html`Rendered and normalised ${renderOpts.animation || 'stand'}. <a href=${`#/asset/${id}`}>See the frames</a>.`);
   };
   const queueRedraw = async () => {
     setBusy(true);
@@ -648,6 +721,11 @@ export function ModelPage({ assetId, request, onSubmitted }) {
   if (!d || !fit) return html`<p class="muted">Loading…</p>`;
   const rec = d.model;
   const dyn = { ...d, yaws: yawsAll };
+  const drawnMarks = Object.entries(d.drawnAt ?? {}).map(([key, v]) => {
+    const [anim, dir] = key.split('/');
+    const off = Math.abs(wrap(v.yaw - (d.yaws[dir] ?? 0))) > (d.drawnOff ?? 22.5);
+    return { key, yaw: v.yaw, pitch: v.pitch, source: v.source, off, label: anim === 'stand' ? dir : key };
+  });
   return html`
     ${!request &&
     html`<div class="row" style="justify-content:space-between;margin-bottom:8px">
@@ -699,7 +777,7 @@ export function ModelPage({ assetId, request, onSubmitted }) {
             <option value="yaw-32">yaw-32</option>
           </select>
         </div>
-        <${DirectionRing} model=${model} d=${dyn} frontYaw=${front} directions=${ringDirections} selected=${selected} onSelect=${setSelected} />
+        <${DirectionRing} model=${model} d=${dyn} frontYaw=${front} directions=${ringDirections} selected=${selected} onSelect=${setSelected} drawn=${drawnMarks} />
       </div>
       <div class="card"><${LitPreview} model=${model} d=${dyn} frontYaw=${front} direction=${selected} /></div>
       ${rec.rig && html`<${RigCard} d=${d} key=${rec.rig.file} />`}
@@ -707,6 +785,8 @@ export function ModelPage({ assetId, request, onSubmitted }) {
     <div class="seg" style="margin:16px 0 8px">
       ${rec && html`<button class=${tab === 'fit' ? 'on' : ''} onClick=${() => setTab('fit')}>Fit</button>`}
       ${rec && html`<button class=${tab === 'render' ? 'on' : ''} onClick=${() => setTab('render')}>Render directions</button>`}
+      ${rec && html`<button class=${tab === 'report' ? 'on' : ''} onClick=${() => setTab('report')}>Report card</button>`}
+      ${rec && html`<button class=${tab === 'texture' ? 'on' : ''} onClick=${() => setTab('texture')}>Texture</button>`}
       <button class=${tab === 'boxes' || !rec ? 'on' : ''} onClick=${() => setTab('boxes')}>Box editor</button>
     </div>
     ${rec && tab === 'fit' &&
@@ -741,17 +821,26 @@ export function ModelPage({ assetId, request, onSubmitted }) {
             <option value="pixel">pixel: pixelated, on the palette</option>
           </select>
         </label>
+        <label class="row" title=${d.engine?.blender ? 'Blender lights the model with Cycles and casts its own soft shadow' : 'Blender isn\'t installed or won\'t run (docs/SETUP.md)'}>Engine
+          <select value=${renderOpts.engine ?? ''} onChange=${e => setRenderOpts({ ...renderOpts, engine: e.target.value })}>
+            <option value="">default (${d.engine?.name ?? 'builtin'})</option>
+            <option value="builtin">built-in</option>
+            <option value="blender" disabled=${!d.engine?.blender}>Blender${d.engine?.blender ? '' : ' (not found)'}</option>
+          </select>
+        </label>
       </div>
       <div class="row">
         <button class="primary" disabled=${busy} onClick=${renderDirections}>Render directions</button>
         <button disabled=${busy} onClick=${queueRedraw} title="Paid: Claude redraws each render in the asset's style">Redraw…</button>
       </div>
       <span class="muted">
-        Rendering writes raw frames (one scale for every direction, the model's ground point on the pivot) and normalises them, free. A preset replaces the asset's directions; east-facing ones are flipped if the asset flips. Redraw queues a task for Claude, since redraws are paid.
+        Rendering writes raw frames (one scale for every direction, the model's ground point on the pivot) and normalises them, free, with the model's shadow beside each for drop_shadow { shape: 'model' }${d.shadows?.length ? ` (shadows rendered for ${d.shadows.join(', ')})` : ''}. A preset replaces the asset's directions; east-facing ones are flipped if the asset flips. Redraw queues a task for Claude, since redraws are paid.
       </span>
       ${Object.keys(d.rendered).length > 0 &&
       html`<div class="muted">Rendered: ${Object.entries(d.rendered).map(([a, r]) => `${a} (${r.output}, ${r.directions.length} directions, ${round(r.scale, 2)} px a unit)`).join('; ')}</div>`}
     </div>`}
+    ${rec && tab === 'report' && html`<div class="card"><${ModelReport} d=${d} onData=${r => take(r)} /></div>`}
+    ${rec && tab === 'texture' && html`<div class="card"><${TexturePaint} model=${model} d=${dyn} frontYaw=${front} direction=${selected} onApplied=${r => take(r, 'The texture is changed; the old model is in the history.')} /></div>`}
     ${(tab === 'boxes' || !rec) &&
     html`<div class="card">
       <${BoxEditor} d=${d} fit=${fit} busy=${busy} setBusy=${setBusy} setError=${setError} onSaved=${(data, msg) => (take(data, msg), setTab('fit'))} />

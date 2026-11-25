@@ -169,6 +169,9 @@ describe('MCP server', () => {
         'kit_part_add',
         'kit_sweep',
         'pose_still',
+        // Phase 14
+        'direction_audit',
+        'model_score',
       ].sort()
     );
   });
