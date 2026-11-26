@@ -54,6 +54,10 @@ import { createReference, extractReference, slugLabel } from '../core/refsheets.
 import { editModel, fitModelView, modelOf, rotateFromModel } from '../core/models.js';
 import { DRAWN_OFF, directionAudit, keepStillAsReference, renameStill } from '../core/audit.js';
 import { reportCard, scoreModels } from '../core/tournament.js';
+import { assistantRoutes } from './assistant.js';
+import { assistantKey } from '../core/assistant.js';
+import { taskFromFinding } from '../core/review.js';
+import { claudePath, listWork, scheduledRunDue, startWork, stopWork } from '../core/work.js';
 import { blenderPath } from '../core/blender.js';
 import { editModelTexture } from '../core/modeltools.js';
 import { MotionExistsError, deleteMotion, editStoredMotion, getMotion, historySummary, motionSeconds, libraryDir, listMotions, describeSeam, seamReport, stepHistory } from '../core/motions.js';
@@ -156,7 +160,25 @@ const BudgetPatch = z.object({
       perSessionUsd: z.number().nonnegative().nullable().optional(),
       perDayUsd: z.number().nonnegative().nullable().optional(),
     })
-    .strict(),
+    .strict()
+    .optional(),
+  /** the assistant (Phase 15) */
+  assistant: z
+    .object({
+      model: z.string().regex(/^[a-z0-9.-]+$/).optional(),
+      effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional(),
+      perDayUsd: z.number().nonnegative().optional(),
+    })
+    .strict()
+    .optional(),
+  /** unattended runs of the queue (Phase 15); a null schedule turns it off */
+  work: z
+    .object({
+      budgetUsd: z.number().positive().optional(),
+      schedule: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional(),
+    })
+    .strict()
+    .optional(),
 });
 
 const AssetPatch = z
@@ -278,11 +300,24 @@ export async function startWebServer(
     maxTries?: number;
     /** who is serving: an MCP server or `atelier web` (shown in the project switcher) */
     kind?: Instance['kind'];
+    /** the assistant's Anthropic client (tests inject one with a fake fetch) */
+    assistantClient?: import('@anthropic-ai/sdk').default;
   }
 ): Promise<WebServer> {
   const host = opts.host ?? '127.0.0.1';
   let selfUrl = '';
   let balanceCache: { time: number; value: unknown } | undefined;
+  /** the assistant's panel (Phase 15): its tools start on first use */
+  const assistant = assistantRoutes(project, providers, { client: opts.assistantClient });
+  /** the nightly run of the queue (Phase 15, work.schedule), checked every minute while this serves */
+  const schedule = setInterval(() => {
+    try {
+      if (project.isInitialised() && scheduledRunDue(project)) startWork(project, { trigger: 'schedule' }).catch(e => log('work:', e instanceof Error ? e.message : e));
+    } catch (e) {
+      log('work:', e instanceof Error ? e.message : e);
+    }
+  }, 60_000);
+  schedule.unref();
 
   /**
    * The widget preview's MCP client (Phase 10): Atelier's own tools, in this
@@ -395,6 +430,7 @@ export async function startWebServer(
       nextStage: s.next,
       next,
       qa: a.qa ? { ...a.qa, current: s.facts.qaCurrent } : undefined,
+      review: a.review,
     };
   };
 
@@ -673,6 +709,36 @@ export async function startWebServer(
     if (!project.isInitialised()) throw new HttpError(409, `No Atelier project at ${project.root}`);
     const db = project.db();
 
+    if (resource === 'work') {
+      // Run the queue now (Phase 15): headless Claude Code, its progress kept in work_runs
+      if (!id && method === 'GET') {
+        const cfg = project.config().work;
+        return { runs: listWork(project), budgetUsd: cfg.budgetUsd, schedule: cfg.schedule ?? null, claude: claudePath(project), queued: listTasks(project, { status: ['queued'] }).length };
+      }
+      if (!id && method === 'POST') {
+        const b = z.object({ budgetUsd: z.number().positive().max(1000).optional() }).parse(body ?? {});
+        try {
+          const { run } = await startWork(project, { budgetUsd: b.budgetUsd, trigger: 'web' });
+          return run;
+        } catch (e) {
+          throw new HttpError(409, e instanceof Error ? e.message : String(e));
+        }
+      }
+      if (id && sub === 'stop' && method === 'POST') return stopWork(project, id);
+    }
+
+    if (resource === 'assistant') {
+      try {
+        const r = await assistant.json(method, parts.slice(1), body);
+        if (r === undefined) throw new HttpError(404, 'Not found');
+        return r;
+      } catch (e) {
+        if (e instanceof Error && /^No conversation /.test(e.message)) throw new HttpError(404, e.message);
+        if (e instanceof Error && !(e instanceof HttpError) && !(e instanceof z.ZodError)) throw new HttpError(400, e.message);
+        throw e;
+      }
+    }
+
     if (resource === 'status' && method === 'GET') {
       const style = project.styleGuide();
       return {
@@ -700,15 +766,16 @@ export async function startWebServer(
           };
         })(),
         reviews: listTasks(project, { status: ['review', 'blocked'] }).map(t => ({ id: t.id, title: t.title, status: t.status, at: t.updatedAt })),
-        config: { budgets: project.config().budgets },
+        config: { budgets: project.config().budgets, assistant: project.config().assistant, work: project.config().work, assistantKey: !!assistantKey() },
       };
     }
 
     if (resource === 'config' && method === 'PATCH') {
-      // the Settings page: budgets only; keys stay in .env
+      // the Settings page: budgets, the assistant and queue runs; keys stay in .env
       const b = BudgetPatch.parse(body);
-      project.updateConfig({ budgets: b.budgets });
-      return { budgets: project.config().budgets };
+      project.updateConfig(b);
+      const c = project.config();
+      return { budgets: c.budgets, assistant: c.assistant, work: c.work };
     }
 
     if (resource === 'next' && method === 'GET') {
@@ -1050,6 +1117,15 @@ export async function startWebServer(
         return results.map(r => ({ animation: r.animation, direction: r.direction, frames: r.frames, mirroredFrom: r.mirroredFrom, flags: r.report?.flags }));
       }
       if (sub === 'qa' && method === 'GET') return qaReport(project, id);
+      if (sub === 'review-task' && method === 'POST') {
+        // the art review (Phase 15): Fix this beside a finding
+        const b = z.object({ index: z.number().int().nonnegative() }).parse(body);
+        try {
+          return taskRow(taskFromFinding(project, id, b.index));
+        } catch (e) {
+          throw new HttpError(400, e instanceof Error ? e.message : String(e));
+        }
+      }
       if (sub === 'qa-task' && method === 'POST') {
         // QA → task (Phase 12): Fix this beside an issue
         const issue = z.object({ level: z.enum(['error', 'warn', 'info']).default('warn'), where: z.string(), message: z.string() }).parse(body);
@@ -1341,6 +1417,8 @@ export async function startWebServer(
           body = text ? JSON.parse(text) : {};
         }
         const parts = url.pathname.slice(5).split('/').filter(Boolean).map(decodeURIComponent);
+        // the assistant's turns stream (Phase 15)
+        if (parts[0] === 'assistant' && project.isInitialised() && (await assistant.stream(method, parts, body, res))) return;
         const result = await api(method, parts, url.searchParams, body);
         return send(res, 200, JSON.stringify(result ?? null), MIME['.json']);
       }
@@ -1408,6 +1486,8 @@ export async function startWebServer(
     close: () =>
       new Promise<void>(resolve => {
         widgetClient?.then(c => c.close()).catch(() => {});
+        void assistant.close().catch(() => {});
+        clearInterval(schedule);
         unregister();
         server.closeAllConnections();
         server.close(() => resolve());

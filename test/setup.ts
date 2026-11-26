@@ -15,6 +15,8 @@ process.env.ATELIER_STATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-s
 // the shared motion library (Phase 8): a private temp dir, never the developer's ~/.local/share
 process.env.ATELIER_LIBRARY_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-library-'));
 for (const name of Object.values(KEYS)) delete process.env[name];
+// the assistant's (Phase 15): tests inject a fake client
+for (const name of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) delete process.env[name];
 
 /** Belt and braces: any un-faked request to a non-local host fails loudly. */
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);

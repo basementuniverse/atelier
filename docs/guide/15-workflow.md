@@ -78,11 +78,11 @@ The web app is laid out the way an art department works, with money and logs at 
 | **Direction** | The style guide and palette, the cameras per kind of asset, and the reference library |
 | **Production** | Every asset on a board by stage, filtered by kind, each card with its next step. **New asset** and **New reference** start here |
 | **Studios** | The Model page, Motions, Joints, and Character Studio for each kit ([page 16](16-character-kits.md)) |
-| **Work** | Waiting for you, the queue, and recipe runs |
+| **Work** | Waiting for you, the queue (with **Run the queue now**), and recipe runs |
 | **Ship** | Each asset's export state, **Export** per asset, **Export everything** (the combined content list), and the export preview |
-| **Settings** | Budgets (the daily cap), notifications, keys, balances, the cost ledger, and History |
+| **Settings** | Budgets (the daily cap), the assistant and queue runs, notifications, keys, balances, the cost ledger, and History |
 
-Old links (`#/queue`, `#/assets`, `#/model/<id>`…) still work: they open the new place.
+Old links (`#/queue`, `#/assets`, `#/model/<id>`…) still work: they open the new place. **Ask Claude**, at the right of the header, opens the assistant beside any page ([page 17](17-assistant.md)).
 
 ### The Asset page's tabs
 

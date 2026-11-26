@@ -151,6 +151,22 @@ describe('every route renders', () => {
     }
   }, 60_000);
 
+  it('opens the assistant panel beside any page (Phase 15)', async () => {
+    await visit('#/');
+    (document.querySelector('.chat-toggle') as HTMLButtonElement).click();
+    for (const hash of ['#/', '#/asset/hero', '#/work/queue', '#/settings']) {
+      const r = await visit(hash);
+      expect(r.errors, hash).toEqual([]);
+      expect(document.querySelector('.chat'), hash).not.toBeNull();
+    }
+    // no key in tests: the panel says what it needs
+    expect(document.querySelector('.chat')!.textContent).toMatch(/ANTHROPIC_API_KEY/);
+    expect(document.querySelector('main')!.textContent).toMatch(/Assistant and queue runs/);
+    (document.querySelector('.chat-close') as HTMLButtonElement).click();
+    await settle();
+    expect(document.querySelector('.chat')).toBeNull();
+  }, 60_000);
+
   it('sends the routes from before Phase 12 to their sections', async () => {
     const moved: [string, string][] = [
       ['#/inbox', '#/work'],

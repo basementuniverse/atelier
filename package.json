@@ -24,6 +24,7 @@
     "prepare": "npm run build"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
     "@modelcontextprotocol/ext-apps": "^1.7.5",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "fflate": "^0.8.3",

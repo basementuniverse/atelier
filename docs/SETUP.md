@@ -164,6 +164,18 @@ Budgets live in each game's `art/atelier.json` and apply per session (one MCP se
 
 `usdPerUnit` turns Ludo credits (and PixelLab subscription generations, if you like) into dollars for the USD cap and the dashboard. Work the value out from your plan's price ÷ credits. Once a cap is reached, paid calls are refused until you raise it or restart the server. `perDayUsd` and `perDayUnits` are optional caps per calendar day, added up from the ledger, so they hold across restarts: set them if you'll run the [task queue](guide/9-tasks.md) unattended.
 
+### 4i. Anthropic (the web app's assistant, optional)
+
+The web app's **Ask Claude** panel (Phase 15) calls the Anthropic API directly. API use is billed apart from a Claude subscription, by the token: a short exchange about a page costs a few cents; a long one with many tool calls, a dollar or more. Everything else in Atelier works without it.
+
+1. Go to <https://platform.claude.com>, sign in, and add credit under *Billing*.
+2. **Create a key.** *Settings → API keys → Create key*, name it `atelier`, copy it (it starts `sk-ant-`).
+3. In `.env`: `ANTHROPIC_API_KEY=sk-ant-…`, then restart the MCP server or `atelier web`.
+
+The assistant uses Claude Opus 5.5 by default, at medium effort. Its spend goes in the ledger as `anthropic`, capped at $5 a day (`assistant.perDayUsd`) as well as by the budgets; change the model, effort and cap on the web app's Settings page. Provider calls it makes count against the budgets as usual, and each paid one waits for your Approve in the panel.
+
+**Unattended queue runs** (`atelier work`, and Run the queue now on Work → Queue) use Claude Code instead: install it (<https://docs.claude.com/claude-code>) and sign in once with `claude`. They're billed to your Claude account or API key the way Claude Code is; Atelier caps only the provider spend.
+
 ## 5. Prepare a game project
 
 In the game repo, make sure the packages Atelier exports for are installed:

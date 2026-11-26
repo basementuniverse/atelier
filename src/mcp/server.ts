@@ -77,6 +77,7 @@ import { contactSheet } from '../image/sheet.js';
 import { assetVersion, clientHasWidgets, registerApps, uiMeta } from './apps.js';
 import { modelTournament, reportCard, type Standings } from '../core/tournament.js';
 import { registerModelTools } from './models.js';
+import { registerReviewTools } from './review.js';
 import { PLAYBOOK_URI, registerWorkflow } from './workflow.js';
 import { registerKitTools } from './kit.js';
 import { assetStage, stageContext, stageLine } from '../core/stage.js';
@@ -179,6 +180,8 @@ export type ServerOptions = {
   providers?: Providers;
   /** start the companion web app immediately (the CLI does; tests don't) */
   startWeb?: boolean;
+  /** asked before every paid call (the web app's assistant, Phase 15) */
+  spendGate?: Project['spendGate'];
 };
 
 /** A tournament's standings as lines, best first */
@@ -221,7 +224,7 @@ Human steps (human_pick, human_review, human_mask, human_pose, human_annotate, h
 The task queue: the user writes tasks in the web app (Queue page) for you to do later. When asked to "complete queued tasks" (the complete-queued-tasks prompt has the full protocol): task_list (with the user's budgetUsd if they gave one), then for each ready task in order: task_claim, task_get (look at the images: they show what the user saw), do the work with the normal tools, normalise and QA, then task_complete with a summary. Policy "candidates": stop at a human_pick and complete with it. Policy "plan": spend nothing, task_update { plan }. A task's paint-over goes to edit_image { paintover } on its paintoverAt frame (its mask, if any, as mask); a brief's references and styleReferences go to generation as references and styleReferences. Need an answer? task_update { block: "<question>" } and move on: don't ask in chat mid-run. Never rewrite a task's instructions; write in its thread.`;
 
 /** The processing protocol, as the complete-queued-tasks prompt hands it to Claude (SPEC §12, Phase 5) */
-function queuePrompt(args: { budgetUsd?: string; assetId?: string; limit?: string; tasks?: string }): string {
+export function queuePrompt(args: { budgetUsd?: string; assetId?: string; limit?: string; tasks?: string }): string {
   const budget = args.budgetUsd ? Number(args.budgetUsd) : undefined;
   const ids = args.tasks?.split(/[\s,]+/).filter(Boolean);
   const scope = [
@@ -250,6 +253,7 @@ function queuePrompt(args: { budgetUsd?: string; assetId?: string; limit?: strin
 
 export function createServer(projectRoot: string, opts: ServerOptions = {}): McpServer {
   const project = new Project(projectRoot);
+  project.spendGate = opts.spendGate;
   // the version is filled in once every tool is registered: the server keeps this object, not a copy
   const info = { name: 'atelier', version: VERSION };
   const server = new McpServer(info, { instructions: INSTRUCTIONS });
@@ -300,6 +304,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   registerWorkflow(server, project);
   registerKitTools(server, project, providers);
   registerModelTools(server, project);
+  registerReviewTools(server, project);
   /** A recipe task's steps, as task_get shows them */
   const recipeTaskView = (r: { id: string; args: Record<string, unknown> }) => {
     try {

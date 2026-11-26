@@ -172,6 +172,8 @@ describe('MCP server', () => {
         // Phase 14
         'direction_audit',
         'model_score',
+        // Phase 15
+        'qa_review',
       ].sort()
     );
   });

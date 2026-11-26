@@ -75,7 +75,7 @@ export function resolveMirror(m: boolean | 'flip' | 'generate' | Record<string, 
 }
 
 /** Asset fields whose changes leave the export as it was */
-const NO_EXPORT_EFFECT = /^(status|reviewNotes|description|kind|history|provider|rig|references|reference|model|modelHistory|qa|kit\.sweep|drawnAt)(\.|$)|^animations\.[^.]+\.(contacts|action|skeleton)$/;
+const NO_EXPORT_EFFECT = /^(status|reviewNotes|description|kind|history|provider|rig|references|reference|model|modelHistory|qa|kit\.sweep|drawnAt|review)(\.|$)|^animations\.[^.]+\.(contacts|action|skeleton)$/;
 
 /** Whether changes at these asset paths (from changedPaths) alter the exported output */
 export function affectsExport(paths: string[]): boolean {
@@ -124,6 +124,9 @@ export function exportStateOf(history: ProvenanceEntry[]): ExportState {
   return { exported: true, exportedAt: history[last].time, stale: changesSince.length > 0, changesSince };
 }
 
+/** A paid call about to be made, as the spend gate sees it */
+export type SpendCall = { provider: string; kind: string; op: string; assetId?: string; estimate?: { amount: number; unit: string; usd?: number } };
+
 export class Project {
   readonly root: string;
   readonly art: string;
@@ -133,6 +136,11 @@ export class Project {
   private _claims: { task: string; assetId?: string }[] = [];
   /** a run of the task queue: spend since it started is capped by budgetUsd */
   run?: { startedAt: string; budgetUsd: number };
+  /**
+   * Called by runOp before anything is sent to a provider (Phase 15): the web
+   * app's assistant throws here to ask the user first. Unset, nothing waits.
+   */
+  spendGate?: (call: SpendCall) => void;
 
   constructor(root: string) {
     this.root = path.resolve(root);

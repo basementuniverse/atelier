@@ -3,6 +3,7 @@ import { html } from '../components/core.js';
 import { Inbox } from './inbox.js';
 import { Queue } from './queue.js';
 import { RunsList } from '../components/workflow.js';
+import { QueueRuns } from '../components/queue-runs.js';
 
 const TABS = [
   ['', 'Waiting for you'],
@@ -21,7 +22,7 @@ export function Work({ tab, others }) {
     <h1>Work</h1>
     <${SectionTabs} base="work" tabs=${TABS} current=${tab} />
     ${!tab && html`<${Inbox} embedded others=${others} />`}
-    ${tab === 'queue' && html`<${Queue} embedded />`}
+    ${tab === 'queue' && html`<${QueueRuns} /><${Queue} embedded />`}
     ${tab === 'runs' &&
     html`<div class="card">
       <h2>Recipe runs</h2>

@@ -73,6 +73,40 @@ function QaSummary({ d, onFixed }) {
   </div>`;
 }
 
+/** The last art review (qa_review, Phase 15): findings judged by eye, each with Fix this */
+function ReviewSummary({ d, onFixed }) {
+  const [queued, setQueued] = useState({});
+  const r = d.review;
+  if (!r) return null;
+  const fix = async n => {
+    try {
+      const t = await api(`assets/${encodeURIComponent(d.asset.id)}/review-task`, { method: 'POST', body: { index: n } });
+      setQueued(q => ({ ...q, [n]: t.id }));
+      onFixed?.();
+    } catch (e) {
+      setQueued(q => ({ ...q, [n]: { error: e.message } }));
+    }
+  };
+  const level = { error: 'error', warn: 'warn', note: 'info' };
+  return html`<div class="card">
+    <h2>Art review</h2>
+    <div class="muted">${fmtTime(r.at)} · by ${r.by === 'assistant' ? 'the assistant' : r.by === 'vision' ? 'Claude' : 'you'} · ${r.stage} · ${r.findings.length} finding(s)</div>
+    ${r.summary && html`<p>${r.summary}</p>`}
+    <ul class="issues">
+      ${r.findings.map((f, n) => {
+        const task = queued[n] ?? f.task;
+        return html`<li class=${level[f.severity]}>
+          <strong>${f.mark.id}.</strong> ${f.mark.at}: ${f.mark.note}
+          ${typeof task === 'string'
+            ? html` <a href=${`#/task/${task}`}>queued</a>`
+            : html` <button class="link" title="Queue an edit task for Claude, scoped to this frame, with the mark on it" onClick=${() => fix(n)}>Fix this</button>`}
+          ${task?.error && html` <span class="error-box">${task.error}</span>`}
+        </li>`;
+      })}
+    </ul>
+  </div>`;
+}
+
 function Overview({ d, library, reload, recipes }) {
   return html`
     <div class="card stack">
@@ -86,6 +120,7 @@ function Overview({ d, library, reload, recipes }) {
       <${RecipeBar} assetId=${d.asset.id} onDone=${reload} />
     </div>
     ${!isRefKind(d.asset.kind) && html`<div class="card"><h2>QA</h2><${QaSummary} d=${d} onFixed=${reload} /></div>`}
+    ${!isRefKind(d.asset.kind) && html`<${ReviewSummary} d=${d} onFixed=${reload} />`}
     <${ReferencesCard} d=${d} library=${library} onChange=${reload} />
   `;
 }

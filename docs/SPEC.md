@@ -18,7 +18,7 @@ Status as of 17 Nov 2026: **Phases 0–4 complete, including their gates. Phases
 
 **QA round, 22 Nov 2026:** fixes and tools from remaking the Recycling Centre's walking and carrying characters (§12 "QA round: characters"): the rig's own front, Ludo told the guide's length, motions measured in typical steps with whole-cycle loops, masked edits put back on their frame, proportions and hands checks against the stand, multi-view models and a flat-model check, model history and revert, texture recolouring, shared models, and smaller tool results.
 
-**Phases 0–14 are built.** What's left of them is live: the gates of Phases 5–13, the providers not yet called (fal, Meshy, SAM 3D Body, Ludo's rigging and clips), and the open questions in §14.
+**Phases 0–15 are built.** What's left of them is live: the gates of Phases 5–13, the providers not yet called (fal, Meshy, SAM 3D Body, Ludo's rigging and clips), and the open questions in §14.
 
 **Phase 11, built 24 Nov 2026:** the quick fixes left from round 2 of the 22 Nov QA round, and two from the review. Ludo's valid durations per model, checked before anything is sent, with `fitDuration` playing a short guide slowed to one (hydra takes 3–5 s); QA retries that add a proportion clause (and "seen from behind" for back views) and redraw loops that jump at their seam (`qa.maxSeam`) in the same call; contacts from the motion, both on the video path and in `qa_walk_cycle`; a server version that follows the tool schemas, and `tools/list_changed` once a client connects; front and back views checked for one arm held out; a camera per kind of asset (`style.views`, and `asset.view`); `model_fit_view` searching the whole turn when a hand-set front's ±30° overlaps under half, and saying when a fitted pitch is far from the asset's camera; and the logo. 517 offline tests; the pages checked in a browser. §12 "Phase 11" has the details.
 
@@ -28,9 +28,11 @@ Status as of 17 Nov 2026: **Phases 0–4 complete, including their gates. Phases
 
 **Phase 14, built 25 Nov 2026:** the model pipeline, version 2. `direction_audit` (the yaw and pitch each still was really drawn at, kept as `asset.drawnAt`, with rename and keep-as-reference, and a next step for a still drawn as another direction); `reference_generate { mode: 'model-sheet' }` with its checks; `generate_model { candidates }`, a tournament scored against every still (`model_score`), with Tripo and Ludo's `rig: true` as entrants; Blender as a render engine (`render.engine`, `scripts/blender-render.py`), on the built-in renderer's pixels; the model's own shadow (`drop_shadow { shape: 'model' }`) from either engine; `perImage` redraws, Qwen-Image-Edit on Replicate and PixelLab's `/image-to-pixelart`; the fit seeded from SAM 3D's pose; and on the Model page the report card, the drawn angles on the ring, handles on the fit and texture painting. 554 offline tests; the car audited, scored and rendered by both engines on a copy of the Recycling Centre's art, and the Model page checked in a browser on it. §12 "Phase 14" has the details.
 
+**Phase 15, built 26 Nov 2026:** the assistant. **Ask Claude**, a panel beside every page of the web app, on the Anthropic Messages API (`src/core/assistant.ts`, `src/web/assistant.ts`) with Atelier's own tools in-process: it knows the page, the asset, the viewer's frame, the marks drawn and the next steps; free tools run at once, and a paid call stops at `runOp`'s new spend gate until the user approves its estimate in the panel; its own API use is in the ledger as `anthropic`, under `assistant.perDayUsd`. `qa_review` (an art review by eye, the findings kept on the asset with Fix this beside each); `atelier work`, Run the queue now and a daily schedule (headless Claude Code, with only Atelier's tools). 565 offline tests, the panel tested against a fake Messages API and checked in a browser with a scripted fake. Not yet run live on the API. §12 "Phase 15" has the details.
+
 **Planned, 24 Nov 2026:** after a review against the Recycling Centre (§12 "The plan after Phase 10"), Phase 11 (built), then Phase 12 (the workflow spine: asset stages, next steps, recipes, and the web app rebuilt round them), Phase 13 (Character Studio: kits, anchors from the rig, head lock), Phase 14 (model pipeline, version 2: direction audit, model sheets, a tournament scored against every still, Blender renders) and Phase 15 (the assistant). Phases 16–21 are a backlog of every idea noted while building Phases 1–10 that isn't built yet.
 
-This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–14 are built, what's still to check live, and the plan for Phases 15–21. For installing and configuring Atelier, see [SETUP.md](./SETUP.md); for using it, see [the guide](./guide/README.md).
+This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–15 are built, what's still to check live, and the backlog of Phases 16–21. For installing and configuring Atelier, see [SETUP.md](./SETUP.md); for using it, see [the guide](./guide/README.md).
 
 ---
 
@@ -139,6 +141,7 @@ src/
   mcp/workflow.ts        Phase 12: next_steps, each recipe as an MCP prompt, the playbook resource (atelier://playbook)
   mcp/kit.ts             Phase 13: kit_create, kit_update, kit_part_add, kit_sweep, pose_still
   mcp/models.ts          Phase 14: direction_audit, model_score
+  mcp/review.ts          Phase 15: qa_review
   core/
     env.ts               .env loading (process.loadEnvFile), key lookup, stderr logger
     schema.ts            zod schemas: ProjectConfig, StyleGuide (+ ludo/openai provider styles), AssetRecord, AnimationSpec
@@ -190,6 +193,10 @@ src/
     audit.ts             Phase 14: directionAudit (drawnAt), renameStill, keepStillAsReference, DRAWN_OFF, directionOfYaw
     tournament.ts        Phase 14: modelTournament (entrants → generateModel each), scoreModel / scoreModels, reportCard
     blender.ts           Phase 14: blenderPath, renderBlender (one Blender run for every view, temp files under .atelier/)
+    assistant.ts         Phase 15: the assistant's loop (Assistant: send, answer), its own tools (open_page, run_recipe),
+                         prices by token (usageCost), the spend gate's approvals (Pending)
+    review.ts            Phase 15: reviewPack (sheets, references, rubric), recordReview (asset.review), taskFromFinding
+    work.ts              Phase 15: startWork / stopWork (headless Claude Code), listWork, mcpFor, scheduledRunDue
     references.ts        frame references and ref: specs (resolveRef, referenceImages), style and subject references (the asset's
                          standing ones by default), frontReference for providers that take one picture
     refsheets.ts         reference assets: placing images (trim, one canvas, labels), sheets split into figures (keyBackground,
@@ -258,6 +265,7 @@ src/
     export.ts            sheet + texture-atlas/sprite options + content list fragment; exportProject
     preview.ts           standalone preview HTML using the real packages
   web/server.ts          node:http JSON API + static client; Host/Origin checks
+  web/assistant.ts       Phase 15: the tool host (Atelier's MCP server in-process, with the spend gate), the assistant's routes, streamed turns
 web/                     client: index.html (import map), app.js (the shell: header, routes, redirects from the old routes), style.css;
                          cutout-runtime.js + .d.ts: CutoutSprite, copied to exports/ for games;
                          kit-runtime.js + .d.ts: KitSprite (Phase 13), copied to exports/ by a kit's export
@@ -373,6 +381,8 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 - `defaults.mirror`: `flip` (default) or `generate`, for new assets' east-facing directions (`atelier init --mirror`, `project_init { mirror }`).
 - `budgets` are enforced per session (see §2). Units without a `usdPerUnit` rate count as $0 against `perSessionUsd`, but `perSessionUnits` still caps them. `perDayUsd` / `perDayUnits` cap the calendar day (local time) across sessions. `project_config_update` edits this file.
 - `render` (Phase 14): what turns a model into frames. `engine: builtin` (default: the shared rasteriser, no install) or `blender` (Cycles light and soft shadows, Blender installed); `blender` is its path (else `$ATELIER_BLENDER`, else `blender` on the PATH), `samples` Cycles samples per frame. Rigs always render built-in.
+- `assistant` (Phase 15): the web app's assistant. `model` (default `claude-opus-5-5`), `effort` (`low` … `max`, default `medium`), `perDayUsd` (its own API spend a day, default 5), `maxSteps` (model calls for one message, default 30).
+- `work` (Phase 15): unattended runs of the queue. `budgetUsd` (provider spend a run may make, default 2), `schedule` (`HH:MM`: a run each day from then, while the web app runs, if anything is queued), `claude` (the executable; else `$ATELIER_CLAUDE`, else `claude`).
 - `tasks.defaultMode`: `auto` (default), `candidates` or `plan`, for tasks whose `policy.mode` is unset (§6.7).
 
 ### 6.2 `style/style-guide.json` (StyleGuide)
@@ -460,6 +470,7 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 - **`cutout`** (`{ animations?, directions?, overlap?, samples }`) is how `export_cutout` cuts this character up; `export_asset` repeats it. **`normalMap`** (`{ method?, strength?, bevel?, detail?, relief?, flipY? }`) is `normal_map`'s recipe. **`pixelate`** (`{ pixelSize, colours?, palette? }`) is `pixelate`'s, with the asset's own palette kept in `palette` when the style guide has none.
 - **`proxy`** (`{ sourceHash, image?, model?: { file, url, generator, redrawn, back?, yaw? } }`) is the 3D stand-in `generate_rotation { method: 'proxy' }` built: what it was made from, the GLB in `sources/`, and which way it faces (§9.2). With no `model`, its GLB is the asset's model (`front.yaw` = −`yaw`).
 - **`model.rig`** (Phase 9): `{ file, source, type: humanoid | quadruped | other, genId, humanoid, bones: { <VRM bone>: <joint name> }, joints, front?: { yaw, source: measured | human, against? }, clips: [{ name, file, preset? | prompt?, frames, fps, loop, genId }] }`. `front` is the rigged mesh's own turn to face s (§6.8). **`animations.<a>.rendered.motion` / `.clip`** mark frames `animate_from_model` rendered, so normals are rendered per frame in that pose; **`.at`** a still posed that far through it, and **`.rig`** frames rendered from the rig rather than the static model.
+- **`review`** (Phase 15): the last art review, `{ at, by: vision | assistant | human, stage, summary?, findings: [{ severity: error | warn | note, mark: <an annotation>, task? }] }`. Written by `qa_review { findings }`, replacing the last; `task` is the edit task Fix this queued. It doesn't change the export.
 - **`drawnAt`** (Phase 14): `{ "<animation>/<direction>": { yaw, pitch, iou?, source: model | vision | human, at } }`, where each still was really drawn (yaw in the directions' own terms: s 0, e 90). Written by `direction_audit`; it doesn't change the export.
 - **`modelHistory`** (QA round): earlier `model` records, rigs included, newest last (ten at most), kept when a generation, a texture edit or `model_share` replaced them; `asset_revert` puts one back.
 - **`model`** (Phase 7) is the asset's 3D model, §6.8. **`animations.<a>.rendered`** (`{ directions, output, scale, model }`) marks directions rendered from it: normalising only scales them, and `normal_map { method: 'model' }` renders their normals. `normalMap.method` takes `model`.
@@ -474,6 +485,8 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 | `ledger` | One row per paid call: session, provider, op, asset, `amount` + `unit` (`usd`, `credits`, `generations`), estimated `usd` (null when there's no rate), `estimated` flag, and `task` (Phase 5: the task a claim was held for; the column is added to older databases on open). |
 | `sessions` | Session id, start time, pid. |
 | `recipe_runs` | Phase 12. `run_…` rows: recipe, asset, status (`running`, `waiting`, `done`, `stopped`, `failed`, `interrupted`), the next step, args, state (kept between steps), a log of `{ at, step, note }`, `waiting_on` (`request:<id>` or `jobs:<genId>,…`), error, and the pid running it. |
+| `conversations` | Phase 15. `chat_…` rows: the assistant's conversations, with `messages` (the Messages API's, as sent and received, thinking blocks included), `pending` (a paid call waiting for the user, and the turn it stopped), and their API spend. |
+| `work_runs` | Phase 15. `work_…` rows: unattended runs of the queue, with status (`running`, `done`, `failed`, `stopped`), trigger (`cli`, `web`, `schedule`), budget, pid, a log of progress lines (the last 200), Claude Code's reported cost, its final report, and the error. |
 | `human_requests` | `hum_…` rows: kind (`pick`, `review`, `mask`, `pose`, Phase 6's `annotate` and `look`, and Phase 7's `model`), asset, status (`pending`, `done`, `cancelled`), title, payload (with `task` when made under a claim), result, and `watched_until`: a `job_wait` polling it pushes this a few seconds ahead, so the server knows whether a conversation is still waiting. |
 
 ```json
@@ -492,6 +505,7 @@ A pending op is written before polling starts, and `job_wait` (or `asset_collect
 | Ludo | `credits_charged` on the 202 job (refunded to 0 if it fails) |
 | OpenAI | token `usage` × the price table in `providers/openai.ts` |
 | Replicate | list prices (`REPLICATE_PRICES` in `providers/replicate.ts`) × `metrics.image_output_count`, or × `metrics.predict_time` for a model billed by the second, marked estimated; Replicate reports no cost |
+| Anthropic (the assistant, Phase 15) | each response's `usage` (input, output, cache reads and writes) × `ASSISTANT_PRICES` in `core/assistant.ts`, marked estimated |
 
 The cost is taken from the submit response when it's there, otherwise summed from the finished jobs.
 
@@ -1174,6 +1188,7 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | `quantise_palette` / `palette_extract` | See §7. |
 | `pixelate` | Local. Painted frames to pixel art (`pixelSize`, `colours`, `remove`), stored on the asset, rebuilt by every normalise. See §7. |
 | `qa_walk_cycle` / `qa_report` | See §7. |
+| `qa_review` | Phase 15. Free. Without `findings`: the contact sheets (up to three animations, or `animation`), the style and asset references, and a rubric from the style guide (light, camera, palette, negatives, directions) and a kit's slot rules, for the client's vision to judge. With `findings` (`severity`, `mark`: a box or pin with its note), `summary`, `by`: kept as `asset.review`, drawn on their frames; the Overview tab lists them with Fix this (an edit task scoped to the mark's frame). |
 | `clean_strays` | Remove detached specks from raw frames (`maxShare`, `dryRun`), then re-normalise. |
 | `preview_gif` | `exports/<id>/<id>_<anim>_<dir>.gif`, returned as `image/gif`. |
 | `export_asset` / `export_project` | Sheet, content fragment and preview; the project export also writes the combined `exports/content.json`. A kit (Phase 13) exports its bodies first (their items in its content list), its parts as its sheet, a mask sheet per tint key (`<id>-tint-<key>.png`, `<id>-tint-<key>-atlas`, the sprite's `tint-<key>` layer; bodies too, for their `bodyTints`), the `<kit>-kit` item and `kit-runtime.js`. |
@@ -1261,11 +1276,10 @@ App-only tools (`_meta.ui.visibility: ["app"]`; listed to every client, since vi
 
 ---
 
-### Planned (Phases 15–21)
+### Planned (Phases 16–21)
 
 | Phase | Tool | Notes |
 | --- | --- | --- |
-| 15 | `qa_review` | An art review against the style guide, references and kit rules, by the client's vision or the web app's assistant |
 | 16–21 | `motion_export`, `generate_tileset { chainFrom }`, `extract_objects { matte }`, `hit_flash { frames }` and others | The backlog; each item names its tool |
 
 ## 11. Companion web app
@@ -1319,7 +1333,7 @@ App-only tools (`_meta.ui.visibility: ["app"]`; listed to every client, since vi
 | Asset page additions (Phase 10) | **Export preview** on an exported asset; per-frame attachment points drawn where they're held on the frame on screen (purple), the fixed ones green | Built |
 | Asset page additions (3D) | A **Model** card (thumbnail, source, fit IoU, Open). The joints page's motion picker lists 3D motions too | The Model card (source, front, fit, Open; no thumbnail) and a **Model** button are built (Phase 7); the joints page's motion picker lists 3D motions after the skeleton's (Phase 8), and New asset's brief offers them as "3D motion" |
 
-Pages planned in Phases 14–15 (the report card on the Model page and the assistant's panel) are described with their phases in §12.
+The report card on the Model page (Phase 14) and the assistant's panel, Run the queue now and the Art review card (Phase 15) are described with their phases in §12.
 
 ---
 
@@ -1342,7 +1356,7 @@ Pages planned in Phases 14–15 (the report card on the Model page and the assis
 | 12 | Workflow spine: the client split into pages, asset stages, next steps, recipes (buttons and MCP prompts), the playbook, the web app rebuilt as Home, Direction, Production, Studios, Work, Ship; the Asset page in tabs; QA → task; notifications | Every Recycling Centre asset at the right stage; a new prop and a new animation made without typing a tool name | **Built** (25 Nov 2026), offline-tested (533 tests), every page checked in a browser on a scratch project, where a new prop went from its record to an approved export through the web app alone. The gate needs the Recycling Centre and a live run. |
 | 13 | Character Studio: kits (bodies, head, slots, parts, rules, tints), anchor tracks from the rig, head lock, z-order and occlusion, Add part, posed stills, the combination sweep, the Studio page, kit export | The Recycling Centre's villagers drawn from a kit export, `people.py`'s head finding deleted, 100 random villagers passing the sweep | **Built** (25 Nov 2026), offline-tested (541 tests), tried on a copy of the Recycling Centre's art and the Studio checked in a browser on it. The gate needs five part views redrawn (paid), the game wired to the export and `people.py` removed. |
 | 14 | Model pipeline v2: direction audit, model sheets, a tournament of models scored against every still, the report card, Blender as a render engine, and what Phase 7 left undone | The car in 32 directions at 55°, 0.9 IoU against its stills, replacing `render_glb.py`; the baler re-angled and accepted | **Built** (25 Nov 2026), offline-tested (554 tests), the car audited, scored and rendered by both engines on a copy of the Recycling Centre's art, and the Model page checked in a browser on it. The gate needs the car's 32 directions in the game, and fal and Ludo credit for a tournament. |
-| 15 | The assistant: a chat panel on every page (the Anthropic API, Atelier's tools in-process), `qa_review`, `atelier work` and Run the queue now | "A fox mascot that waves" from words to an approved export within $2; a queue run with no conversation open | Planned (24 Nov 2026) |
+| 15 | The assistant: a chat panel on every page (the Anthropic API, Atelier's tools in-process), `qa_review`, `atelier work` and Run the queue now | "A fox mascot that waves" from words to an approved export within $2; a queue run with no conversation open | **Built** (26 Nov 2026), offline-tested (565 tests) against a fake Messages API and a fake Claude Code; the panel, Run the queue now and the settings checked in a browser with a scripted fake. The gate needs an Anthropic API key, provider credit and Claude Code signed in. |
 | 16 | Direction memory and templates: standing notes, lessons from accepted tasks, task templates | — | Backlog |
 | 17 | Tiles and scenes: chained tilesets, a tile picker, `/create-tiles-pro`, scene layouts as map layers, matting, the layer picker in the web app, scenes in 3D, tiles from models | — | Backlog |
 | 18 | Motion and animation: blending, video → motion, VRMA out, Meshy's catalogue, orbiting the mannequin, clip candidates, stride-skipping loops, `/interpolation-v2`, re-posing, 2D quadrupeds | — | Backlog |
@@ -1980,7 +1994,7 @@ A model is only trusted after it's been checked against every still it was made 
 
 **Not done:** the gate (the car's 32 directions driven round the game and `pack.py` reading them; the baler re-angled); a tournament run live (no multi-view generator, Tripo, Qwen-Image-Edit-2511 or `/image-to-pixelart` has been called); deciding the output route per `render` from that run; texture painting through the rig's own UVs when they differ from the model's (both GLBs get the same texels).
 
-### Phase 15: the assistant (planned 24 Nov 2026)
+### Phase 15: the assistant (planned 24 Nov 2026, built 26 Nov 2026)
 
 Claude inside the web app, built on Phase 12's stages, next steps and recipes. With those it can explain, suggest and act, rather than guess what Atelier can do.
 
@@ -1994,6 +2008,17 @@ Claude inside the web app, built on Phase 12's stages, next steps and recipes. W
 4. **Unattended runs** (an idea from scoping Phases 5–7). `atelier work [--budget <usd>]` runs headless Claude Code (`claude -p`) in the game repo, with its `.mcp.json` and the `complete-queued-tasks` prompt. The Work page's Run the queue now button starts it and shows its progress, and a scheduled run can start it nightly.
 
 **Gate:** In the Recycling Centre, the assistant takes "a fox mascot that waves" from words to an approved export, asking only for picks and approvals, within a $2 budget set in the panel. A queue of three tasks runs from Run the queue now with no conversation open.
+
+**As built (26 Nov 2026).** All four steps, offline-tested (565 tests: `test/assistant.test.ts` against a fake Messages API that streams server-sent events, and a stand-in for Claude Code; the panel in the routes test). The panel, Run the queue now and the settings were checked in a browser against a scripted fake (a free call, a paid call waiting, declined). Nothing has called the API live. Where the build differs from the steps, or adds to them:
+
+1. **The panel.** **Ask Claude** in the header opens it on the right of every page, open from page to page; conversations are kept and listed. Each message carries a `<page>` block: the route, the asset with its kind, size, directions and stage, its first five next steps, the viewer's frame (the asset editor sets it, through `setPageContext`) and the marks drawn there. Replies stream as one JSON event per line (`application/x-ndjson`: text, thinking, tool, tool_result, approval, navigate, usage, error, done); tool calls fold away with their text and pictures; `#/` routes in replies are links. Three suggestions start an empty one. **Stop** aborts the request.
+2. **The server side.** As planned, `src/web/assistant.ts` runs Atelier's MCP server in-process (every tool but the widgets' `ui_*` and `web_app`), one call at a time, with an hour's request timeout (the client's default is a minute). The loop is `src/core/assistant.ts`, a manual one on `client.beta.messages.stream`: `claude-opus-5-5`, adaptive thinking (summarised, shown folded), `output_config.effort` (`medium` by default), `fallbacks: 'default'` (server-side fallback on a policy refusal), top-level `cache_control` (the tools, about 40 K tokens, and the system prompt stay cached; the system prompt is fixed per project: the MCP server's instructions and the playbook), `eager_input_streaming` on each tool. Each response goes back whole (thinking blocks included) and conversations are only appended to. A `max_tokens` stop with a tool call runs nothing; a refusal ends the turn. Its own tools: `open_page` (the panel goes there) and `run_recipe`.
+   - **Paid calls.** `runOp` asks `project.spendGate` before anything is sent (and before the budget check); the assistant's MCP server sets one that throws until the call is approved, so a paid tool stops exactly where a budget refusal would, with nothing spent. The turn is saved as `pending` (the response's tool calls, the results so far, the call waiting with its estimate: the provider's own, else the ledger's or list price for one job of that kind, said to be the first request of possibly several); Approve re-runs that call with the gate open, Decline tells Claude, and the rest of the turn's calls follow. A recipe with a paid step waits the same way with the recipe's estimate; one needing judgement becomes a task.
+   - **Costs.** `ANTHROPIC_API_KEY` is read from `.env` with the other settings, not as a provider key. Each response's usage is priced by `ASSISTANT_PRICES` (cache reads and writes included) and recorded as provider `anthropic`, unit `usd`, estimated. Before each request: `assistant.perDayUsd` (default $5) against today's `anthropic` spend, then `assertBudget` with the last response's cost as the estimate.
+3. **Art review.** `qa_review` is one tool both ways (`src/core/review.ts`): without `findings`, the sheets, references and rubric; with them, the review is kept as `asset.review` (not `annotate_frames`, so it outlasts the request and each finding can carry its task) and drawn on its frames. The Overview tab's **Art review** card lists them with Fix this (`POST /api/assets/:id/review-task`), which queues an edit task scoped to the mark's frame with the mark on it, and remembers it.
+4. **Unattended runs.** `src/core/work.ts`: `claude -p <the complete-queued-tasks prompt, with the budget, and "never wait on a human step"> --output-format stream-json --verbose --allowedTools mcp__<name>`, in the game project. `<name>` is the game's own `.mcp.json` entry for Atelier when there is one, else Atelier's own config written to `.atelier/work-mcp.json` (`--strict-mcp-config`). Progress lines (each tool called, failed results, the first line of each message) and the final report and cost go in `work_runs`. One run at a time; a run whose process is gone is marked failed. Started by `atelier work [--budget]` (progress printed, Ctrl-C stops it), **Run the queue now** on Work → Queue (budget, Stop, the log as it goes, earlier runs), or `work.schedule`, checked each minute by the web app (once a day, only with tasks queued). The Settings page edits the assistant's model, effort and cap and the queue runs' budget and time.
+
+**Not done:** the gate (live, on the API); measuring what a typical conversation costs (the tools alone are about 40 K tokens, cached after the first call); clearing old tool results from long conversations (their pictures stay in the history, cached but counted); a confirmation before free tools that change things (they run at once, as Claude's do in a conversation).
 
 ### The backlog: Phases 16–21 (gathered 24 Nov 2026)
 
@@ -2109,7 +2134,7 @@ Each needs a live trial before it's built in.
 - Anchors (Phase 13): how far does Ludo's transfer drift from the guide's head position, and so how wide must the local search round the rig's seed be?
 - Model tournaments (Phase 14): which entrants are worth their cost by default, once the multi-view generators have run live?
 - ~~Blender (Phase 14): an optional dependency found on the PATH, or a configured path in `atelier.json`?~~ Both: `render.blender`, else `$ATELIER_BLENDER`, else the PATH. Deterministic enough: its silhouettes agree with the built-in renderer's at 0.999 IoU, and scoring and fitting stay on the built-in one.
-- The assistant (Phase 15): what a typical session costs on the API, and whether `atelier work` should run headless Claude Code or the same API loop as the panel.
+- The assistant (Phase 15): what a typical session costs on the API (to measure live). ~~Whether `atelier work` should run headless Claude Code or the same API loop as the panel~~: headless Claude Code, as planned, so a run is billed to the Claude account and needs no API key.
 
 ## 15. References
 

@@ -3,7 +3,8 @@
 // way an art department works: Home, Direction, Production, Studios, Work, Ship, with Settings and
 // costs at the side.
 import { render } from 'preact';
-import { useEffect, useErrorBoundary } from 'preact/hooks';
+import { useEffect, useErrorBoundary, useState } from 'preact/hooks';
+import { AssistantPanel } from './components/assistant.js';
 import { ModelPage } from './pages/model.js';
 import { MotionsPage } from './pages/motions.js';
 import { html, useApi, useRoute } from './components/core.js';
@@ -107,6 +108,12 @@ function App() {
     if (render) document.documentElement.dataset.render = render;
   }, [render]);
   useNotifications(status.data, name || 'Atelier');
+  // the assistant's panel (Phase 15), beside every page; it stays open from page to page
+  const [chat, setChat] = useState(() => localStorage.getItem('atelier.chatOpen') === '1');
+  useEffect(() => {
+    localStorage.setItem('atelier.chatOpen', chat ? '1' : '0');
+    document.body.classList.toggle('with-chat', chat);
+  }, [chat]);
   const others = (instances.data ?? []).filter(i => !i.self && i.openRequests);
   let body;
   if (redirect) body = html`<p class="muted">Moved: opening ${redirect}…</p>`;
@@ -148,11 +155,15 @@ function App() {
           'Waiting for you, the queue, recipe runs'
         )}
         ${nav('ship', 'Ship', null, 'Exports')}
-        <span class="nav-side">${nav('settings', 'Settings', null, 'Keys, budgets, balances, the ledger, history')}</span>
+        <span class="nav-side">
+          ${nav('settings', 'Settings', null, 'Keys, budgets, balances, the ledger, history')}
+          <button class=${`chat-toggle ${chat ? 'on' : ''}`} title="Ask Claude about this page" aria-pressed=${chat} onClick=${() => setChat(!chat)}>Ask Claude</button>
+        </span>
       </nav>
       ${status.error && html`<span class="error-box">${status.error}</span>`}
     </header>
     <main><${PageBoundary} key=${page}>${body}</${PageBoundary}></main>
+    ${chat && html`<${AssistantPanel} onClose=${() => setChat(false)} />`}
   `;
 }
 

@@ -9,7 +9,7 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `project_init` | Creates `art/` | `render`, `projection`, `mirror` |
 | `project_status` | Config, style summary, assets with their stages, pending jobs, keys, web app URL, the first ten next steps. Over 25 assets they're counted by kind and stage | `compact` (`true` always counts, `false` always lists) |
 | `next_steps` | What to do next (free): what waits for you, what's wrong or out of date, each asset's way to its next stage, each with its recipe or web app page | `assetId`, `limit` |
-| `project_config_update` | Edits `art/atelier.json` | `patch`: `budgets`, `export`, `defaults.mirror`, `web`, `render` (`engine`: `builtin` \| `blender`, `blender` (its path), `samples`) |
+| `project_config_update` | Edits `art/atelier.json` | `patch`: `budgets`, `export`, `defaults.mirror`, `web`, `render` (`engine`: `builtin` \| `blender`, `blender` (its path), `samples`), `assistant` (`model`, `effort`, `perDayUsd`, `maxSteps`), `work` (`budgetUsd`, `schedule` HH:MM, `claude`) |
 | `style_guide_get` / `style_guide_update` | Reads / edits the style guide | `patch`: `promptPrefix`, `negative`, `palette`, `resolution`, `references`, `providerStyle` (incl. `fal.model`), `views` (`default` and `byKind.<kind>`: `pitch`, `mode`, `fov`, `directions`; `view` is the same as `views.default`) |
 | `style_guide_derive` | Measures reference images and applies the palette, references and scaling; Claude then writes the wording from the images. Proposes each kind's camera pitch from fitted models | `files`, `maxColors`, `name`, `dryRun` |
 | `palette_extract` | Builds a palette from an asset or image files | `assetId` or `files`, `maxColors`, `apply` |
@@ -118,6 +118,7 @@ Art direction for other assets, never exported. See [Reference images](10-refere
 | --- | --- | --- |
 | `normalise_frames` | `raw/` → `frames/`, with effects | `animation`, `directions` (only these), `align` (`set` \| `frame`), `tolerance`, `sheet` |
 | `qa_report` | Every check: pass, warn or fail, with each animation's head width against its stand | |
+| `qa_review` | An art review by eye: the contact sheets, references and a rubric from the style guide (and kit rules) to judge; then the findings, kept on the asset with Fix this beside each ([page 17](17-assistant.md)) | `animation`, `stage`; to record: `findings` (`severity`, `mark`: a box or pin with its note), `summary`, `by` |
 | `qa_walk_cycle` | Contacts (from the 3D motion, for an animation drawn from one), loop seam, wobble, head and height against the stand | `animation`, `direction`, `sheet` |
 | `clean_strays` | Removes detached specks | `dryRun`, `maxShare` |
 | `quantise_palette` | Snaps colours to the palette | `palette`, `maxColors`, `stage` |
@@ -267,12 +268,13 @@ atelier status               project summary and which keys are set
 atelier normalise <asset>    sheet <asset>    qa <asset>    export <asset>    export-project
 atelier usage                spend and caps
 atelier balance [provider] [--json]
+atelier work [--budget <usd>]  work through the queued tasks with headless Claude Code (page 17)
 ```
 
 ## Files
 
 ```
-art/atelier.json                      settings: export, budgets, defaults, tasks, web, render
+art/atelier.json                      settings: export, budgets, defaults, tasks, web, render, assistant, work
 art/style/style-guide.json            the look
 art/style/refs/                       reference images and mockups (convention)
 art/style/palette.hex, palette.png    palette (from palette_extract)

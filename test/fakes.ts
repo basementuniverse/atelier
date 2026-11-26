@@ -462,3 +462,51 @@ export function fakePixelLabSkeleton(
   const client = new PixelLabClient({ apiKey: 'test', fetch: fetchImpl, pollInterval: opts.pollInterval ?? 1 });
   return { client, calls, fetchImpl };
 }
+
+/** A scripted reply from the fake Messages API: its content blocks and why it stopped */
+export type FakeTurn = {
+  content: ({ type: 'text'; text: string } | { type: 'thinking'; thinking: string } | { type: 'tool_use'; id?: string; name: string; input: Record<string, unknown> })[];
+  stop_reason?: 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal';
+  usage?: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
+};
+
+/**
+ * The Anthropic Messages API, streaming, as the SDK reads it (server-sent
+ * events: message_start, content blocks with their deltas, message_delta,
+ * message_stop). Each request takes the next scripted turn, or a function of
+ * the request; the requests are kept to check.
+ */
+export function fakeAnthropic(script: (FakeTurn | ((body: any) => FakeTurn))[]) {
+  const requests: any[] = [];
+  let n = 0;
+  const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}'));
+    requests.push({ url: String(input), headers: init?.headers, body });
+    const next = script[Math.min(requests.length - 1, script.length - 1)];
+    const turn = typeof next === 'function' ? next(body) : next;
+    const usage = turn.usage ?? { input_tokens: 1000, output_tokens: 200 };
+    const events: [string, unknown][] = [
+      ['message_start', { type: 'message_start', message: { id: `msg_${++n}`, type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { ...usage, output_tokens: 1 } } }],
+    ];
+    turn.content.forEach((b, index) => {
+      if (b.type === 'text') {
+        events.push(['content_block_start', { type: 'content_block_start', index, content_block: { type: 'text', text: '' } }]);
+        events.push(['content_block_delta', { type: 'content_block_delta', index, delta: { type: 'text_delta', text: b.text } }]);
+      } else if (b.type === 'thinking') {
+        events.push(['content_block_start', { type: 'content_block_start', index, content_block: { type: 'thinking', thinking: '', signature: '' } }]);
+        events.push(['content_block_delta', { type: 'content_block_delta', index, delta: { type: 'thinking_delta', thinking: b.thinking } }]);
+        events.push(['content_block_delta', { type: 'content_block_delta', index, delta: { type: 'signature_delta', signature: 'sig' } }]);
+      } else {
+        events.push(['content_block_start', { type: 'content_block_start', index, content_block: { type: 'tool_use', id: b.id ?? `toolu_${n}_${index}`, name: b.name, input: {} } }]);
+        events.push(['content_block_delta', { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(b.input) } }]);
+      }
+      events.push(['content_block_stop', { type: 'content_block_stop', index }]);
+    });
+    const stop = turn.stop_reason ?? (turn.content.some(b => b.type === 'tool_use') ? 'tool_use' : 'end_turn');
+    events.push(['message_delta', { type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: usage.output_tokens } }]);
+    events.push(['message_stop', { type: 'message_stop' }]);
+    const sse = events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join('');
+    return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream', 'request-id': `req_${n}` } });
+  }) as typeof fetch;
+  return { fetchImpl, requests };
+}

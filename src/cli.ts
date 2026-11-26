@@ -36,6 +36,7 @@ Usage:
   atelier export-project [--project <dir>]
   atelier usage     [--project <dir>]     Spend and budget caps
   atelier balance   [pixellab|ludo|openai] [--json]   What's left at each provider
+  atelier work      [--project <dir>] [--budget <usd>]   Work through the queued tasks with headless Claude Code
 
 The project defaults to $ATELIER_PROJECT, then the current directory.
 API keys are read from ${envFilePath()}`;
@@ -51,6 +52,7 @@ async function main() {
       out: { type: 'string', short: 'o' },
       port: { type: 'string' },
       stage: { type: 'string' },
+      budget: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -64,6 +66,20 @@ async function main() {
       const server = createServer(root, { startWeb: true });
       await server.connect(new StdioServerTransport());
       log(`MCP server running for ${root}`);
+      return;
+    }
+    case 'work': {
+      // an unattended run of the queue (Phase 15): progress here, results on the Work page
+      const { startWork } = await import('./core/work.js');
+      const budgetUsd = values.budget ? Number(values.budget) : undefined;
+      if (budgetUsd !== undefined && !(budgetUsd > 0)) throw new Error('--budget takes a positive number of USD');
+      const { run, done } = await startWork(project, { budgetUsd, trigger: 'cli', onLine: line => console.log(line) });
+      const stop = () => void import('./core/work.js').then(w => w.stopWork(project, run.id));
+      process.once('SIGINT', stop);
+      const finished = await done;
+      if (finished.summary) console.log(`\n${finished.summary}`);
+      if (finished.error) console.error(`\n${finished.error}`);
+      process.exitCode = finished.status === 'done' ? 0 : 1;
       return;
     }
     case 'web': {

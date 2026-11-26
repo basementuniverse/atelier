@@ -234,6 +234,7 @@ function combine(list: Submitted[]): Submitted & { syncPayloads: unknown[] } {
 }
 
 export async function runOp(project: Project, providers: Providers, o: RunOpOptions): Promise<OpResult> {
+  project.spendGate?.({ provider: o.provider.name, kind: o.kind, op: o.op, assetId: o.asset.id, estimate: o.estimate });
   assertBudget(project, o.provider.name, o.estimate, o.asset.id);
   const genId = newId('gen');
   const task = project.taskFor(o.asset.id);

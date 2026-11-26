@@ -171,6 +171,33 @@ export type HumanRequest = {
   watchedUntil?: string;
 };
 
+/** A conversation with the web app's assistant (Phase 15): the API messages as sent, and a paid call waiting for the user */
+export type ConversationRow = {
+  id: string;
+  title: string;
+  messages: unknown[];
+  pending?: unknown;
+  usd: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** An unattended run of the queue (Phase 15): headless Claude Code working through the tasks */
+export type WorkRunRow = {
+  id: string;
+  status: 'running' | 'done' | 'failed' | 'stopped';
+  trigger: 'cli' | 'web' | 'schedule';
+  budgetUsd: number;
+  pid?: number;
+  /** progress lines, the last 200 */
+  log: { at: string; text: string }[];
+  costUsd?: number;
+  summary?: string;
+  error?: string;
+  startedAt: string;
+  finishedAt?: string;
+};
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
@@ -234,6 +261,28 @@ CREATE TABLE IF NOT EXISTS recipe_runs (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS recipe_runs_status ON recipe_runs (status);
+CREATE TABLE IF NOT EXISTS conversations (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  messages TEXT NOT NULL,
+  pending TEXT,
+  usd REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS work_runs (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  trigger TEXT NOT NULL,
+  budget_usd REAL NOT NULL,
+  pid INTEGER,
+  log TEXT NOT NULL,
+  cost_usd REAL,
+  summary TEXT,
+  error TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
 `;
 
 type Row = Record<string, unknown>;
@@ -484,6 +533,111 @@ export class AtelierDb {
       .prepare(`UPDATE human_requests SET status = ?, result = ?, updated_at = ? WHERE id = ? AND status = 'pending'`)
       .run(status, result ? JSON.stringify(result) : null, now(), id);
     return Number(r.changes) > 0;
+  }
+
+  // ---------------------------------------------------------------------------
+  // The assistant's conversations (Phase 15)
+  // ---------------------------------------------------------------------------
+
+  addConversation(id: string, title: string): ConversationRow {
+    const t = now();
+    this.db.prepare(`INSERT INTO conversations (id, title, messages, usd, created_at, updated_at) VALUES (?, ?, '[]', 0, ?, ?)`).run(id, title, t, t);
+    return this.conversation(id)!;
+  }
+
+  conversation(id: string): ConversationRow | undefined {
+    const r = this.db.prepare('SELECT * FROM conversations WHERE id = ?').get(id) as Row | undefined;
+    return r ? this.toConversation(r) : undefined;
+  }
+
+  /** Newest first, without their messages */
+  conversations(limit = 30): Omit<ConversationRow, 'messages' | 'pending'>[] {
+    return (this.db.prepare('SELECT id, title, usd, created_at, updated_at FROM conversations ORDER BY updated_at DESC LIMIT ?').all(limit) as Row[]).map(r => ({
+      id: String(r.id),
+      title: String(r.title),
+      usd: Number(r.usd),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  updateConversation(id: string, patch: { title?: string; messages?: unknown[]; pending?: unknown | null; addUsd?: number }): void {
+    const cols: string[] = [];
+    const vals: (string | number | null)[] = [];
+    if (patch.title !== undefined) (cols.push('title = ?'), vals.push(patch.title));
+    if (patch.messages !== undefined) (cols.push('messages = ?'), vals.push(JSON.stringify(patch.messages)));
+    if (patch.pending !== undefined) (cols.push('pending = ?'), vals.push(patch.pending === null ? null : JSON.stringify(patch.pending)));
+    if (patch.addUsd) (cols.push('usd = usd + ?'), vals.push(patch.addUsd));
+    cols.push('updated_at = ?');
+    vals.push(now());
+    this.db.prepare(`UPDATE conversations SET ${cols.join(', ')} WHERE id = ?`).run(...vals, id);
+  }
+
+  deleteConversation(id: string): void {
+    this.db.prepare('DELETE FROM conversations WHERE id = ?').run(id);
+  }
+
+  private toConversation(r: Row): ConversationRow {
+    return {
+      id: String(r.id),
+      title: String(r.title),
+      messages: JSON.parse(String(r.messages)),
+      pending: r.pending == null ? undefined : JSON.parse(String(r.pending)),
+      usd: Number(r.usd),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Unattended runs of the queue (Phase 15)
+  // ---------------------------------------------------------------------------
+
+  addWorkRun(run: { id: string; trigger: WorkRunRow['trigger']; budgetUsd: number; pid?: number }): WorkRunRow {
+    this.db
+      .prepare(`INSERT INTO work_runs (id, status, trigger, budget_usd, pid, log, started_at) VALUES (?, 'running', ?, ?, ?, '[]', ?)`)
+      .run(run.id, run.trigger, run.budgetUsd, run.pid ?? null, now());
+    return this.workRun(run.id)!;
+  }
+
+  workRun(id: string): WorkRunRow | undefined {
+    const r = this.db.prepare('SELECT * FROM work_runs WHERE id = ?').get(id) as Row | undefined;
+    return r ? this.toWorkRun(r) : undefined;
+  }
+
+  workRuns(limit = 20): WorkRunRow[] {
+    return (this.db.prepare('SELECT * FROM work_runs ORDER BY started_at DESC LIMIT ?').all(limit) as Row[]).map(r => this.toWorkRun(r));
+  }
+
+  updateWorkRun(id: string, patch: Partial<Pick<WorkRunRow, 'status' | 'pid' | 'log' | 'costUsd' | 'summary' | 'error' | 'finishedAt'>>): void {
+    const cols: string[] = [];
+    const vals: (string | number | null)[] = [];
+    const set = (col: string, v: string | number | null) => (cols.push(`${col} = ?`), vals.push(v));
+    if (patch.status !== undefined) set('status', patch.status);
+    if ('pid' in patch) set('pid', patch.pid ?? null);
+    if (patch.log !== undefined) set('log', JSON.stringify(patch.log));
+    if ('costUsd' in patch) set('cost_usd', patch.costUsd ?? null);
+    if ('summary' in patch) set('summary', patch.summary ?? null);
+    if ('error' in patch) set('error', patch.error ?? null);
+    if ('finishedAt' in patch) set('finished_at', patch.finishedAt ?? null);
+    if (!cols.length) return;
+    this.db.prepare(`UPDATE work_runs SET ${cols.join(', ')} WHERE id = ?`).run(...vals, id);
+  }
+
+  private toWorkRun(r: Row): WorkRunRow {
+    return {
+      id: String(r.id),
+      status: String(r.status) as WorkRunRow['status'],
+      trigger: String(r.trigger) as WorkRunRow['trigger'],
+      budgetUsd: Number(r.budget_usd),
+      pid: r.pid == null ? undefined : Number(r.pid),
+      log: JSON.parse(String(r.log)),
+      costUsd: r.cost_usd == null ? undefined : Number(r.cost_usd),
+      summary: str(r.summary),
+      error: str(r.error),
+      startedAt: String(r.started_at),
+      finishedAt: str(r.finished_at),
+    };
   }
 
   // ---------------------------------------------------------------------------

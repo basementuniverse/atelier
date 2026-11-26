@@ -75,6 +75,33 @@ export const ProjectConfig = z.object({
       samples: z.number().int().positive().default(16),
     })
     .prefault({}),
+  /**
+   * The assistant (Phase 15): Claude in the web app, on the Anthropic API.
+   * Its own spend is in the ledger as provider "anthropic", capped per day
+   * here as well as by budgets.
+   */
+  assistant: z
+    .object({
+      model: z.string().default('claude-opus-5-5'),
+      /** thinking depth and token spend: low | medium | high | xhigh | max */
+      effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).default('medium'),
+      /** most the assistant's own API calls may cost in a day, USD (provider calls it makes count against budgets) */
+      perDayUsd: z.number().nonnegative().default(5),
+      /** model calls for one message before it stops and says so */
+      maxSteps: z.number().int().positive().default(30),
+    })
+    .prefault({}),
+  /** Unattended runs of the queue (Phase 15): `atelier work` and Run the queue now */
+  work: z
+    .object({
+      /** the most a run may spend on providers, USD (task_list's budgetUsd) */
+      budgetUsd: z.number().positive().default(2),
+      /** start a run every day at this local time (HH:MM) while the web app is running */
+      schedule: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+      /** the claude executable (default: claude on the PATH, or $ATELIER_CLAUDE) */
+      claude: z.string().optional(),
+    })
+    .prefault({}),
   /** The task queue (art/tasks/) */
   tasks: z
     .object({
@@ -1027,6 +1054,27 @@ export const AssetRecord = z.object({
    */
   drawnAt: z
     .record(z.string(), z.object({ yaw: z.number(), pitch: z.number(), iou: z.number().optional(), source: z.enum(['model', 'vision', 'human']), at: z.string() }))
+    .optional(),
+  /**
+   * The last art review (qa_review, Phase 15): findings judged by eye (the
+   * MCP client's vision, or the web app's assistant), each a numbered mark on
+   * a frame, with a Fix this that queues an edit task for it.
+   */
+  review: z
+    .object({
+      at: z.string(),
+      by: z.enum(['vision', 'assistant', 'human']),
+      stage: z.enum(['raw', 'frames']),
+      summary: z.string().optional(),
+      findings: z.array(
+        z.object({
+          severity: z.enum(['error', 'warn', 'note']),
+          mark: z.lazy(() => Annotation),
+          /** the task Fix this queued for it */
+          task: z.string().optional(),
+        })
+      ),
+    })
     .optional(),
   /** the last qa_report (Phase 12): asset stages tell from it whether QA is older than the frames */
   qa: z

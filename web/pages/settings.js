@@ -39,6 +39,47 @@ function Budgets({ status }) {
   </div>`;
 }
 
+/** The assistant (Phase 15): its model, effort and daily cap; and unattended runs of the queue */
+function AssistantSettings({ status }) {
+  const c = status.data?.config;
+  const [edit, setEdit] = useState({});
+  const [message, setMessage] = useState();
+  const [error, setError] = useState();
+  if (!c?.assistant) return null;
+  const v = (k, fallback) => (edit[k] !== undefined ? edit[k] : fallback ?? '');
+  const set = k => e => setEdit({ ...edit, [k]: e.target.value });
+  const save = async () => {
+    setError(undefined);
+    try {
+      const assistant = {};
+      const work = {};
+      if (edit.model !== undefined) assistant.model = edit.model.trim();
+      if (edit.effort !== undefined) assistant.effort = edit.effort;
+      if (edit.perDayUsd !== undefined) assistant.perDayUsd = Number(edit.perDayUsd);
+      if (edit.budgetUsd !== undefined) work.budgetUsd = Number(edit.budgetUsd);
+      if (edit.schedule !== undefined) work.schedule = edit.schedule ? edit.schedule : null;
+      await api('config', { method: 'PATCH', body: { assistant, work } });
+      setMessage('Saved.');
+      setEdit({});
+      status.reload();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+  return html`<div class="card stack">
+    <h2>Assistant and queue runs</h2>
+    ${!c.assistantKey && html`<p class="muted" style="margin:0">The assistant (Ask Claude) needs <code>ANTHROPIC_API_KEY</code> in Atelier's .env: see SETUP, step 4i.</p>`}
+    <label class="row">Model <input value=${v('model', c.assistant.model)} onInput=${set('model')} style="width:170px" /></label>
+    <label class="row">Effort <select value=${v('effort', c.assistant.effort)} onChange=${set('effort')}>${['low', 'medium', 'high', 'xhigh', 'max'].map(e => html`<option value=${e}>${e}</option>`)}</select></label>
+    <label class="row">Assistant per day, USD <input type="number" min="0" step="0.5" value=${v('perDayUsd', c.assistant.perDayUsd)} onInput=${set('perDayUsd')} style="width:100px" /></label>
+    <label class="row">Queue run budget, USD <input type="number" min="0.5" step="0.5" value=${v('budgetUsd', c.work.budgetUsd)} onInput=${set('budgetUsd')} style="width:100px" /></label>
+    <label class="row">Run the queue daily at <input type="time" value=${v('schedule', c.work.schedule)} onInput=${set('schedule')} /></label>
+    <p class="muted" style="margin:0">The assistant's own API use is billed by the API and counted in the ledger as "anthropic". A queue run is Claude Code working with no conversation open (Work → Queue); empty time turns the daily run off.</p>
+    <div class="row"><button class="primary" onClick=${save}>Save</button>${message && html`<span class="muted">${message}</span>`}</div>
+    ${error && html`<p class="error-box">${error}</p>`}
+  </div>`;
+}
+
 function Notifications() {
   const [on, setOn] = useState(notificationsOn());
   const supported = typeof Notification !== 'undefined';
@@ -57,7 +98,7 @@ export function Settings({ status, tab, assetId }) {
     <h1>Settings and costs</h1>
     <${SectionTabs} base="settings" tabs=${[['', 'Costs and keys'], ['history', 'History']]} current=${tab} />
     ${!tab &&
-    html`<div class="grid" style="margin-bottom:16px"><${Budgets} status=${status} /><${Notifications} /></div>
+    html`<div class="grid" style="margin-bottom:16px"><${Budgets} status=${status} /><${AssistantSettings} status=${status} /><${Notifications} /></div>
       <${Dashboard} status=${status} embedded />`}
     ${tab === 'history' && html`<${History} assetId=${assetId} key=${assetId} embedded />`}
   `;

@@ -6,6 +6,7 @@ import { near } from './pose-editor.js';
 import { AssetTabNav, AssetTabs } from './asset-tabs.js';
 import { STATUS_LABEL } from './tasks.js';
 import { loadImages, isTyping, usePanZoom, beginViewerDraw, drawChecker, ZoomControls } from './viewer.js';
+import { setPageContext } from './assistant.js';
 
 export function AssetEditor({ assetId, review, onReviewed, target, initial, tab }) {
   const data = useApi(`assets/${assetId}`);
@@ -34,6 +35,11 @@ export function AssetEditor({ assetId, review, onReviewed, target, initial, tab 
   const lookOnly = target?.request?.kind === 'look' || (!!target?.request && target.request.status !== 'pending');
   const notesOnly = target?.request?.kind === 'annotate';
   const [markup, setMarkup] = useState(emptyMarkup);
+  // what the assistant's panel says the user is looking at (Phase 15)
+  useEffect(() => {
+    setPageContext({ frame: anim ? { stage, animation: anim, direction: dir, index: frame + 1 } : undefined, marks: markup.annotations });
+  }, [stage, anim, dir, frame, markup.annotations]);
+  useEffect(() => () => setPageContext({ frame: undefined, marks: undefined }), []);
   const [brush, setBrush] = useState();
   const [paintColour, setPaintColour] = useState('#ffffff');
   const [maskOpacity, setMaskOpacity] = useState(0.5);
