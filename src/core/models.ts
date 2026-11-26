@@ -252,6 +252,29 @@ export async function importModel(project: Project, provider: Provider, assetId:
   });
   // made rigged (Ludo's rig: true): the same GLB is the rig
   const notes: string[] = [];
+  // a scene's blockout (Phase 17): each prop gets its own object as its model, with its pose in the scene
+  if (info?.blockout?.length) {
+    const parts = result.parts ?? [];
+    for (const [i, propId] of info.blockout.entries()) {
+      const part = parts[i];
+      if (!part || !project.hasAsset(propId)) {
+        notes.push(`${propId}: no object came back for it`);
+        continue;
+      }
+      const propDir = modelsDir(project, propId);
+      fs.mkdirSync(propDir, { recursive: true });
+      const file = `models/${op.id}-${i + 1}.glb`;
+      fs.writeFileSync(path.join(project.assetDir(propId), file), part.glb);
+      const prop = project.asset(propId);
+      const was = modelOf(project, prop);
+      project.saveAsset({
+        ...prop,
+        ...(prop.model && was ? { modelHistory: archiveModel(prop, was) } : {}),
+        model: { file, source: `${provider.name}:${info.name}:${assetId}`, genId: op.id, front: { yaw: 0, source: 'default' }, ...(part.pose ? { pose: part.pose } : {}) },
+      });
+    }
+    notes.push(`The blockout: ${assetId}'s model holds every object as laid out; ${info.blockout.filter((_, i) => parts[i]).join(', ')} each have their own (fit them with model_fit_view, then render them at the game's camera).`);
+  }
   if (result.rigged) {
     const { rigRecordFor } = await import('./rigmodel.js');
     const now = project.asset(assetId);

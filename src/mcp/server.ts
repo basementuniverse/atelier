@@ -43,7 +43,7 @@ import { balances, formatBalances } from '../core/balance.js';
 import { formatIssues, qaReport, qaWalkCycle } from '../core/qa.js';
 import { cancelRequest, createAnnotateRequest, createLookRequest, createMaskRequest, createModelRequest, createPickRequest, createPoseRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
 import { drawOnFrames, numbered, qaAnnotations, type AnnotationDraft } from '../core/annotate.js';
-import { decomposeLayers, extractObjects, layerSheet, listLayerSets } from '../core/layers.js';
+import { decomposeLayers, extractObjects, layerSheet, listLayerSets, resolveImage } from '../core/layers.js';
 import { createReference, extractReference, generateReference, referenceSheet, sheetViews } from '../core/refsheets.js';
 import { isReferenceKind, referenceImages, resolveRef } from '../core/references.js';
 import { generateTileset, importTileSheet } from '../core/tiles.js';
@@ -79,6 +79,8 @@ import { modelTournament, reportCard, type Standings } from '../core/tournament.
 import { registerModelTools } from './models.js';
 import { registerReviewTools } from './review.js';
 import { registerDirectionTools } from './direction.js';
+import { registerTileTools } from './tiles.js';
+import { isOpaque, latestMatte, matteScene } from '../core/scene.js';
 import { notesFor, withTemplate } from '../core/direction.js';
 import { PLAYBOOK_URI, registerWorkflow } from './workflow.js';
 import { registerKitTools } from './kit.js';
@@ -310,6 +312,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   registerModelTools(server, project);
   registerReviewTools(server, project);
   registerDirectionTools(server, project);
+  registerTileTools(server, project, providers);
   /** A recipe task's steps, as task_get shows them */
   const recipeTaskView = (r: { id: string; args: Record<string, unknown> }) => {
     try {
@@ -970,11 +973,25 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         minSolid: z.number().min(0).max(1).optional().describe('objects with a smaller share of solid pixels are skipped as faint (default 0.25; 0 keeps shadows and glows)'),
         dryRun: z.boolean().optional(),
         only: z.array(z.number().int().positive()).optional().describe('keep only these objects: 1-based, in the order a dry run lists them (names follow this order)'),
+        matte: z.boolean().optional().describe("Paid (background removal). For a fully opaque mockup: remove its background first, kept as a one-layer set, and cut from that instead of paying for decompose_layers. Its latest matte is reused; job_wait if it's still running, then call again"),
+        timeoutSec: timeoutArg,
       },
       _meta: uiMeta(),
     },
-    args =>
+    ({ matte, timeoutSec, ...args }) =>
       run(async () => {
+        if (matte && !args.sources?.length) {
+          let ref = latestMatte(project, args.assetId);
+          if (!ref) {
+            const asset = project.asset(args.assetId);
+            if (!(await isOpaque(resolveImage(project, asset, undefined).png))) throw new Error(`${args.assetId}'s image has transparency already: cut it without matte`);
+            const m = await matteScene(project, providers, { assetId: args.assetId, timeoutSec });
+            if (m.pending.length) return [text(`${opSummary(m)}\nThe matte is still running: job_wait, then extract_objects again (matte: true reuses it).`)];
+            ref = latestMatte(project, args.assetId);
+            if (!ref) return [text(`${opSummary(m)}\nThe matte came back empty.`)];
+          }
+          args.sources = [ref];
+        }
         const r = await extractObjects(project, args);
         const lines = [
           `${r.objects.length} object(s)${args.dryRun ? ' (dry run, nothing written)' : ''}:`,
@@ -1163,6 +1180,9 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         sidescroller: z.boolean().optional(),
         description: z.string().optional(),
         seed: z.number().int().optional(),
+        chainFrom: z.string().optional().describe('another tileset to join this one onto, along a terrain they share: its pure tile (and its PixelLab base tile id) become this set\'s lower terrain, which takes its name'),
+        chainTerrain: z.string().optional().describe("the shared terrain's name in chainFrom (default its upper)"),
+        chainAs: z.enum(['lower', 'upper']).optional().describe("which of this set's terrains the shared one is (default lower)"),
         lowerReference: z.string().optional().describe('an image of the lower terrain: frame reference or project-relative PNG path'),
         upperReference: z.string().optional().describe('an image of the upper terrain (top-down sets)'),
         transitionReference: z.string().optional().describe('an image of the border / top layer'),

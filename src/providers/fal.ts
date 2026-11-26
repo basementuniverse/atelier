@@ -100,8 +100,8 @@ export const FAL_MODELS: Record<string, FalModelSpec> = {
     input: (image, req) =>
       stripUndefined({
         image_url: image,
-        mask_urls: req.mask ? [dataUrl(req.mask)] : undefined,
-        prompt: req.mask ? undefined : req.prompt,
+        mask_urls: req.masks?.length ? req.masks.map(dataUrl) : req.mask ? [dataUrl(req.mask)] : undefined,
+        prompt: req.mask || req.masks?.length ? undefined : req.prompt,
         export_textured_glb: true,
         seed: req.seed,
       }),
@@ -252,8 +252,16 @@ export class FalClient implements Provider {
     const glb = glbOf(payload);
     if (!glb) throw new Error(`fal returned no GLB (files: ${outputFiles(payload).map(f => f.key).join(', ') || 'none'})`);
     const out = payload as Record<string, unknown>;
-    const meta = Array.isArray(out.metadata) ? (out.metadata[0] as Record<string, unknown> | undefined) : undefined;
-    return { glb: await download(glb.url, this.fetchImpl, this.retryDelays), url: glb.url, pose: meta && typeof meta === 'object' ? meta : undefined };
+    const metas = Array.isArray(out.metadata) ? (out.metadata as Record<string, unknown>[]) : [];
+    const meta = metas[0];
+    // several objects (SAM 3D): one GLB each, matched to their metadata by object_index
+    const singles = Array.isArray(out.individual_glbs) ? (out.individual_glbs as { url?: string }[]).filter(f => typeof f?.url === 'string') : [];
+    const parts = singles.length
+      ? await Promise.all(
+          singles.map(async (f, i) => ({ glb: await download(f.url!, this.fetchImpl, this.retryDelays), url: f.url, pose: metas.find(m => m?.object_index === i) ?? metas[i] }))
+        )
+      : undefined;
+    return { glb: await download(glb.url, this.fetchImpl, this.retryDelays), url: glb.url, pose: meta && typeof meta === 'object' && !parts ? meta : undefined, ...(parts ? { parts } : {}) };
   }
 
   /** A file from an output (fal's CDN needs no key) */

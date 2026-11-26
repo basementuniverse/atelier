@@ -56,7 +56,7 @@ A flickering torch, a spinning coin or a bubbling cauldron: generate the still, 
 
 ## Recipe: props from a mockup
 
-Paint or generate a whole scene, then cut every object out of it as a separate prop. This needs a Replicate key (SETUP §4d), and costs about $0.03 plus $0.01 per layer. It takes about 30 seconds, and objects that touch come apart, which a background removal can't do. The model even paints in what they hid: a stool that stood in front of a table comes out with all four legs.
+Paint or generate a whole scene, then cut every object out of it as a separate prop. Splitting it into layers needs a Replicate key (SETUP §4d), and costs about $0.03 plus $0.01 per layer. It takes about 30 seconds, and objects that touch come apart, which a background removal can't do. The model even paints in what they hid: a stool that stood in front of a table comes out with all four legs.
 
 1. **Make the mockup.** See [Art direction](1-art-direction.md#reference-images-and-mockups-made-elsewhere) for tips: the game's camera angle, objects spread out, even lighting, no text. Save it as e.g. `art/style/refs/tavern.png`.
 2. **Split it into layers:**
@@ -84,6 +84,18 @@ Paint or generate a whole scene, then cut every object out of it as a separate p
    Each object becomes a single-direction prop asset, with a canvas of the object plus 2 px of padding, standing on its baseline.
 5. **Normalise, QA and export** them as usual. They'll match each other, because they came from one image.
 6. **Keep the room.** The background layer is a clean plate, with the objects painted out. To use it in the game, import it as its own asset: `import_frames` takes `art/assets/tavern/layers/<genId>/01.png` or whichever layer it was.
+7. **Keep the layout.** Every prop remembers where it stood in the mockup (`placement`). `scene_layout` (free) writes `exports/tavern/tavern-layout.json`: each prop's sprite, where its pivot goes (game px) and its draw order (back to front by the bottom of its box). `export_asset` on the scene, and `export_project`, add it to the content list as `tavern-layout`, so a mockup becomes a level layout. `tile-map` has no object layers: draw the sprites yourself, in its `postRender` say:
+
+   ```ts
+   const layout = ContentManager.get('tavern-layout'); // { width, height, objects: [{ id, sprite, x, y, z }] }
+   for (const o of layout.objects) placed.push({ sprite: new Sprite(ContentManager.get(o.sprite)), position: { x: o.x, y: o.y } });
+   ```
+
+**In the web app:** a scene's Overview tab has **Objects in this scene**: **Find the objects** shows what would be cut, with a picture each; untick and name them, then **Cut out**. The layout is listed below it.
+
+**A flat painting with no layers?** If the objects stand apart on a plain ground, matting is cheaper than layers: `extract_objects { matte: true }` removes the mockup's background first (about $0.02), keeps it as a one-layer set, and cuts from that. Objects that touch stay together, which layers would separate.
+
+**In 3D:** `scene_blockout` (paid, about $0.02 on fal, not yet run live) builds the props cut from a scene in 3D at once from the mockup, with a mask each, laid out as it shows them. The scene's model is the whole blockout (`render_model` shows it at the game's camera), and each prop gets its own object as its model, ready for `model_fit_view` and every direction ([page 11](11-models.md)).
 
 **Options for `extract_objects`:**
 

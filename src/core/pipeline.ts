@@ -737,7 +737,7 @@ async function importLayers(project: Project, provider: Provider, assetId: strin
   if (empty.length) warnings.push(`Layer(s) ${empty.join(', ')} are empty.`);
   fs.writeFileSync(
     path.join(dir, 'layers.json'),
-    JSON.stringify({ genId: op.id, provider: op.provider, source: op.source, returned, createdAt: op.createdAt, layers }, null, 2) + '\n'
+    JSON.stringify({ genId: op.id, provider: op.provider, source: op.source, returned, createdAt: op.createdAt, ...(op.matte ? { matte: true } : {}), layers }, null, 2) + '\n'
   );
   return warnings;
 }

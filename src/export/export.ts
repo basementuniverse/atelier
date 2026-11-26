@@ -298,6 +298,15 @@ export async function exportAsset(project: Project, assetId: string): Promise<Ex
   });
   // plain JSON (no processor): the shape relative to the sprite's origin, for the game's own collision code
   if (asset.collision) items.push({ name: n.collision, type: 'json', args: [collisionForExport(asset, asset.collision)] });
+  // a scene's layout (Phase 17): where each prop cut from it stands, for the game to place their sprites
+  if (asset.kind === 'scene') {
+    const { scenePlacements, writeSceneLayout } = await import('../core/scene.js');
+    if (scenePlacements(project, asset.id).length) {
+      const { file, layout } = writeSceneLayout(project, asset.id);
+      items.push({ name: `${asset.id}-layout`, type: 'json', args: [layout] });
+      outputs.push(file);
+    } else fs.rmSync(path.join(outDir, `${asset.id}-layout.json`), { force: true });
+  }
 
   let cutout: ExportResult['cutout'];
   if (asset.cutout) {
@@ -424,6 +433,7 @@ export async function exportProject(
 ): Promise<ProjectExportResult> {
   const exported: ProjectExportResult['exported'] = [];
   const skipped: ProjectExportResult['skipped'] = [];
+  const layouts: ContentItem[] = [];
   for (const asset of project.listAssets()) {
     if (opts.assets && !opts.assets.includes(asset.id)) continue;
     if (asset.kind === 'reference') {
@@ -435,6 +445,14 @@ export async function exportProject(
       continue;
     }
     if (!Object.keys(project.framesOnDisk(asset.id, 'frames')).length) {
+      // a mockup with props cut from it (Phase 17): its layout goes out even when the scene itself doesn't
+      if (asset.kind === 'scene') {
+        const { scenePlacements, writeSceneLayout } = await import('../core/scene.js');
+        if (scenePlacements(project, asset.id).length) {
+          layouts.push({ name: `${asset.id}-layout`, type: 'json', args: [writeSceneLayout(project, asset.id).layout] });
+          continue;
+        }
+      }
       skipped.push({ assetId: asset.id, reason: 'no normalised frames' });
       continue;
     }
@@ -444,7 +462,7 @@ export async function exportProject(
       skipped.push({ assetId: asset.id, reason: e instanceof Error ? e.message : String(e) });
     }
   }
-  const items = exported.flatMap(e => e.result.items);
+  const items = [...exported.flatMap(e => e.result.items), ...layouts];
   fs.mkdirSync(project.exportDir(), { recursive: true });
   const content = path.join(project.exportDir(), 'content.json');
   fs.writeFileSync(content, JSON.stringify(items, null, 2) + '\n');

@@ -6,7 +6,7 @@ import type { ProviderName } from './env.js';
 import type { JobState, Provider } from '../providers/provider.js';
 import type { PendingOp } from './db.js';
 import type { Providers } from '../providers/registry.js';
-import { PixelLabClient, tilesetTiles, type TilesetRequest } from '../providers/pixellab.js';
+import { PixelLabClient, terrainIdsOf, tilesetTiles, tilesProResult, type TilesetRequest, type TilesProRequest } from '../providers/pixellab.js';
 import { redactImages } from '../providers/images.js';
 import { ensureAnimation, fitForAsset, runOp, saveSource, workingSize, type OpResult } from './pipeline.js';
 import { readFrameRef } from './references.js';
@@ -90,9 +90,22 @@ function writeTiles(project: Project, assetId: string, tiles: { name: string; pn
     assetId,
     a => {
       const ts = (a.tileset ??= { alignment: 'center', tiles: {}, provider: {} });
-      for (const t of tiles) ts.tiles[t.name] = { fields: { ...(ts.tiles[t.name]?.fields ?? {}), ...(t.info?.fields ?? {}) }, corners: t.info?.corners ?? ts.tiles[t.name]?.corners };
+      for (const t of tiles) {
+        const was = ts.tiles[t.name];
+        ts.tiles[t.name] = {
+          fields: { ...(was?.fields ?? {}), ...(t.info?.fields ?? {}) },
+          corners: t.info?.corners ?? was?.corners,
+          ...(t.info?.mask ? { mask: t.info.mask } : was?.mask ? { mask: was.mask } : {}),
+          ...(t.info?.model ? { model: t.info.model } : was?.model ? { model: was.model } : {}),
+        };
+      }
       if (extra.terrains) ts.terrains = [...new Set([...(ts.terrains ?? []), ...extra.terrains])];
-      if (extra.provider?.pixellab) ts.provider = { ...ts.provider, pixellab: extra.provider.pixellab };
+      if (extra.provider?.pixellab) {
+        const before = ts.provider.pixellab;
+        ts.provider = { ...ts.provider, pixellab: { ...before, ...extra.provider.pixellab, terrainIds: { ...(before?.terrainIds ?? {}), ...(extra.provider.pixellab.terrainIds ?? {}) } } };
+      }
+      if (extra.shape) ts.shape = extra.shape;
+      if (extra.chain) ts.chain = extra.chain;
     },
     'tileset_tiles'
   );
@@ -126,6 +139,14 @@ export type GenerateTilesetOptions = {
   lowerReference?: string;
   upperReference?: string;
   transitionReference?: string;
+  /**
+   * Chain onto another tileset (Phase 17): a terrain the two share (default:
+   * its upper) is this set's lower (or upper, with chainAs), drawn from that
+   * set's pure tile and base tile id, so the sets join along it
+   */
+  chainFrom?: string;
+  chainTerrain?: string;
+  chainAs?: 'lower' | 'upper';
 };
 
 export async function generateTileset(project: Project, providers: Providers, opts: GenerateTilesetOptions): Promise<OpResult> {
@@ -145,10 +166,20 @@ export async function generateTileset(project: Project, providers: Providers, op
   if (sidescroller && size.width === 64) throw new Error('Sidescroller tilesets are 16 or 32 px');
   const provider = providers.choose(project, 'tileset', opts.provider);
   if (!(provider instanceof PixelLabClient)) throw new Error(`${provider.name} can't make tilesets`);
-  const terrains = opts.terrains ?? (sidescroller ? [slug(opts.lower), slug(opts.transition || 'top')] : [slug(opts.lower), slug(opts.upper!), ...(opts.transition ? [slug(opts.transition)] : [])]);
+  let terrains = opts.terrains ?? (sidescroller ? [slug(opts.lower), slug(opts.transition || 'top')] : [slug(opts.lower), slug(opts.upper!), ...(opts.transition ? [slug(opts.transition)] : [])]);
   if (sidescroller && opts.upperReference) throw new Error('Sidescroller tilesets take lowerReference and transitionReference, not upperReference');
   const ref = (r?: string) => (r ? readFrameRef(project, asset, r) : undefined);
   const references = { lower: ref(opts.lowerReference), upper: ref(opts.upperReference), transition: ref(opts.transitionReference) };
+  const chain = opts.chainFrom ? chainSource(project, opts.chainFrom, opts.chainTerrain) : undefined;
+  const as = opts.chainAs ?? 'lower';
+  if (chain) {
+    if (sidescroller && as === 'upper') throw new Error('A sidescroller set chains on its lower terrain only');
+    // the shared terrain keeps its name, so autotiling sees one terrain across both sets
+    terrains = as === 'lower' ? [chain.terrain, ...terrains.slice(1)] : [terrains[0], chain.terrain, ...terrains.slice(2)];
+    if (as === 'lower') references.lower ??= chain.png;
+    else references.upper ??= chain.png;
+    if (opts.chainFrom !== asset.id) project.replaceAsset(asset.id, a => void (a.tileset!.chain = { from: opts.chainFrom!, terrain: chain.terrain }), 'tileset_chain');
+  }
   const prefix = style.promptPrefix.trim();
   const withStyle = (s: string) => (prefix ? `${s}. Style: ${prefix}` : s);
   const req: TilesetRequest = {
@@ -162,6 +193,7 @@ export async function generateTileset(project: Project, providers: Providers, op
     sidescroller,
     seed: opts.seed,
     references: references.lower || references.upper || references.transition ? references : undefined,
+    ...(chain?.baseTileId ? (as === 'lower' ? { lowerBaseTileId: chain.baseTileId } : { upperBaseTileId: chain.baseTileId }) : {}),
   };
   return runOp(project, providers, {
     asset,
@@ -170,20 +202,42 @@ export async function generateTileset(project: Project, providers: Providers, op
     kind: 'tileset',
     target: { stage: 'raw' },
     timeoutSec: opts.timeoutSec ?? 300,
-    note: sidescroller ? `sidescroller: ${opts.lower}` : `${opts.lower} → ${opts.upper}${opts.transition ? ` (${opts.transition})` : ''}`,
-    extra: sub => ({ tilesetId: String((sub.response as Record<string, unknown>)?.tileset_id ?? ''), terrains }),
+    note: `${sidescroller ? `sidescroller: ${opts.lower}` : `${opts.lower} → ${opts.upper}${opts.transition ? ` (${opts.transition})` : ''}`}${chain ? `, chained onto ${opts.chainFrom} by ${chain.terrain}` : ''}`,
+    extra: sub => ({ tilesetId: String((sub.response as Record<string, unknown>)?.tileset_id ?? ''), terrains, ...(chain ? { chain: { from: opts.chainFrom!, terrain: chain.terrain } } : {}) }),
     submit: () => provider.createTileset(req),
   });
+}
+
+/**
+ * The tile a chained set starts from: the shared terrain (default: the other
+ * set's upper, else its only terrain) and its pure tile, with the base tile id
+ * PixelLab gave that terrain when it's known.
+ */
+export function chainSource(project: Project, fromId: string, terrain?: string): { terrain: string; png: Buffer; baseTileId?: string } {
+  const from = project.asset(fromId);
+  if (from.kind !== 'tileset' || !from.tileset) throw new Error(`"${fromId}" isn't a tileset to chain onto`);
+  const ts = from.tileset;
+  const name = terrain ?? ts.terrains?.[1] ?? ts.terrains?.[0];
+  if (!name) throw new Error(`"${fromId}" has no terrains: give chainTerrain, the name of its tile to share`);
+  const pure =
+    (ts.tiles[name] ? name : undefined) ??
+    Object.entries(ts.tiles).find(([, t]) => t.corners && Object.values(t.corners).every(c => c === name))?.[0];
+  if (!pure) throw new Error(`"${fromId}" has no pure "${name}" tile (terrains: ${(ts.terrains ?? []).join(', ') || 'none'})`);
+  const file = project.listFrameFiles(from.id, 'raw', pure, TILE_DIRECTION)[0];
+  if (!file) throw new Error(`"${fromId}"'s ${pure} tile has no frame`);
+  return { terrain: name, png: fs.readFileSync(file), baseTileId: ts.provider.pixellab?.terrainIds?.[name] };
 }
 
 /** A finished PixelLab tileset job: the tiles come from its payload, else GET /tilesets/{id} */
 export async function importPixelLabTileset(project: Project, client: PixelLabClient, assetId: string, op: PendingOp, jobs: JobState[]): Promise<string[]> {
   const warnings: string[] = [];
   let tiles = jobs.flatMap(j => tilesetTiles(client.jobPayload(j)));
+  let ids = jobs.map(j => terrainIdsOf(client.jobPayload(j))).find(t => t.lower || t.upper) ?? {};
   if (!tiles.length && op.tilesetId) {
     const detail = await client.getTileset(op.tilesetId);
     saveSource(project, assetId, op.id, 'tileset.json', redactImages(detail));
     tiles = tilesetTiles(detail);
+    if (!ids.lower && !ids.upper) ids = terrainIdsOf(detail);
   }
   if (!tiles.length) return [`${op.id}: the tileset came back without tiles`];
   const terrains = op.terrains ?? ['lower', 'upper'];
@@ -197,6 +251,8 @@ export async function importPixelLabTileset(project: Project, client: PixelLabCl
       ? (Object.fromEntries(CORNERS.map(k => [k, terrains[roles.indexOf(t.corners![k])] ?? t.corners![k]])) as WangCorners)
       : undefined;
     let name = corners ? wangTileName(corners, terrains) : slug(t.name.replace(/\+/g, '-'));
+    // a chained set keeps the pure tile of the terrain it shares, where that tile is already in this asset
+    if (op.chain && name === op.chain.terrain && asset.tileset?.tiles[name] && project.listFrameFiles(assetId, 'raw', name, TILE_DIRECTION).length) continue;
     // cliff sets have several tiles per corner pattern; running a set again replaces its tiles
     for (let n = 2; taken.has(name); n++) name = `${name.replace(/-\d+$/, '')}-${n}`;
     taken.add(name);
@@ -204,11 +260,16 @@ export async function importPixelLabTileset(project: Project, client: PixelLabCl
     saveSource(project, assetId, op.id, `${name}.png`, png);
     out.push({ name, png: await fitForAsset(project, asset, png), info: { corners } });
   }
+  const terrainIds: Record<string, string> = {};
+  if (ids.lower && terrains[0]) terrainIds[terrains[0]] = ids.lower;
+  if (ids.upper && terrains[1]) terrainIds[terrains[1]] = ids.upper;
   const written = writeTiles(project, assetId, out, {
     terrains: out.some(t => t.info.corners) ? terrains : undefined,
-    provider: op.tilesetId ? { pixellab: { tilesetId: op.tilesetId } } : undefined,
+    provider: op.tilesetId ? { pixellab: { tilesetId: op.tilesetId, ...(Object.keys(terrainIds).length ? { terrainIds } : {}) } } : undefined,
   });
-  if (written.length !== 16 && written.length !== 25 && out.some(t => t.info.corners)) warnings.push(`Expected 16 tiles (25 for cliff sets), got ${written.length}.`);
+  const kept = op.chain && tiles.length > written.length ? 1 : 0;
+  if (written.length + kept !== 16 && written.length + kept !== 25 && out.some(t => t.info.corners)) warnings.push(`Expected 16 tiles (25 for cliff sets), got ${written.length + kept}.`);
+  if (kept) warnings.push(`Kept the ${op.chain!.terrain} tile this set shares with ${op.chain!.from}.`);
   return warnings;
 }
 
@@ -223,7 +284,203 @@ export async function restoreTiles(project: Project, assetId: string, op: Pendin
 /** pipeline hook: imports a finished 'tileset' op */
 export async function importTilesetOp(project: Project, provider: Provider, assetId: string, op: PendingOp, jobs: JobState[]): Promise<string[]> {
   if (!(provider instanceof PixelLabClient)) return [`${op.id}: no tileset importer for ${provider.name}`];
+  if (op.tilesPro) return importPixelLabTilesPro(project, provider, assetId, op, jobs);
   return importPixelLabTileset(project, provider, assetId, op, jobs);
+}
+
+// -----------------------------------------------------------------------------
+// generate_tiles_pro (PixelLab /create-tiles-pro, Phase 17)
+// -----------------------------------------------------------------------------
+
+export type TilesProOptions = {
+  assetId: string;
+  description: string;
+  shape?: TilesProRequest['shape'];
+  feature?: TilesProRequest['feature'];
+  /** px; a new asset takes it as its canvas */
+  tileSize?: number;
+  tileHeight?: number;
+  /** the names its tiles get: <name>-1, road-ns … (default from the description) */
+  name?: string;
+  view?: TilesProRequest['view'];
+  outline?: TilesProRequest['outline'];
+  /** frame references or paths of tiles whose shape and style to match */
+  styleImages?: string[];
+  building?: TilesProRequest['building'];
+  elevation?: number;
+  boundaryAmplitude?: number;
+  seed?: number;
+  timeoutSec?: number;
+};
+
+export async function generateTilesPro(project: Project, providers: Providers, opts: TilesProOptions): Promise<OpResult> {
+  const shape = opts.shape ?? 'square';
+  if (opts.feature === 'roads' && shape !== 'square') throw new Error('PixelLab draws roads on square tiles only (isometric is out of scope)');
+  if (opts.feature === 'building' && !['square', 'oblique'].includes(shape)) throw new Error('Building kits are square or oblique');
+  const asset = await ensureTilesetAsset(project, { assetId: opts.assetId, tileSize: opts.tileSize, tileHeight: opts.tileHeight, description: opts.description });
+  const size = workingSize(project, asset);
+  if (size.width < 16 || size.width > 128) throw new Error(`Tiles pro are 16–128 px wide; this asset's tiles are ${size.width} px at workingScale ${project.styleGuide().resolution.workingScale}`);
+  const provider = providers.choose(project, 'tileset', 'pixellab');
+  if (!(provider instanceof PixelLabClient)) throw new Error('Tiles pro need PixelLab');
+  const style = project.styleGuide();
+  const prefix = style.promptPrefix.trim();
+  const base = opts.name ?? (opts.feature === 'roads' ? 'road' : opts.feature === 'building' ? 'building' : slug(opts.description));
+  const req: TilesProRequest = {
+    description: prefix ? `${opts.description}. Style: ${prefix}` : opts.description,
+    shape,
+    feature: opts.feature,
+    tileSize: size.width,
+    tileHeight: size.height !== size.width ? size.height : undefined,
+    view: opts.view,
+    outline: opts.outline,
+    styleImages: opts.styleImages?.map(r => readFrameRef(project, asset, r)),
+    building: opts.building,
+    elevation: opts.elevation,
+    boundaryAmplitude: opts.boundaryAmplitude,
+    seed: opts.seed,
+  };
+  return runOp(project, providers, {
+    asset,
+    provider,
+    op: 'generate_tiles_pro',
+    kind: 'tileset',
+    target: { stage: 'raw' },
+    timeoutSec: opts.timeoutSec ?? 300,
+    note: `${shape}${opts.feature ? ` ${opts.feature}` : ' tiles'}: ${opts.description}`,
+    extra: sub => ({ tilesPro: { id: String((sub.response as Record<string, unknown>)?.tile_id ?? ''), base, shape } }),
+    submit: () => provider.createTilesPro(req),
+  });
+}
+
+const BITS_NESW = ['n', 'e', 's', 'w'];
+
+/** A finished tiles-pro job: its tiles from the payload, else GET /tiles-pro/{id}; connectable ones keep their masks */
+export async function importPixelLabTilesPro(project: Project, client: PixelLabClient, assetId: string, op: PendingOp, jobs: JobState[]): Promise<string[]> {
+  const tp = op.tilesPro!;
+  let result = jobs.map(j => tilesProResult(client.jobPayload(j))).find(r => r?.tiles.length);
+  if (!result && tp.id) {
+    const detail = await client.getTilesPro(tp.id);
+    saveSource(project, assetId, op.id, 'tiles-pro.json', redactImages(detail));
+    result = tilesProResult(detail);
+  }
+  if (!result?.tiles.length) return [`${op.id}: the tiles came back without images`];
+  let asset = project.asset(assetId);
+  const warnings: string[] = [];
+  const out: { name: string; png: Buffer; info: Partial<TileInfo> }[] = [];
+  // PixelLab's terrains are [feature, background]: ours are lower (background) first
+  const terrains = result.terrains?.length === 2 ? [slug(result.terrains[1]), slug(result.terrains[0])] : undefined;
+  const taken = new Set<string>();
+  for (const [i, t] of result.tiles.entries()) {
+    let name: string;
+    let corners: WangCorners | undefined;
+    if (t.mask?.rule === 'corner' && t.mask.arity === 4 && terrains) {
+      const b = t.mask.bits;
+      const at = (bit: number) => ((b >> bit) & 1 ? terrains[1] : terrains[0]);
+      corners = { NW: at(3), NE: at(2), SW: at(1), SE: at(0) };
+      name = wangTileName(corners, terrains);
+    } else if (t.mask?.rule === 'edge' && t.mask.arity === 4) {
+      name = `${tp.base}-${BITS_NESW.filter((_, k) => (t.mask!.bits >> k) & 1).join('') || 'none'}`;
+    } else if (t.mask) {
+      name = `${tp.base}-${t.mask.bits.toString(2).padStart(t.mask.arity, '0')}`;
+    } else name = `${tp.base}-${i + 1}`;
+    for (let n = 2; taken.has(name); n++) name = `${name.replace(/-\d+$/, '')}-${n}`;
+    taken.add(name);
+    const png = await client.materialise(t.image);
+    saveSource(project, assetId, op.id, `${name}.png`, png);
+    // the first tiles of a new asset set its canvas: PixelLab works out a hex's or an oblique tile's height
+    if (!out.length && !Object.keys(project.framesOnDisk(assetId, 'raw')).length) {
+      const s = await imageSizeOf(png);
+      const ws = project.styleGuide().resolution.workingScale;
+      const want = { width: Math.round(s.width / ws), height: Math.round(s.height / ws) };
+      if (want.width !== asset.canvas.width || want.height !== asset.canvas.height) {
+        asset = project.replaceAsset(assetId, a => {
+          a.canvas = want;
+          a.baselineY = want.height - 1;
+          if (a.tileset) a.tileset.alignment = want.height > want.width ? 'bottom' : 'center';
+        }, 'tileset_canvas').asset;
+        warnings.push(`The tiles came back ${s.width}×${s.height}: the canvas is now ${want.width}×${want.height}.`);
+      }
+    }
+    out.push({ name, png: await fitForAsset(project, asset, png), info: { corners, ...(t.mask ? { mask: t.mask } : {}) } });
+  }
+  writeTiles(project, assetId, out, {
+    terrains: out.some(t => t.info.corners) ? terrains : undefined,
+    shape: tp.shape as TilesetInfo['shape'],
+    provider: { pixellab: { tilesProId: tp.id } },
+  });
+  if (tp.shape !== 'square') warnings.push(`${tp.shape} tiles: tile-map draws square grids, so the export's demo map is a square layout of them; place them in your own hex or offset grid.`);
+  return warnings;
+}
+
+async function imageSizeOf(png: Buffer): Promise<{ width: number; height: number }> {
+  const img = await decode(png);
+  return { width: img.width, height: img.height };
+}
+
+// -----------------------------------------------------------------------------
+// tile_from_model (Phase 17): tiles rendered from a 3D model
+// -----------------------------------------------------------------------------
+
+export type TilesFromModelOptions = {
+  assetId: string;
+  /** the asset whose 3D model to render (a wall, a cliff, a fence module) */
+  from: string;
+  /** one tile per turn: its name and the model's yaw (default one tile, <from>, at 0) */
+  tiles?: { name: string; yaw: number }[];
+  /** px, for a new tileset */
+  tileSize?: number;
+  tileHeight?: number;
+  /** default: the tileset's camera (style.views, by kind) */
+  pitch?: number;
+  /** where the model's ground point goes: the tile's bottom edge (walls, default) or its middle (flat ground) */
+  anchor?: 'bottom' | 'center';
+  /** tile px per model unit (default: the model fills the tile's width in every turn) */
+  scale?: number;
+};
+
+export async function tilesFromModel(project: Project, opts: TilesFromModelOptions): Promise<{ tiles: string[]; scale: number; warnings: string[] }> {
+  const { assetModel } = await import('./models.js');
+  const { renderView, sharedScale, passPng, defaultSupersample } = await import('./render.js');
+  const { viewOf } = await import('./view.js');
+  const asset = await ensureTilesetAsset(project, { assetId: opts.assetId, tileSize: opts.tileSize, tileHeight: opts.tileHeight, description: `tiles from ${opts.from}` });
+  const { record, model } = await assetModel(project, opts.from);
+  const size = workingSize(project, asset);
+  const tiles = opts.tiles?.length ? opts.tiles : [{ name: opts.from, yaw: 0 }];
+  const view = { ...viewOf(project.styleGuide(), asset), ...(opts.pitch !== undefined ? { pitch: opts.pitch } : {}) };
+  const ws = project.styleGuide().resolution.workingScale;
+  // the model's outline on screen over every turn (model units, y up): a deep module reaches below its ground point
+  const { scenePoints, frontMatrix } = await import('../../web/render/raster.js');
+  const { transformPoint, viewRotation } = await import('../../web/render/camera.js');
+  const points = scenePoints(model.scene, frontMatrix(record.front.yaw));
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const t of tiles) {
+    const rot = viewRotation(view.pitch, t.yaw);
+    for (let i = 0; i < points.length; i += 3) {
+      const [x, y] = transformPoint(rot, [points[i], points[i + 1], points[i + 2]]);
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  // one scale that fits every turn in the tile, unless given; centred across, and its lowest point on the bottom edge (or centred)
+  const scale = opts.scale !== undefined ? opts.scale * ws : Math.min(size.width / Math.max(1e-6, maxX - minX), size.height / Math.max(1e-6, maxY - minY));
+  const origin = {
+    x: size.width / 2 - (scale * (minX + maxX)) / 2,
+    y: opts.anchor === 'center' ? size.height / 2 + (scale * (minY + maxY)) / 2 : size.height + scale * minY,
+  };
+  void sharedScale;
+  const out: { name: string; png: Buffer; info: Partial<TileInfo> }[] = [];
+  const warnings: string[] = [];
+  for (const t of tiles) {
+    const img = renderView(model, { ...view, yaw: t.yaw }, { width: size.width, height: size.height, scale, origin }, { passes: ['colour'], frontYaw: record.front.yaw, gamma: record.colour?.gamma, supersample: defaultSupersample(project) }).colour!;
+    const box = alphaBBox(img as unknown as Rgba);
+    if (!box) warnings.push(`${t.name}: the model isn't in the tile at this camera`);
+    out.push({ name: t.name, png: await passPng(img), info: { model: { asset: opts.from, yaw: t.yaw } } });
+  }
+  const written = writeTiles(project, asset.id, out);
+  project.record({ assetId: asset.id, op: 'tile_from_model', note: `${written.join(', ')} from ${opts.from}'s model at ${view.pitch}° (${Math.round((scale / ws) * 100) / 100} px a unit)`, outputs: written.map(n => project.rel(project.stageDir(asset.id, 'raw', n, TILE_DIRECTION))) });
+  return { tiles: written, scale: scale / ws, warnings };
 }
 
 // -----------------------------------------------------------------------------

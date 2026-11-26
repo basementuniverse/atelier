@@ -57,6 +57,8 @@ import { reportCard, scoreModels } from '../core/tournament.js';
 import { assistantRoutes } from './assistant.js';
 import { assistantKey } from '../core/assistant.js';
 import { taskFromFinding } from '../core/review.js';
+import { isOpaque, sceneLayout, scenePlacements } from '../core/scene.js';
+import { extractObjects, listLayerSets, resolveImage } from '../core/layers.js';
 import { addDirectionNote, deleteTemplate, editDirectionNote, listTemplates, notesFor, removeDirectionNote, saveTemplate } from '../core/direction.js';
 import { claudePath, listWork, scheduledRunDue, startWork, stopWork } from '../core/work.js';
 import { blenderPath } from '../core/blender.js';
@@ -1176,6 +1178,52 @@ export async function startWebServer(
         return results.map(r => ({ animation: r.animation, direction: r.direction, frames: r.frames, mirroredFrom: r.mirroredFrom, flags: r.report?.flags }));
       }
       if (sub === 'qa' && method === 'GET') return qaReport(project, id);
+      if (sub === 'tiles' && method === 'PATCH') {
+        // the tile picker (Phase 17): each tile's fields, replaced whole for the tiles given
+        const b = z.object({ tiles: z.record(z.string(), z.object({ fields: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])) })) }).parse(body);
+        const asset = project.asset(id);
+        if (asset.kind !== 'tileset' || !asset.tileset) throw new HttpError(400, `"${id}" isn't a tileset`);
+        const unknown = Object.keys(b.tiles).filter(t => !asset.tileset!.tiles[t]);
+        if (unknown.length) throw new HttpError(400, `"${id}" has no tile ${unknown.join(', ')}`);
+        const r = project.replaceAsset(id, a => {
+          for (const [t, v] of Object.entries(b.tiles)) a.tileset!.tiles[t].fields = v.fields;
+        }, 'tile_fields');
+        return { tiles: r.asset.tileset!.tiles, changed: r.changed };
+      }
+      if (sub === 'objects' && method === 'POST') {
+        // a scene's object picker (Phase 17): the dry run with pictures, then the cut (free)
+        const b = z
+          .object({
+            dryRun: z.boolean().optional(),
+            only: z.array(z.number().int().positive()).optional(),
+            names: z.array(z.string().regex(/^[a-z0-9][a-z0-9-_]*$/)).optional(),
+            into: z.enum(['assets', 'references']).optional(),
+            sources: z.array(z.string()).optional(),
+          })
+          .strict()
+          .parse(body ?? {});
+        try {
+          const r = await extractObjects(project, { assetId: id, ...b });
+          return {
+            objects: r.objects.map((o, i) => ({
+              label: o.label,
+              size: `${o.bbox.right - o.bbox.left + 1}×${o.bbox.bottom - o.bbox.top + 1}`,
+              area: o.area,
+              assetId: o.assetId,
+              thumb: r.thumbnails?.[i] ? `data:image/png;base64,${r.thumbnails[i].toString('base64')}` : '',
+            })),
+            skipped: r.skipped,
+            layerSets: listLayerSets(project, id).map(s => ({ genId: s.genId, layers: s.layers.length, matte: !!s.matte })),
+          };
+        } catch (e) {
+          throw new HttpError(400, e instanceof Error ? e.message : String(e));
+        }
+      }
+      if (sub === 'layout' && method === 'GET') {
+        // a scene's layout (Phase 17): the props cut from it and where they stand
+        const placed = scenePlacements(project, id);
+        return { layout: placed.length ? sceneLayout(project, id) : null, opaque: project.asset(id).kind === 'scene' ? await isOpaque(resolveImage(project, project.asset(id), undefined).png).catch(() => false) : false };
+      }
       if (sub === 'review-task' && method === 'POST') {
         // the art review (Phase 15): Fix this beside a finding
         const b = z.object({ index: z.number().int().nonnegative() }).parse(body);

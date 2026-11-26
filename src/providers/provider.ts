@@ -137,13 +137,23 @@ export type ModelRequest = {
   rig?: boolean;
   /** white = the object, for models that segment (SAM 3D) */
   mask?: Buffer;
+  /** several objects at once (SAM 3D, Phase 17's scene blockout): one mask each */
+  masks?: Buffer[];
   /** what the object is, for models that segment by words */
   prompt?: string;
   seed?: number;
 };
 
 /** A finished model: the GLB, where it came from, and any pose the provider gave */
-export type ModelResult = { glb: Buffer; url?: string; pose?: Record<string, unknown>; /** the GLB came back rigged (Ludo's rig: true) */ rigged?: boolean };
+export type ModelResult = {
+  glb: Buffer;
+  url?: string;
+  pose?: Record<string, unknown>;
+  /** the GLB came back rigged (Ludo's rig: true) */
+  rigged?: boolean;
+  /** several objects (SAM 3D with several masks): each one's GLB and pose, in mask order; glb is them all together */
+  parts?: { glb: Buffer; url?: string; pose?: Record<string, unknown> }[];
+};
 
 export type RotateRequest = {
   image: Buffer;

@@ -39,7 +39,39 @@ Then:
 | Richer 64 px tiles | `mode: "pro"`. Uses the style guide's view and palette, and costs more. |
 | Terrain that looks like an image you have | `lowerReference: "art/style/refs/water.png"`, `upperReference`, `transitionReference`: a texture, a tile you like, or a crop of a mockup |
 
-**More than two terrains:** make one tileset per pair that touch: water/sand, then sand/grass. Use the same wording for the shared terrain ("sandy beach") in both. For a closer match, pass the first set's sand tile as the second set's `lowerReference`. Use its file path, `art/assets/beach/frames/sand/default/0001.png`: a frame reference like `frames:sand/default` would point at the new tileset instead. The sets still aren't chained, so check the two `sand` tiles side by side. Chaining tilesets is on the roadmap.
+## Recipe: more than two terrains (chained sets)
+
+> Using Atelier, make a **<16>** px tileset `**<meadow>**` of **<sand>** to "**<short green grass>**", chained onto `**<beach>**`.
+
+Make one tileset per pair of terrains that touch (water/sand, then sand/grass) and **chain** each onto the one before: `generate_tileset { chainFrom: "beach" }`.
+
+- **The shared terrain** is the earlier set's upper terrain by default (`chainTerrain` to choose another). It becomes this set's lower one (`chainAs: "upper"` for the other way round).
+- **It keeps its name** (`sand`), so the autotile lookup sees one terrain across both sets.
+- **PixelLab is given the earlier set's pure tile** as the reference for it, and the base tile id it gave that terrain, so the two sets meet along it.
+- **Chained into the same asset** (`assetId: "beach"` again), the sets share one sheet, and the shared terrain's tile you already have is kept, not replaced.
+- **Before Phase 17:** sets made earlier have no base tile id recorded, so a chain onto them uses the tile image alone.
+
+## Recipe: hexes, roads and building kits (tiles pro)
+
+> Using Atelier, make **<32>** px **<hex>** tiles `**<coast>**`: **<sand to sea>**, as a terrain set.
+
+**`generate_tiles_pro`** (PixelLab's `/create-tiles-pro`, a job of a minute or two) makes tiles `generate_tileset` can't:
+
+| `shape` / `feature` | You get |
+| --- | --- |
+| no feature | numbered variations: describe each, "1) grass 2) dirt 3) stones" |
+| `feature: "roads"` (square) | 18 path tiles, named by the edges they join: `road-ns`, `road-ew`, `road-nesw`… |
+| `feature: "tileset"` | a terrain set: 16 Wang tiles on squares (named and autotiled like `generate_tileset`'s), a 32-tile coastline on hexes |
+| `feature: "building"` (square or oblique) | a construction kit: floor, walls, doorways, a pillar, stairs (`building` sets wall and floor materials) |
+| `shape` | `square` (default), `hex` (flat top), `hex_pointy`, `octagon`, `oblique` |
+
+Each connectable tile keeps its mask (which edges or corners join), shown on the Tiles tab. **tile-map draws square grids only:** hex and octagon tiles export as a tileset to place in your own grid. Isometric tiles are out of scope.
+
+## Recipe: tiles from a 3D model
+
+> Using Atelier, render `**<wall>**`'s model into **<32>** px tiles `**<walls>**`, facing **<s and e>**.
+
+**`tile_from_model`** (free) renders a module (a wall, a cliff, a fence, a bridge) made with `generate_model` or boxes on the Model page into a tileset's tiles at the tileset's camera, one tile per turn (`tiles: [{ name: "wall-s", yaw: 0 }, { name: "wall-e", yaw: 90 }]`). Every turn shares one scale and one ground point: the module's outline fits the tile, its lowest point on the bottom edge (`anchor: "center"` for flat ground). Normalise and QA them as any tiles.
 
 ## Recipe: side-scroller platforms (PixelLab)
 
@@ -72,6 +104,8 @@ Tiles can carry custom fields that are copied onto the tile definitions the game
 > On `**<dungeon>**`, set `solid: true` on **<t-1-1, t-1-2, t-1-3>** and `hazard: "spikes"` on **<t-4-2>**.
 
 Claude does this with `asset_update`: `{ tileset: { tiles: { "t-1-1": { fields: { solid: true } } } } }`. Re-export afterwards.
+
+**Or paint them yourself** on the tileset's **Tiles** tab: every tile in a grid with its fields. Type a field and a value (`solid` / `true`, `cost` / `2`), then click or drag across tiles; **Erase** takes the field off. **Save** writes them.
 
 ## Using a tileset in the game
 

@@ -49,16 +49,22 @@ export type PendingOp = {
   /** tileset: PixelLab's tileset id (GET /tilesets/{id} holds the tiles) and the terrain names to give them */
   tilesetId?: string;
   terrains?: string[];
+  /** a chained tileset (Phase 17): the terrain it shares with an earlier set, whose pure tile it keeps */
+  chain?: { from: string; terrain: string };
+  /** /create-tiles-pro (Phase 17): its id, and the names its tiles get */
+  tilesPro?: { id: string; base: string; shape: string };
   /** layers: the image that was decomposed (a project-relative path or frame reference) and its size, which every layer is brought to */
   source?: { file: string; width: number; height: number };
   /** layers: how many were asked for */
   layerCount?: number;
+  /** a whole mockup matted into one layer (extract_objects { matte }, Phase 17) */
+  matte?: boolean;
   /** depth: the hash of the frame it was asked for, and that frame's size */
   depth?: { hash: string; width: number; height: number };
   /** the task this op was submitted for (Phase 5), so a cost recorded when it's collected is tagged too */
   task?: string;
   /** model (Phase 7): the provider's model name, the hash of the image and the direction it was made from */
-  model3d?: { name: string; fromHash: string; direction: string; tournament?: string };
+  model3d?: { name: string; fromHash: string; direction: string; tournament?: string; /** a scene's blockout (Phase 17): the props, in mask order, each given its own model */ blockout?: string[] };
   /** rig (Phase 9): what kind of body was rigged */
   rig?: { type: 'humanoid' | 'quadruped' | 'other' };
   /** clip (Phase 9): the clip's name, and what made it */

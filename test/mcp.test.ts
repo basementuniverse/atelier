@@ -178,6 +178,11 @@ describe('MCP server', () => {
         'direction_note',
         'template_list',
         'template_save',
+        // Phase 17
+        'generate_tiles_pro',
+        'tile_from_model',
+        'scene_layout',
+        'scene_blockout',
       ].sort()
     );
   });

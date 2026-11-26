@@ -178,7 +178,79 @@ export type TilesetRequest = {
   seed?: number;
   /** images of each terrain to follow (sidescroller sets take lower and transition only) */
   references?: { lower?: Buffer; upper?: Buffer; transition?: Buffer };
+  /** chaining (Phase 17): an earlier set's base tile id for a terrain they share */
+  lowerBaseTileId?: string;
+  upperBaseTileId?: string;
 };
+
+/** /create-tiles-pro (Phase 17): hex, octagon and oblique tiles, roads, terrain sets and building kits */
+export type TilesProRequest = {
+  description: string;
+  shape: 'square' | 'hex' | 'hex_pointy' | 'octagon' | 'oblique';
+  /** roads (18 path tiles), tileset (Wang terrain set; hexes: a 32-tile coastline), building (a construction kit); none: variations */
+  feature?: 'roads' | 'tileset' | 'building';
+  tileSize: number;
+  tileHeight?: number;
+  view?: 'top-down' | 'high top-down' | 'low top-down' | 'side';
+  outline?: 'outline' | 'segmentation';
+  palette?: string[];
+  styleImages?: Buffer[];
+  seed?: number;
+  /** building kits */
+  building?: { wallTiles?: number; wall?: string; floor?: string; upper?: string };
+  /** terrain sets: a raised plateau, and how the border wanders */
+  elevation?: number;
+  boundaryAmplitude?: number;
+};
+
+/** A finished tiles-pro set: each tile's image, its key, and how it connects */
+export type TilesProResult = {
+  kind: string;
+  tiles: { key: string; image: FoundImage; mask?: { rule: 'edge' | 'corner' | 'outline'; arity: 4 | 6; bits: number } }[];
+  /** connectable sets: the two terrains, the feature's first */
+  terrains?: string[];
+};
+
+/** A tiles-pro result from GET /tiles-pro/{id}, or a job payload holding one */
+export function tilesProResult(payload: unknown): TilesProResult | undefined {
+  const root = (payload ?? {}) as Record<string, any>;
+  const r = root.storage_urls ? root : root.last_response?.storage_urls ? root.last_response : undefined;
+  if (!r) return undefined;
+  const rules = r.tile_rules as Record<string, any> | null | undefined;
+  const tiles: TilesProResult['tiles'] = [];
+  for (const [key, url] of Object.entries(r.storage_urls as Record<string, unknown>)) {
+    if (typeof url !== 'string') continue;
+    const rule = rules?.tiles?.[key];
+    const bits = typeof rule === 'number' ? rule : typeof rule?.bitmask === 'number' ? rule.bitmask : undefined;
+    tiles.push({
+      key,
+      image: { path: key, url },
+      ...(bits !== undefined && rules?.rule_type ? { mask: { rule: rules.rule_type, arity: rules.arity === 6 ? 6 : 4, bits } } : {}),
+    });
+  }
+  tiles.sort((a, b) => Number(a.key.replace(/\D+/g, '')) - Number(b.key.replace(/\D+/g, '')) || a.key.localeCompare(b.key));
+  return { kind: String(r.kind ?? 'tiles'), tiles, terrains: Array.isArray(rules?.terrains) ? rules!.terrains.map(String) : undefined };
+}
+
+/** A tileset's base tile ids by role (metadata.terrain_ids), to chain another set onto it */
+export function terrainIdsOf(payload: unknown): { lower?: string; upper?: string } {
+  const seen = new Set<unknown>();
+  const walk = (v: unknown): { lower?: string; upper?: string } | undefined => {
+    if (!v || typeof v !== 'object' || seen.has(v)) return undefined;
+    seen.add(v);
+    const o = v as Record<string, unknown>;
+    if (o.terrain_ids && typeof o.terrain_ids === 'object') {
+      const t = o.terrain_ids as Record<string, unknown>;
+      return { lower: typeof t.lower_base_tile_id === 'string' ? t.lower_base_tile_id : undefined, upper: typeof t.upper_base_tile_id === 'string' ? t.upper_base_tile_id : undefined };
+    }
+    for (const x of Object.values(o)) {
+      const r = walk(x);
+      if (r) return r;
+    }
+    return undefined;
+  };
+  return walk(payload) ?? {};
+}
 
 /** One tile of a PixelLab tileset, as found in GET /tilesets/{id} (or a job payload holding it) */
 export type PixelLabTile = {
@@ -437,6 +509,7 @@ export class PixelLabClient implements Provider {
       seed: req.seed,
       lower_reference_image: req.references?.lower ? b64(req.references.lower) : undefined,
       transition_reference_image: req.references?.transition ? b64(req.references.transition) : undefined,
+      lower_base_tile_id: req.lowerBaseTileId,
     };
     if (req.sidescroller) {
       return stripUndefined({ ...common, outline: style.outline, color_image: style.colorImage ? b64(style.colorImage) : undefined });
@@ -446,6 +519,7 @@ export class PixelLabClient implements Provider {
       ...common,
       upper_description: req.upper,
       upper_reference_image: req.references?.upper ? b64(req.references.upper) : undefined,
+      upper_base_tile_id: req.upperBaseTileId,
       mode: req.mode ?? 'standard',
       // standard tilesets always draw high top-down; pro takes the view (low or high only)
       view: pro && (style.view === 'low top-down' || style.view === 'high top-down') ? style.view : undefined,
@@ -482,6 +556,40 @@ export class PixelLabClient implements Provider {
 
   async createTileset(req: TilesetRequest): Promise<Submitted> {
     return this.post(req.sidescroller ? '/create-tileset-sidescroller' : '/create-tileset', PixelLabClient.tilesetBody(req, this.imageStyle));
+  }
+
+  static tilesProBody(req: TilesProRequest): Record<string, unknown> {
+    const shape = { square: 'square_topdown', hex: 'hex', hex_pointy: 'hex_pointy', octagon: 'octagon', oblique: 'oblique' }[req.shape];
+    return stripUndefined({
+      description: req.description,
+      tile_type: shape,
+      tile_size: req.tileSize,
+      tile_height: req.tileHeight,
+      tile_view: req.view,
+      outline_mode: req.outline,
+      tile_feature: req.feature,
+      building_wall_tiles: req.building?.wallTiles,
+      building_wall_description: req.building?.wall,
+      building_floor_description: req.building?.floor,
+      building_floor2_description: req.building?.upper,
+      elevation: req.elevation,
+      boundary_amplitude: req.boundaryAmplitude,
+      seed: req.seed,
+      style_images: req.styleImages?.length ? req.styleImages.slice(0, 4).map(b => ({ base64: b.toString('base64'), width: 0, height: 0 })) : undefined,
+      target_palette: req.palette?.length ? { colors: req.palette.slice(0, 256) } : undefined,
+    });
+  }
+
+  /** /create-tiles-pro: a background job; its tiles are fetched from GET /tiles-pro/{tile_id} when it's done */
+  async createTilesPro(req: TilesProRequest): Promise<Submitted> {
+    const body = PixelLabClient.tilesProBody(req);
+    // style images carry their own size
+    if (req.styleImages?.length) body.style_images = await Promise.all(req.styleImages.slice(0, 4).map(async b => ({ base64: b.toString('base64'), ...(await imageSize(b)) })));
+    return this.post('/create-tiles-pro', body);
+  }
+
+  async getTilesPro(tileId: string): Promise<unknown> {
+    return (await this.request('GET', `/tiles-pro/${encodeURIComponent(tileId)}`)).json;
   }
 
   /** GET /tilesets/{id}: the finished tileset, for top-down and sidescroller sets alike */

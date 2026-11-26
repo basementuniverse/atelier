@@ -742,6 +742,14 @@ export const TileInfo = z.object({
   corners: WangCorners.optional(),
   /** custom fields copied onto the tile definition, e.g. { "solid": true } (tile-map's getLayerRectangles tests them) */
   fields: z.record(z.string(), z.unknown()).default({}),
+  /**
+   * How a connectable tile joins its neighbours (PixelLab tiles pro, Phase 17):
+   * edge masks (bit 0 N, 1 E, 2 S, 3 W; hex: six edges anticlockwise) for roads
+   * and coastlines, corner masks (NW<<3 | NE<<2 | SW<<1 | SE) for terrain sets
+   */
+  mask: z.object({ rule: z.enum(['edge', 'corner', 'outline']), arity: z.union([z.literal(4), z.literal(6)]), bits: z.number().int().nonnegative() }).optional(),
+  /** rendered from a model (tile_from_model, Phase 17): the asset and the turn */
+  model: z.object({ asset: z.string(), yaw: z.number() }).optional(),
 });
 export type TileInfo = z.infer<typeof TileInfo>;
 
@@ -751,7 +759,23 @@ export const TilesetInfo = z.object({
   alignment: TileAlignment.default('center'),
   /** tile name (an animation of the asset) → its metadata */
   tiles: z.record(z.string(), TileInfo).default({}),
-  provider: z.object({ pixellab: z.object({ tilesetId: z.string() }).optional() }).prefault({}),
+  /** the tiles' shape (Phase 17): square (the default), hexes, octagons or oblique squares; tile-map draws square grids only */
+  shape: z.enum(['square', 'hex', 'hex_pointy', 'octagon', 'oblique']).optional(),
+  provider: z
+    .object({
+      pixellab: z
+        .object({
+          tilesetId: z.string().optional(),
+          /** /create-tiles-pro's id */
+          tilesProId: z.string().optional(),
+          /** terrain name → PixelLab's base tile id, for chaining a set onto it (lower_base_tile_id) */
+          terrainIds: z.record(z.string(), z.string()).optional(),
+        })
+        .optional(),
+    })
+    .prefault({}),
+  /** chained onto another set (Phase 17): its asset and the terrain they share */
+  chain: z.object({ from: z.string(), terrain: z.string() }).optional(),
 });
 export type TilesetInfo = z.infer<typeof TilesetInfo>;
 
@@ -1075,6 +1099,23 @@ export const AssetRecord = z.object({
    */
   drawnAt: z
     .record(z.string(), z.object({ yaw: z.number(), pitch: z.number(), iou: z.number().optional(), source: z.enum(['model', 'vision', 'human']), at: z.string() }))
+    .optional(),
+  /**
+   * Where this prop stood in the scene mockup it was cut from (Phase 17): the
+   * scene, the box in its image, where the prop's pivot lands there (its
+   * px), the mockup-to-working scale it was cut at, and its draw order.
+   */
+  placement: z
+    .object({
+      scene: z.string(),
+      bbox: z.object({ left: z.number(), top: z.number(), width: z.number(), height: z.number() }),
+      x: z.number(),
+      y: z.number(),
+      scale: z.number().positive().default(1),
+      z: z.number().default(0),
+      /** the layer it came from */
+      source: z.string().optional(),
+    })
     .optional(),
   /** standing direction notes for this asset (Phase 16): added to every prompt for it */
   directionNotes: z.array(DirectionNote).default([]),

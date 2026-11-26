@@ -394,3 +394,13 @@ ul.notes { list-style: none; margin: 0; padding: 0; display: flex; flex-directio
 ul.notes li.note { display: flex; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); }
 ul.notes li.note .actions { gap: 8px; font-size: 12px; }
 .lesson { border-color: var(--accent); }
+
+/* Tiles and scenes (Phase 17) */
+.tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; user-select: none; }
+.tile-cell { display: flex; flex-direction: column; align-items: stretch; padding: 4px; text-align: left; cursor: crosshair; touch-action: none; }
+.tile-cell .img { height: 72px; display: flex; align-items: center; justify-content: center; border-radius: 4px; }
+.tile-cell img { width: 64px; height: 64px; object-fit: contain; image-rendering: auto; }
+.tile-cell .img.crisp img { image-rendering: pixelated; }
+.tile-cell .tile-name { font-size: 11px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile-cell .tile-fields { font-size: 11px; color: var(--accent); min-height: 14px; }
+.layout-list { margin: 0; padding-left: 18px; }

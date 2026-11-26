@@ -2,6 +2,7 @@
 // Every route of the web app renders against a real server: the client split into pages/ and
 // components/ (Phase 12) must not lose an import or a page, and old routes must still land.
 import fs from 'node:fs';
+import sharp from 'sharp';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Project } from '../src/core/project.js';
@@ -11,6 +12,8 @@ import { createReviewRequest } from '../src/core/human.js';
 import { createTask } from '../src/core/tasks.js';
 import { createKit } from '../src/core/kit.js';
 import { addDirectionNote, saveTemplate } from '../src/core/direction.js';
+import { importTileSheet } from '../src/core/tiles.js';
+import { ensureSceneAsset, extractObjects } from '../src/core/layers.js';
 import { startWebServer, type WebServer } from '../src/web/server.js';
 import { tempDir, walkFrames } from './helpers.js';
 
@@ -52,6 +55,13 @@ beforeAll(async () => {
   addDirectionNote(project, { assetId: 'hero' }, { text: 'the tail is always up' });
   saveTemplate(project, { id: 'our-walk', title: 'Our walk', kind: 'animate', instructions: '8 frames', animations: [{ name: 'walk', frames: 8 }] });
   saveTemplate(project, { id: 'carry', title: 'Carry', recipe: { id: 'add-animation', args: { animation: 'carry' } } });
+  // Phase 17: a tileset with fields, and a scene with a prop cut from it
+  fs.writeFileSync(path.join(project.root, 'sheet.png'), Buffer.from(await sharp({ create: { width: 32, height: 16, channels: 4, background: { r: 90, g: 140, b: 60, alpha: 1 } } }).png().toBuffer()));
+  await importTileSheet(project, { assetId: 'ground', file: 'sheet.png', tileSize: 16, names: ['grass', 'dirt'] });
+  project.replaceAsset('ground', a => void (a.tileset!.tiles.grass.fields = { walkable: true }), 'test');
+  fs.writeFileSync(path.join(project.root, 'mock.png'), frames[0]);
+  await ensureSceneAsset(project, { assetId: 'room', image: 'mock.png' });
+  await extractObjects(project, { assetId: 'room', names: ['room-fox'] });
   doneId = createTask(project, { kind: 'edit', title: 'Tail up', assetId: 'hero', instructions: 'The tail should point up.' }, 'you').id;
   const done = JSON.parse(fs.readFileSync(project.taskFile(doneId), 'utf8'));
   fs.writeFileSync(project.taskFile(doneId), JSON.stringify({ ...done, status: 'done', result: { summary: 'Raised the tail in every direction.', generations: [], requests: [], usd: 0, units: {}, at: new Date().toISOString() } }));
@@ -152,6 +162,9 @@ describe('every route renders', () => {
     '#/studio/herokit',
     // Phase 16: the lesson card on an accepted task
     `#/task/${doneId}`,
+    // Phase 17: the tile picker, and a scene's objects and layout
+    '#/asset/ground/tiles',
+    '#/asset/room',
   ];
 
   it('renders each page without errors', async () => {
@@ -171,6 +184,13 @@ describe('every route renders', () => {
     expect(form.html).toMatch(/From a template/);
     expect(form.html).toMatch(/Save as template/);
     expect((await visit('#/new-asset')).text).toMatch(/From a template/);
+  }, 60_000);
+
+  it('shows the tile picker and a scene\'s layout (Phase 17)', async () => {
+    const tiles = await visit('#/asset/ground/tiles');
+    expect(tiles.text).toMatch(/Tiles \(2\)[\s\S]*grass[\s\S]*walkable/);
+    const room = await visit('#/asset/room');
+    expect(room.text).toMatch(/Objects in this scene[\s\S]*Find the objects[\s\S]*Layout[\s\S]*room-fox/);
   }, 60_000);
 
   it('opens the assistant panel beside any page (Phase 15)', async () => {

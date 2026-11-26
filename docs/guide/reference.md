@@ -49,7 +49,7 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `edit_image` | Edits one frame from an instruction. With a mask, only the masked area is taken from the result; an edit that moved or rescaled the figure is kept as a candidate instead. With `paintover`, redraws rough paint laid over the frame cleanly in its style | `animation`, `direction`, `frame`, `prompt`, `mask`, `paintover`, `grow`, `reference`, `n` |
 | `remove_background` | Makes backgrounds transparent | `animation`, `direction` |
 | `decompose_layers` | Splits a mockup into layers (Replicate). List the objects in `description` | `image`, `layers`, `description`, `seed` |
-| `generate_tileset` | A Wang terrain set or platform tiles (PixelLab) | `lower`, `upper`, `terrains`, `tileSize`, `transitionSize`, `mode`, `sidescroller`, `lowerReference`, `upperReference`, `transitionReference` |
+| `generate_tileset` | A Wang terrain set or platform tiles (PixelLab) | `lower`, `upper`, `terrains`, `tileSize`, `transitionSize`, `mode`, `sidescroller`, `lowerReference`, `upperReference`, `transitionReference`, `chainFrom`, `chainTerrain`, `chainAs` (join onto another set along a shared terrain) |
 
 Every paid tool takes `provider` (to override routing) and `timeoutSec`.
 
@@ -100,7 +100,11 @@ See [3D motions](12-motions.md).
 | --- | --- | --- |
 | `import_frames` | PNGs or a sliced sprite sheet into `raw/` | `animation`, `direction`, `files` or `sheet {columns, rows \| cellWidth, cellHeight}` |
 | `import_tileset` | Slices a tile sheet into a tileset | `file`, `tileSize`, `spacing`, `margin`, `names` |
-| `extract_objects` | Cuts objects out of layers into props (or `into: "references"`) | `dryRun`, `only` (the objects to keep, by their dry-run number), `names`, `scale`, `sources`, `into`, `mergeDistance`, `minArea`, `minSolid` |
+| `generate_tiles_pro` | PixelLab tiles pro (paid): hexes, octagons, oblique tiles, roads, terrain sets and building kits, with each connectable tile's mask | `description`, `shape`, `feature` (`roads` \| `tileset` \| `building`), `tileSize`, `tileHeight`, `name`, `view`, `outline`, `styleImages`, `building`, `elevation`, `seed` |
+| `tile_from_model` | Tiles rendered from another asset's 3D model at the tileset's camera, one per turn (free) | `from`, `tiles` (`name`, `yaw`), `tileSize`, `pitch`, `anchor`, `scale` |
+| `extract_objects` | Cuts objects out of layers into props (or `into: "references"`) | `dryRun`, `only` (the objects to keep, by their dry-run number), `names`, `scale`, `sources`, `into`, `mergeDistance`, `minArea`, `minSolid`, `matte` (paid: matte an opaque mockup first) |
+| `scene_layout` | Where each prop cut from a scene stands, as the layout the export adds (free) | `assetId` |
+| `scene_blockout` | A scene's props built in 3D at once, laid out (paid, fal SAM 3D) | `props`, `seed` |
 
 ## Reference images
 

@@ -30,6 +30,8 @@ export type LayerSet = {
   dir: string;
   source?: { file: string; width: number; height: number };
   createdAt?: string;
+  /** a whole mockup matted into one layer (Phase 17) */
+  matte?: boolean;
   layers: LayerInfo[];
 };
 
@@ -354,6 +356,21 @@ export async function extractObjects(project: Project, opts: ExtractOptions): Pr
         note: `${asset.id} ${f.label}: ${b.right - b.left + 1}×${b.bottom - b.top + 1} at (${b.left}, ${b.top})`,
       });
       f.obj.assetId = ids[i];
+      // where it stood (Phase 17): its pivot at the middle of its box's bottom edge; drawn back to front by that edge
+      project.replaceAsset(
+        ids[i],
+        a =>
+          void (a.placement = {
+            scene: asset.id,
+            bbox: { left: b.left, top: b.top, width: b.right - b.left + 1, height: b.bottom - b.top + 1 },
+            x: (b.left + b.right + 1) / 2,
+            y: b.bottom + 1,
+            scale: opts.scale ?? 1,
+            z: b.bottom + 1,
+            source: f.obj.source,
+          }),
+        'placement'
+      );
     }
     project.record({ assetId: asset.id, op: 'extract_objects', note: `${found.length} object(s) → ${ids.join(', ')}`, affectsExport: false });
   }

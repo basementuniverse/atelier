@@ -7,9 +7,11 @@ import { History } from '../pages/history.js';
 import { ReferencesCard } from './references-card.js';
 import { RecipeBar, RecipeButton, StageStrip, SuggestionList, useRecipes } from './workflow.js';
 import { NotesCard } from './notes.js';
+import { SceneCard, TilesTab } from './tiles.js';
 
 export const ASSET_TABS = [
   ['overview', 'Overview'],
+  ['tiles', 'Tiles'],
   ['directions', 'Directions'],
   ['animations', 'Animations'],
   ['model', 'Model and rig'],
@@ -25,7 +27,9 @@ export function tabsFor(asset) {
   if (isRefKind(asset.kind)) return ASSET_TABS.filter(([t]) => t === 'overview' || t === 'history');
   // a kit's frames are its parts: the Studio does the rest
   if (asset.kind === 'kit') return ASSET_TABS.filter(([t]) => ['overview', 'directions', 'export', 'history'].includes(t));
-  return ASSET_TABS;
+  // a tileset's frames are its tiles (Phase 17): the tile picker instead of directions and animations
+  if (asset.kind === 'tileset') return ASSET_TABS.filter(([t]) => ['overview', 'tiles', 'finishing', 'export', 'history'].includes(t));
+  return ASSET_TABS.filter(([t]) => t !== 'tiles');
 }
 
 export function AssetTabNav({ asset, tab }) {
@@ -123,6 +127,7 @@ function Overview({ d, library, reload, recipes }) {
     ${!isRefKind(d.asset.kind) && html`<div class="card"><h2>QA</h2><${QaSummary} d=${d} onFixed=${reload} /></div>`}
     ${!isRefKind(d.asset.kind) && html`<${ReviewSummary} d=${d} onFixed=${reload} />`}
     ${!isRefKind(d.asset.kind) && html`<${NotesCard} assetId=${d.asset.id} key=${d.asset.id} />`}
+    ${d.asset.kind === 'scene' && html`<${SceneCard} d=${d} reload=${reload} key=${`scene-${d.asset.id}`} />`}
     <${ReferencesCard} d=${d} library=${library} onChange=${reload} />
   `;
 }
@@ -303,6 +308,7 @@ export function AssetTabs({ tab, d, reload, library, candidates, show, at }) {
   const t = allowed.includes(tab) ? tab : 'overview';
   return html`<div class="asset-tab stack">
     ${t === 'overview' && html`<${Overview} d=${d} library=${library} reload=${done} recipes=${recipes} />`}
+    ${t === 'tiles' && html`<${TilesTab} d=${d} reload=${done} key=${d.asset.id} />`}
     ${t === 'directions' && html`<${Directions} d=${d} reload=${done} candidates=${candidates} show=${show} />`}
     ${t === 'animations' && html`<${Animations} d=${d} reload=${done} show=${show} recipes=${recipes} />`}
     ${t === 'model' && html`<${ModelTab} d=${d} reload=${done} />`}
