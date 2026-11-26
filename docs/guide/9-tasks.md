@@ -135,11 +135,21 @@ Finished tasks show up under **Waiting for you**, on Home and in Work. A task's 
 
 It plays through the frames (pause it to step through them), and shows QA as it is now for the task's animation.
 
-- **Accept** closes it.
+- **Accept** closes it, then offers to **keep the fix as a standing note**, so it holds next time: pre-filled with your instructions, or Claude's summary if you prefer its words, on the asset or the whole style guide. It goes into every prompt for it from then on ([page 1](1-art-direction.md#standing-notes-what-always-holds)). **No thanks** hides the offer.
 - **Reopen with note:** write what still needs changing in the thread box first. The task goes back in the queue with your note, and the next run picks it up.
 - **Reopen with markup:** opens the asset with the task's marks. Mark what's still wrong, write the note, and click **Reopen with this markup**.
 - **Reject:** puts the scope back as it was when Claude started, one `asset_revert` per baseline generation, and cancels the task. Parts with no generation behind them (imported or hand-made frames) and animations the task added are left as they are, and the page says so.
 - **A blocked task** shows Claude's question (or its plan, in `plan` mode) at the top. Write your answer and click **Answer and queue**.
+
+## Recipe: reuse instructions with a template
+
+Instructions you write again and again ("our walk: 8 frames, contacts on 1 and 5, arms swing opposite") can be a **template**:
+
+- **Save one** from New task's form (**Save as template**: the kind, instructions, scope without the asset, and policy), from New asset's animations (**Save these as a template**), or from a recipe's form (**Save inputs as a template**). Or ask: "save our walk as a template: 8 frames, contacts on 1 and 5".
+- **Use one** with **From a template** at the top of New task, beside New asset's animations, or **Inputs from a template** in a recipe's form (only that recipe's templates). A template fills what you haven't; its instructions come before yours.
+- Claude can too: `task_create { template }`, `template_list`, `template_save`.
+
+Templates are files in `art/templates/<id>.json`, checked in with the game like tasks.
 
 ## Pointing, both ways
 

@@ -13,6 +13,7 @@ import { log } from '../env.js';
 import { recipe as recipeOf, type Recipe } from './index.js';
 import type { StepOutcome } from './recipe.js';
 import type { Task } from '../schema.js';
+import { recipeArgs } from '../direction.js';
 
 export class RecipeError extends Error {}
 
@@ -66,10 +67,16 @@ export function viewRun(project: Project, row: RecipeRunRow): RunView {
  * otherwise a run: a free one runs to its end (or first wait) before this
  * returns, a paid one is started and returned at once, to be watched.
  */
-export async function startRecipe(project: Project, providers: Providers, id: string, input: unknown, opts: { note?: string; has?: (p: Parameters<Providers['has']>[0]) => boolean } = {}): Promise<StartResult> {
+export async function startRecipe(
+  project: Project,
+  providers: Providers,
+  id: string,
+  input: unknown,
+  opts: { note?: string; has?: (p: Parameters<Providers['has']>[0]) => boolean; /** a task template whose recipe inputs fill in what input leaves out (Phase 16) */ template?: string } = {}
+): Promise<StartResult> {
   project.assertInitialised();
   const r = recipeOf(id);
-  const { args, assetId } = parseArgs(r, input);
+  const { args, assetId } = parseArgs(r, opts.template ? recipeArgs(project, id, opts.template, (input ?? {}) as Record<string, unknown>) : input);
   checkAsset(project, r, assetId);
   const has = opts.has ?? (p => providers.has(p));
   const estimate = r.estimate(project, args as never, has);

@@ -112,6 +112,19 @@ Rotations, animations and edits work from frames you already have, which already
 | …follow a reference for one edit | `edit_image { reference: "art/style/refs/x.png" }` | OpenAI, Ludo |
 | …match a terrain texture in a tileset | `generate_tileset { lowerReference, upperReference }` | PixelLab |
 
+## Standing notes: what always holds
+
+Some direction holds for every prompt: "outlines are dark brown, never black", "characters look three-quarters to camera", "the staff is always in his right hand". Pin it once as a **standing note** instead of saying it every time:
+
+> Using Atelier, remember that `**<wizard>**`'s staff is always in his right hand.
+
+Claude calls `direction_note` (free). Or write them yourself: on an asset's **Overview** tab (that asset's own), or in the **Direction** section (the whole game, or ticked kinds of asset only, such as characters).
+
+- **Every prompt for the asset gets them**, after its description: "an old wizard with a staff. Always: dark brown outlines; the staff is always in his right hand. Style: …". The style guide's notes for every asset come first, then those for its kind, then its own.
+- **Claude sees them too**, with each task (`task_get`) and in the web app's assistant. Untick **in prompts** for a note that's for Claude only, such as a character's name or why something is the way it is.
+- **Keep them short and positive.** Each one goes into every prompt; a long list dilutes the description.
+- **Accepted fixes** can become notes: see [page 9](9-tasks.md#recipe-review-the-results).
+
 ## Set a palette
 
 A shared palette is the strongest consistency tool, especially for pixel art.

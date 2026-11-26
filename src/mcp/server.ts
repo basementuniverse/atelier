@@ -78,6 +78,8 @@ import { assetVersion, clientHasWidgets, registerApps, uiMeta } from './apps.js'
 import { modelTournament, reportCard, type Standings } from '../core/tournament.js';
 import { registerModelTools } from './models.js';
 import { registerReviewTools } from './review.js';
+import { registerDirectionTools } from './direction.js';
+import { notesFor, withTemplate } from '../core/direction.js';
 import { PLAYBOOK_URI, registerWorkflow } from './workflow.js';
 import { registerKitTools } from './kit.js';
 import { assetStage, stageContext, stageLine } from '../core/stage.js';
@@ -219,6 +221,8 @@ Animated 3D characters (Phase 9): rig_model rigs an asset's model (Ludo, or Mesh
 
 3D motions (Phase 8): motion_list shows the game's and the shared library's (walks, attacks…); motion_import brings files (BVH, FBX, GLB, VRMA, SMPL) or Meshy's library in; animate_from_skeleton { motion }, skeleton_render_guides { motion }, export_cutout and animate_transfer_motion { motion } use them in any direction.
 
+Standing direction notes (direction_note) on the style guide and on assets go into every prompt for them; pin one when the user says something should always hold. Task templates (template_list, template_save) hold instructions and recipe inputs the user reuses.
+
 Human steps (human_pick, human_review, human_mask, human_pose, human_annotate, human_model) return a URL at once: give it to the user, open it in the browser, then job_wait. To show the user something on the frames, draw it with annotate_frames.
 
 The task queue: the user writes tasks in the web app (Queue page) for you to do later. When asked to "complete queued tasks" (the complete-queued-tasks prompt has the full protocol): task_list (with the user's budgetUsd if they gave one), then for each ready task in order: task_claim, task_get (look at the images: they show what the user saw), do the work with the normal tools, normalise and QA, then task_complete with a summary. Policy "candidates": stop at a human_pick and complete with it. Policy "plan": spend nothing, task_update { plan }. A task's paint-over goes to edit_image { paintover } on its paintoverAt frame (its mask, if any, as mask); a brief's references and styleReferences go to generation as references and styleReferences. Need an answer? task_update { block: "<question>" } and move on: don't ask in chat mid-run. Never rewrite a task's instructions; write in its thread.`;
@@ -305,6 +309,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   registerKitTools(server, project, providers);
   registerModelTools(server, project);
   registerReviewTools(server, project);
+  registerDirectionTools(server, project);
   /** A recipe task's steps, as task_get shows them */
   const recipeTaskView = (r: { id: string; args: Record<string, unknown> }) => {
     try {
@@ -3035,6 +3040,11 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
             ...taskSummary(project, task),
             ...(task.kind === 'recipe' && task.brief?.recipe ? { recipe: recipeTaskView(task.brief.recipe) } : {}),
             estimate: `${formatEstimate(e)} (${e.note})`,
+            // standing direction notes (Phase 16): what holds for this asset whatever the task says
+            ...(() => {
+              const notes = notesFor(project, task.assetId && project.hasAsset(task.assetId) ? project.asset(task.assetId) : undefined).map(n => n.text);
+              return notes.length ? { directionNotes: notes } : {};
+            })(),
             files: project.rel(project.taskDir(id)),
             url: await taskUrl(id),
             ...(missing.length ? { missing } : {}),
@@ -3136,10 +3146,11 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Add a task',
       description:
-        'Add a task to the queue: a follow-up you noticed, or one big task split up. It starts as a draft the user queues, unless they asked you to queue it (queue: true). Free.',
+        'Add a task to the queue: a follow-up you noticed, or one big task split up. It starts as a draft the user queues, unless they asked you to queue it (queue: true). template (template_list) fills in what you leave out: kind, title, scope, policy, a brief\'s animations, and its instructions before yours. Free.',
       inputSchema: {
-        kind: TaskKind,
-        title: z.string().min(1),
+        kind: TaskKind.optional().describe('required unless a template gives it'),
+        title: z.string().min(1).optional().describe("default: the template's, else the kind's"),
+        template: z.string().optional().describe('a task template id (template_list)'),
         assetId: z.string().optional(),
         scope: TaskScope.optional(),
         instructions: z.string().optional(),
@@ -3149,9 +3160,11 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         queue: z.boolean().optional().describe('only when the user asked for it to be queued'),
       },
     },
-    ({ mode, maxUsd, queue, ...input }) =>
+    ({ mode, maxUsd, queue, template, ...input }) =>
       run(async () => {
-        const t = createTask(project, { ...input, policy: { mode, maxUsd }, status: queue ? 'queued' : 'draft' }, 'claude');
+        const given = { ...input, policy: { mode, maxUsd }, status: queue ? ('queued' as const) : ('draft' as const) };
+        if (!template && !given.kind) throw new Error('Give a kind, or a template');
+        const t = createTask(project, template ? withTemplate(project, template, given) : { ...given, kind: given.kind!, title: given.title ?? `${given.kind}${given.assetId ? `: ${given.assetId}` : ''}` }, 'claude');
         return [text(`Added ${t.id} as ${t.status}: ${t.title}${t.status === 'draft' ? ' (the user queues it from the Queue page)' : ''}. ${await taskUrl(t.id) ?? ''}`)];
       })
   );

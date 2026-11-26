@@ -327,6 +327,25 @@ function liftView(raw: unknown): unknown {
   return { ...rest, views: { ...views, default: { ...current, ...view } } };
 }
 
+/**
+ * A standing direction note (Phase 16): something true of the whole game, of
+ * one kind of asset or of one asset ("the staff is always in his right hand"),
+ * added to every prompt for it and shown to Claude with each task.
+ */
+export const DirectionNote = z.object({
+  id: z.string().regex(/^note_[a-z0-9]+$/),
+  text: z.string().min(1).max(500),
+  /** false: shown to Claude, but kept out of providers' prompts */
+  prompt: z.boolean().default(true),
+  /** a style guide note for these kinds of asset only (default: every asset) */
+  kinds: z.array(AssetKind).optional(),
+  /** kept from an accepted task's fix */
+  task: z.string().optional(),
+  by: z.enum(['you', 'claude']).default('you'),
+  at: z.string(),
+});
+export type DirectionNote = z.infer<typeof DirectionNote>;
+
 const StyleGuideObject = z.object({
   name: z.string(),
   render: RenderStyle.default('pixel'),
@@ -368,6 +387,8 @@ const StyleGuideObject = z.object({
     })
     .prefault({}),
   notes: z.string().default(''),
+  /** standing direction notes for every asset, or for some kinds (Phase 16) */
+  directionNotes: z.array(DirectionNote).default([]),
 });
 export const StyleGuide = z.preprocess(liftView, StyleGuideObject);
 export type StyleGuide = z.infer<typeof StyleGuideObject>;
@@ -1055,6 +1076,8 @@ export const AssetRecord = z.object({
   drawnAt: z
     .record(z.string(), z.object({ yaw: z.number(), pitch: z.number(), iou: z.number().optional(), source: z.enum(['model', 'vision', 'human']), at: z.string() }))
     .optional(),
+  /** standing direction notes for this asset (Phase 16): added to every prompt for it */
+  directionNotes: z.array(DirectionNote).default([]),
   /**
    * The last art review (qa_review, Phase 15): findings judged by eye (the
    * MCP client's vision, or the web app's assistant), each a numbered mark on
@@ -1331,3 +1354,28 @@ export const Task = z.object({
   thread: z.array(ThreadEntry).default([]),
 });
 export type Task = z.infer<typeof Task>;
+
+/**
+ * A task template (Phase 16): instructions you reuse ("our walk: 8 frames,
+ * contacts 1 and 5, these beats"), in art/templates/<id>.json, picked in New
+ * task, New asset and a recipe's form.
+ */
+export const TaskTemplate = z.object({
+  version: z.literal(1).default(1),
+  id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/, 'lowercase letters, digits, - and _'),
+  title: z.string().min(1),
+  /** what it's for, shown where it's picked */
+  description: z.string().optional(),
+  kind: TaskKind.optional(),
+  instructions: z.string().default(''),
+  /** the scope without an asset: stage, animation, directions */
+  scope: z.object({ stage: z.enum(['raw', 'frames']).optional(), animation: z.string().optional(), directions: z.array(z.string()).optional() }).optional(),
+  /** a brief's animations (New asset) */
+  animations: z.array(BriefAnimation).default([]),
+  policy: z.object({ mode: TaskMode.optional(), maxUsd: z.number().nonnegative().optional() }).optional(),
+  /** a recipe's inputs: the recipe, and the arguments it fills in */
+  recipe: z.object({ id: z.string(), args: z.record(z.string(), z.unknown()).default({}) }).optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type TaskTemplate = z.infer<typeof TaskTemplate>;

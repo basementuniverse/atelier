@@ -10,6 +10,7 @@ import { importFrames } from '../src/core/ops.js';
 import { createReviewRequest } from '../src/core/human.js';
 import { createTask } from '../src/core/tasks.js';
 import { createKit } from '../src/core/kit.js';
+import { addDirectionNote, saveTemplate } from '../src/core/direction.js';
 import { startWebServer, type WebServer } from '../src/web/server.js';
 import { tempDir, walkFrames } from './helpers.js';
 
@@ -17,6 +18,7 @@ let web: WebServer;
 let project: Project;
 let requestId = '';
 let taskId = '';
+let doneId = '';
 const errors: string[] = [];
 
 /** a 2D context that draws nothing: happy-dom has no canvas */
@@ -45,6 +47,14 @@ beforeAll(async () => {
   for (const d of ['s', 'w', 'n']) await importFrames(project, { assetId: 'hero', animation: 'walk', direction: d, files: frames.map((_, i) => `in/${i}.png`) });
   requestId = createReviewRequest(project, { assetId: 'hero' }).id;
   taskId = createTask(project, { kind: 'edit', title: 'Fix the ears', assetId: 'hero', instructions: 'bigger ears' }, 'you').id;
+  // Phase 16: notes, templates, and an accepted task (its lesson card)
+  addDirectionNote(project, {}, { text: 'dark brown outlines', kinds: ['character'] });
+  addDirectionNote(project, { assetId: 'hero' }, { text: 'the tail is always up' });
+  saveTemplate(project, { id: 'our-walk', title: 'Our walk', kind: 'animate', instructions: '8 frames', animations: [{ name: 'walk', frames: 8 }] });
+  saveTemplate(project, { id: 'carry', title: 'Carry', recipe: { id: 'add-animation', args: { animation: 'carry' } } });
+  doneId = createTask(project, { kind: 'edit', title: 'Tail up', assetId: 'hero', instructions: 'The tail should point up.' }, 'you').id;
+  const done = JSON.parse(fs.readFileSync(project.taskFile(doneId), 'utf8'));
+  fs.writeFileSync(project.taskFile(doneId), JSON.stringify({ ...done, status: 'done', result: { summary: 'Raised the tail in every direction.', generations: [], requests: [], usd: 0, units: {}, at: new Date().toISOString() } }));
   // a kit with no parts: hero as its body, a bare head from hero's frames
   project.createAsset({ id: 'hero-head', description: 'bare head', canvas: { width: 64, height: 64 }, directions: '4' });
   project.writeFrames('hero-head', 'raw', 'stand', 's', [frames[0]]);
@@ -140,6 +150,8 @@ describe('every route renders', () => {
     '#/asset/hero/history',
     // Phase 13
     '#/studio/herokit',
+    // Phase 16: the lesson card on an accepted task
+    `#/task/${doneId}`,
   ];
 
   it('renders each page without errors', async () => {
@@ -149,6 +161,16 @@ describe('every route renders', () => {
       expect(r.text, hash).not.toMatch(/^Not found$/);
       expect(r.html.length, hash).toBeGreaterThan(20);
     }
+  }, 60_000);
+
+  it('shows standing notes, templates and the lesson from an accepted task (Phase 16)', async () => {
+    expect((await visit('#/asset/hero/overview')).text).toMatch(/Standing notes[\s\S]*the tail is always up[\s\S]*dark brown outlines/);
+    expect((await visit('#/direction')).text).toMatch(/dark brown outlines \(character only\)/);
+    expect((await visit(`#/task/${doneId}`)).text).toMatch(/Keep this as a standing note\?[\s\S]*Raised the tail/);
+    const form = await visit('#/task/new?asset=hero');
+    expect(form.html).toMatch(/From a template/);
+    expect(form.html).toMatch(/Save as template/);
+    expect((await visit('#/new-asset')).text).toMatch(/From a template/);
   }, 60_000);
 
   it('opens the assistant panel beside any page (Phase 15)', async () => {

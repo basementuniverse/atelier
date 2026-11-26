@@ -11,6 +11,7 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `next_steps` | What to do next (free): what waits for you, what's wrong or out of date, each asset's way to its next stage, each with its recipe or web app page | `assetId`, `limit` |
 | `project_config_update` | Edits `art/atelier.json` | `patch`: `budgets`, `export`, `defaults.mirror`, `web`, `render` (`engine`: `builtin` \| `blender`, `blender` (its path), `samples`), `assistant` (`model`, `effort`, `perDayUsd`, `maxSteps`), `work` (`budgetUsd`, `schedule` HH:MM, `claude`) |
 | `style_guide_get` / `style_guide_update` | Reads / edits the style guide | `patch`: `promptPrefix`, `negative`, `palette`, `resolution`, `references`, `providerStyle` (incl. `fal.model`), `views` (`default` and `byKind.<kind>`: `pitch`, `mode`, `fov`, `directions`; `view` is the same as `views.default`) |
+| `direction_note` | Standing notes that go into every prompt: the style guide's (for every asset, or some kinds) or an asset's; lists them with no change (free) | `assetId`, `add` (`text`, `prompt`, `kinds`), `edit` (`id`, `text`, `prompt`), `remove` |
 | `style_guide_derive` | Measures reference images and applies the palette, references and scaling; Claude then writes the wording from the images. Proposes each kind's camera pitch from fitted models | `files`, `maxColors`, `name`, `dryRun` |
 | `palette_extract` | Builds a palette from an asset or image files | `assetId` or `files`, `maxColors`, `apply` |
 | `web_app` | Starts the web app and returns its URL | |
@@ -178,7 +179,8 @@ Tasks are written in the web app; Claude works through them. See [The task queue
 | `task_claim` | Claims a task for this session: baseline, snapshot, and tags everything done for it | `id` |
 | `task_update` | Writes in the thread, or blocks with a question, writes a plan, or releases the task | `id`, `message`, `block`, `plan`, `release` |
 | `task_complete` | Hands the task back for review, with a before/after sheet | `id`, `summary`, `generations`, `requests` |
-| `task_create` | Adds a task, as a draft unless you asked for it to be queued | `kind`, `title`, `assetId`, `scope`, `instructions`, `mode`, `maxUsd`, `dependsOn`, `queue` |
+| `task_create` | Adds a task, as a draft unless you asked for it to be queued | `kind`, `title`, `assetId`, `scope`, `instructions`, `mode`, `maxUsd`, `dependsOn`, `queue`, `template` (fills what's left out) |
+| `template_list` / `template_save` | Task templates in `art/templates/`: list them, save one, or `remove` it (free) | `id`, `title`, `description`, `kind`, `instructions`, `scope`, `animations`, `policy`, `recipe` (`id`, `args`), `remove` |
 | prompt `complete-queued-tasks` | The queue run's protocol, for clients that list prompts | `budgetUsd`, `assetId`, `limit`, `tasks` |
 
 A **recipe task** (kind `recipe`) comes from a recipe button that needs Claude's judgement; `task_get` shows the recipe's steps. **Fix this** beside a QA issue queues an `edit` task scoped to the frames it flags.
@@ -280,6 +282,7 @@ art/style/refs/                       reference images and mockups (convention)
 art/style/palette.hex, palette.png    palette (from palette_extract)
 art/skeletons/<id>.json               a skeleton: bones and motions, shared by characters
 art/tasks/<id>/task.json              a task: what you asked, your marks, its thread and result (+ refs/, mask.png, paintover.png)
+art/templates/<id>.json               a task template: reused instructions, a brief's animations, a recipe's inputs
 art/assets/<id>/asset.json            the asset record (a reference: kind "reference", its images in raw/stand/default/)
 art/assets/<id>/raw/<anim>/<dir>/     frames as generated or imported
 art/assets/<id>/frames/<anim>/<dir>/  normalised frames

@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
 import { html, api, useApi, hashQuery, readDataUrl } from '../components/core.js';
 import { TASK_MODES, BriefAnimations } from '../components/tasks.js';
+import { SaveTemplate, TemplatePicker } from '../components/templates.js';
 
 /** The asset viewer; with ?task=<id> its markup tools work on that task (from the Task page) */
 export const COMMON_CANVASES = { pixel: [16, 24, 32, 48, 64, 96, 128], other: [64, 96, 128, 192, 256, 384] };
@@ -110,7 +111,17 @@ export function NewAsset() {
         </div>
         <fieldset class="stack">
           <legend>Animations wanted</legend>
+          <${TemplatePicker}
+            filter=${t => t.animations.length > 0 || t.kind === 'brief'}
+            onPick=${t => {
+              if (t.animations.length) setAnimations(t.animations);
+              if (t.instructions) set('instructions', [t.instructions, f.instructions].map(s => s?.trim()).filter(Boolean).join('\n\n'));
+              if (t.policy?.mode) set('mode', t.policy.mode);
+              if (t.policy?.maxUsd !== undefined) set('maxUsd', t.policy.maxUsd);
+            }}
+          />
           <${BriefAnimations} value=${animations} motions=${o.motions} onChange=${setAnimations} />
+          <${SaveTemplate} label="Save these as a template" body=${() => ({ kind: 'brief', instructions: f.instructions, animations: animations.filter(a => a.name), ...(f.mode || f.maxUsd !== '' ? { policy: { ...(f.mode ? { mode: f.mode } : {}), ...(f.maxUsd !== '' ? { maxUsd: Number(f.maxUsd) } : {}) } } : {}) })} />
           <p class="muted" style="margin:0">Besides a still in each direction. Pick a skeleton motion to have it drawn from the skeleton, or describe the beats.</p>
         </fieldset>
         <label class="stack" style="gap:4px">anything else

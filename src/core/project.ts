@@ -75,7 +75,7 @@ export function resolveMirror(m: boolean | 'flip' | 'generate' | Record<string, 
 }
 
 /** Asset fields whose changes leave the export as it was */
-const NO_EXPORT_EFFECT = /^(status|reviewNotes|description|kind|history|provider|rig|references|reference|model|modelHistory|qa|kit\.sweep|drawnAt|review)(\.|$)|^animations\.[^.]+\.(contacts|action|skeleton)$/;
+const NO_EXPORT_EFFECT = /^(status|reviewNotes|description|kind|history|provider|rig|references|reference|model|modelHistory|qa|kit\.sweep|drawnAt|review|directionNotes)(\.|$)|^animations\.[^.]+\.(contacts|action|skeleton)$/;
 
 /** Whether changes at these asset paths (from changedPaths) alter the exported output */
 export function affectsExport(paths: string[]): boolean {
@@ -198,6 +198,10 @@ export class Project {
   }
   skeletonFile(id: string) {
     return path.join(this.skeletonsDir, `${id}.json`);
+  }
+  /** task templates (Phase 16), checked in like tasks */
+  get templatesDir() {
+    return path.join(this.art, 'templates');
   }
   get tasksDir() {
     return path.join(this.art, 'tasks');

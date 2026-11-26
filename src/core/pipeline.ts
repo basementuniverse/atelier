@@ -32,6 +32,7 @@ import { importReferenceOp } from './refsheets.js';
 import { importModel, importRedraw } from './models.js';
 import { importBodyOp, importMeshyOp } from './motionImport.js';
 import { importClips, importRig } from './rigmodel.js';
+import { promptNotes } from './direction.js';
 
 /**
  * How provider work is tracked and how results land on disk. Every generation:
@@ -76,11 +77,18 @@ export function mergeResults(assetId: string, results: OpResult[]): OpResult {
  * pixel art, stardew valley…, a steampunk dwarven battle mage" came back as a
  * gunslinger in a cowboy hat, twice).
  */
-export function buildPrompt(project: Project, asset: Pick<AssetRecord, 'description'>, extra?: string): string {
+/**
+ * The prompt for an asset: its description (and any extra words), the
+ * standing direction notes for it (Phase 16: the style guide's for every
+ * asset or its kind, then its own), the style, and what to avoid.
+ */
+export function buildPrompt(project: Project, asset: Pick<AssetRecord, 'description'> & Partial<Pick<AssetRecord, 'kind' | 'directionNotes'>>, extra?: string): string {
   const style = project.styleGuide();
   const subject = [asset.description, extra].map(s => s?.trim()).filter(Boolean).join(', ');
   const prefix = style.promptPrefix.trim();
-  let prompt = prefix ? `${subject}. Style: ${prefix}` : subject;
+  const notes = promptNotes(project, asset);
+  let prompt = notes ? `${subject}. Always: ${notes}` : subject;
+  if (prefix) prompt += `. Style: ${prefix}`;
   if (style.negative.length) prompt += `. Avoid: ${style.negative.join(', ')}`;
   return prompt;
 }

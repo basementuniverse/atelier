@@ -18,7 +18,7 @@ Status as of 17 Nov 2026: **Phases 0–4 complete, including their gates. Phases
 
 **QA round, 22 Nov 2026:** fixes and tools from remaking the Recycling Centre's walking and carrying characters (§12 "QA round: characters"): the rig's own front, Ludo told the guide's length, motions measured in typical steps with whole-cycle loops, masked edits put back on their frame, proportions and hands checks against the stand, multi-view models and a flat-model check, model history and revert, texture recolouring, shared models, and smaller tool results.
 
-**Phases 0–15 are built.** What's left of them is live: the gates of Phases 5–13, the providers not yet called (fal, Meshy, SAM 3D Body, Ludo's rigging and clips), and the open questions in §14.
+**Phases 0–16 are built.** What's left of them is live: the gates of Phases 5–13, the providers not yet called (fal, Meshy, SAM 3D Body, Ludo's rigging and clips), and the open questions in §14.
 
 **Phase 11, built 24 Nov 2026:** the quick fixes left from round 2 of the 22 Nov QA round, and two from the review. Ludo's valid durations per model, checked before anything is sent, with `fitDuration` playing a short guide slowed to one (hydra takes 3–5 s); QA retries that add a proportion clause (and "seen from behind" for back views) and redraw loops that jump at their seam (`qa.maxSeam`) in the same call; contacts from the motion, both on the video path and in `qa_walk_cycle`; a server version that follows the tool schemas, and `tools/list_changed` once a client connects; front and back views checked for one arm held out; a camera per kind of asset (`style.views`, and `asset.view`); `model_fit_view` searching the whole turn when a hand-set front's ±30° overlaps under half, and saying when a fitted pitch is far from the asset's camera; and the logo. 517 offline tests; the pages checked in a browser. §12 "Phase 11" has the details.
 
@@ -28,11 +28,13 @@ Status as of 17 Nov 2026: **Phases 0–4 complete, including their gates. Phases
 
 **Phase 14, built 25 Nov 2026:** the model pipeline, version 2. `direction_audit` (the yaw and pitch each still was really drawn at, kept as `asset.drawnAt`, with rename and keep-as-reference, and a next step for a still drawn as another direction); `reference_generate { mode: 'model-sheet' }` with its checks; `generate_model { candidates }`, a tournament scored against every still (`model_score`), with Tripo and Ludo's `rig: true` as entrants; Blender as a render engine (`render.engine`, `scripts/blender-render.py`), on the built-in renderer's pixels; the model's own shadow (`drop_shadow { shape: 'model' }`) from either engine; `perImage` redraws, Qwen-Image-Edit on Replicate and PixelLab's `/image-to-pixelart`; the fit seeded from SAM 3D's pose; and on the Model page the report card, the drawn angles on the ring, handles on the fit and texture painting. 554 offline tests; the car audited, scored and rendered by both engines on a copy of the Recycling Centre's art, and the Model page checked in a browser on it. §12 "Phase 14" has the details.
 
+**Phase 16, built 26 Nov 2026:** direction memory and templates. Standing direction notes on the style guide (for every asset, or some kinds) and on assets, which `buildPrompt` adds to every prompt ("Always: …") and `task_get` and the assistant show; edited on the Overview tab and the Direction section, and by `direction_note`. Accepting a task offers to keep its fix as a note. Task templates in `art/templates/<id>.json`, picked in New task, New asset and a recipe's form, saved from them, and taken by `task_create { template }` and recipes. 573 offline tests; the pages checked in a browser. §12 "Phase 16" has the details.
+
 **Phase 15, built 26 Nov 2026:** the assistant. **Ask Claude**, a panel beside every page of the web app, on the Anthropic Messages API (`src/core/assistant.ts`, `src/web/assistant.ts`) with Atelier's own tools in-process: it knows the page, the asset, the viewer's frame, the marks drawn and the next steps; free tools run at once, and a paid call stops at `runOp`'s new spend gate until the user approves its estimate in the panel; its own API use is in the ledger as `anthropic`, under `assistant.perDayUsd`. `qa_review` (an art review by eye, the findings kept on the asset with Fix this beside each); `atelier work`, Run the queue now and a daily schedule (headless Claude Code, with only Atelier's tools). 565 offline tests, the panel tested against a fake Messages API and checked in a browser with a scripted fake. Not yet run live on the API. §12 "Phase 15" has the details.
 
 **Planned, 24 Nov 2026:** after a review against the Recycling Centre (§12 "The plan after Phase 10"), Phase 11 (built), then Phase 12 (the workflow spine: asset stages, next steps, recipes, and the web app rebuilt round them), Phase 13 (Character Studio: kits, anchors from the rig, head lock), Phase 14 (model pipeline, version 2: direction audit, model sheets, a tournament scored against every still, Blender renders) and Phase 15 (the assistant). Phases 16–21 are a backlog of every idea noted while building Phases 1–10 that isn't built yet.
 
-This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–15 are built, what's still to check live, and the backlog of Phases 16–21. For installing and configuring Atelier, see [SETUP.md](./SETUP.md); for using it, see [the guide](./guide/README.md).
+This document is the hand-off for continuing development. It records what Atelier is for, the decisions already made, how Phases 0–16 are built, what's still to check live, and the backlog of Phases 17–21. For installing and configuring Atelier, see [SETUP.md](./SETUP.md); for using it, see [the guide](./guide/README.md).
 
 ---
 
@@ -142,6 +144,7 @@ src/
   mcp/kit.ts             Phase 13: kit_create, kit_update, kit_part_add, kit_sweep, pose_still
   mcp/models.ts          Phase 14: direction_audit, model_score
   mcp/review.ts          Phase 15: qa_review
+  mcp/direction.ts       Phase 16: direction_note, template_list, template_save
   core/
     env.ts               .env loading (process.loadEnvFile), key lookup, stderr logger
     schema.ts            zod schemas: ProjectConfig, StyleGuide (+ ludo/openai provider styles), AssetRecord, AnimationSpec
@@ -197,6 +200,8 @@ src/
                          prices by token (usageCost), the spend gate's approvals (Pending)
     review.ts            Phase 15: reviewPack (sheets, references, rubric), recordReview (asset.review), taskFromFinding
     work.ts              Phase 15: startWork / stopWork (headless Claude Code), listWork, mcpFor, scheduledRunDue
+    direction.ts         Phase 16: standing notes (notesFor, promptNotes, add/edit/removeDirectionNote, lessonDraft),
+                         task templates (list/read/save/deleteTemplate, withTemplate, recipeArgs)
     references.ts        frame references and ref: specs (resolveRef, referenceImages), style and subject references (the asset's
                          standing ones by default), frontReference for providers that take one picture
     refsheets.ts         reference assets: placing images (trim, one canvas, labels), sheets split into figures (keyBackground,
@@ -329,6 +334,7 @@ Stack: Node ≥ 22.13 (`node:sqlite`), ESM, TypeScript (strict, NodeNext), `@mod
   assets/<ref id>/                 a reference (kind 'reference'): asset.json with reference.labels, its images in
                                    raw/stand/default/0001.png…, sources/ for what was drawn. Never exported
   tasks/<tsk id>/                  task.json, refs/, mask.png, paintover.png: work queued for Claude (§6.7), checked in
+  templates/<id>.json              task templates (Phase 16): reused instructions, a brief's animations, a recipe's inputs; checked in
   style/refs/                      also where New asset puts style references
   exports/content.json             export_project: every exported asset's items
   exports/cutout-runtime.js, .d.ts CutoutSprite, for games that play cut-outs
@@ -470,6 +476,7 @@ Every stage is rebuilt from the one before, so nothing destructive happens to `s
 - **`cutout`** (`{ animations?, directions?, overlap?, samples }`) is how `export_cutout` cuts this character up; `export_asset` repeats it. **`normalMap`** (`{ method?, strength?, bevel?, detail?, relief?, flipY? }`) is `normal_map`'s recipe. **`pixelate`** (`{ pixelSize, colours?, palette? }`) is `pixelate`'s, with the asset's own palette kept in `palette` when the style guide has none.
 - **`proxy`** (`{ sourceHash, image?, model?: { file, url, generator, redrawn, back?, yaw? } }`) is the 3D stand-in `generate_rotation { method: 'proxy' }` built: what it was made from, the GLB in `sources/`, and which way it faces (§9.2). With no `model`, its GLB is the asset's model (`front.yaw` = −`yaw`).
 - **`model.rig`** (Phase 9): `{ file, source, type: humanoid | quadruped | other, genId, humanoid, bones: { <VRM bone>: <joint name> }, joints, front?: { yaw, source: measured | human, against? }, clips: [{ name, file, preset? | prompt?, frames, fps, loop, genId }] }`. `front` is the rigged mesh's own turn to face s (§6.8). **`animations.<a>.rendered.motion` / `.clip`** mark frames `animate_from_model` rendered, so normals are rendered per frame in that pose; **`.at`** a still posed that far through it, and **`.rig`** frames rendered from the rig rather than the static model.
+- **`directionNotes`** (Phase 16): standing notes for this asset, `[{ id, text, prompt, task?, by: you | claude, at }]`; the style guide has its own, with `kinds` to limit one to some kinds of asset. `buildPrompt` adds the ones with `prompt: true` to every prompt ("Always: …"); the rest only Claude sees. They don't change the export.
 - **`review`** (Phase 15): the last art review, `{ at, by: vision | assistant | human, stage, summary?, findings: [{ severity: error | warn | note, mark: <an annotation>, task? }] }`. Written by `qa_review { findings }`, replacing the last; `task` is the edit task Fix this queued. It doesn't change the export.
 - **`drawnAt`** (Phase 14): `{ "<animation>/<direction>": { yaw, pitch, iou?, source: model | vision | human, at } }`, where each still was really drawn (yaw in the directions' own terms: s 0, e 90). Written by `direction_audit`; it doesn't change the export.
 - **`modelHistory`** (QA round): earlier `model` records, rigs included, newest last (ten at most), kept when a generation, a texture edit or `model_share` replaced them; `asset_revert` puts one back.
@@ -1241,7 +1248,9 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 | `task_claim` | Refused while another live session holds it, while a dependency is unfinished, or when its estimate won't fit what's left of the run's budget. Records `baseline`, snapshots the scope and starts tagging. Says what the task's mode asks for next. |
 | `task_update` | `message` (thread), `block` (a question: blocked, claim let go), `plan` (plan mode: blocked for a go-ahead), `release` (back to the queue). |
 | `task_complete` | `summary` (and extra `generations` / `requests`): status `review`, `result` with the tagged generations, requests and spend, the claim let go. Returns a before/after sheet. |
-| `task_create` | A task from Claude: `draft` unless `queue: true` (only when the user asked). |
+| `task_create` | A task from Claude: `draft` unless `queue: true` (only when the user asked). `template` (Phase 16) fills in what's left out: kind, title, scope, policy, a brief's animations, and its instructions before the given ones. |
+| `direction_note` | Phase 16. Free. Lists the notes that apply (the style guide's, an asset's with `assetId`); `add { text, prompt?, kinds? }`, `edit { id, text?, prompt? }`, `remove`. |
+| `template_list` / `template_save` | Phase 16. Free. The task templates in `art/templates/`; save one (replaced whole) or `remove` it. |
 | prompt `complete-queued-tasks` | `budgetUsd?`, `assetId?`, `limit?`, `tasks?` (ids). The processing protocol (§12, Phase 5). The server's `instructions` summarise the queue too, so "complete any queued tasks" works without the prompt. |
 | prompts `new-prop`, `new-character`, `add-animation`, `fix-loop`, `vehicle-directions`, `audit-asset`, `what-next` | Phase 12. Each recipe's inputs as string arguments (coerced by its zod schema); the text is its `instructions`: the steps, naming the tools. |
 | `kit_create` | Phase 13. Free. A kit (§6.3 `kit`); cuts its parts, then (unless `track: false`) tracks the head anchors and normalises the bodies, which locks their heads. Returns the parts sheet and some random villagers. |
@@ -1357,7 +1366,7 @@ The report card on the Model page (Phase 14) and the assistant's panel, Run the 
 | 13 | Character Studio: kits (bodies, head, slots, parts, rules, tints), anchor tracks from the rig, head lock, z-order and occlusion, Add part, posed stills, the combination sweep, the Studio page, kit export | The Recycling Centre's villagers drawn from a kit export, `people.py`'s head finding deleted, 100 random villagers passing the sweep | **Built** (25 Nov 2026), offline-tested (541 tests), tried on a copy of the Recycling Centre's art and the Studio checked in a browser on it. The gate needs five part views redrawn (paid), the game wired to the export and `people.py` removed. |
 | 14 | Model pipeline v2: direction audit, model sheets, a tournament of models scored against every still, the report card, Blender as a render engine, and what Phase 7 left undone | The car in 32 directions at 55°, 0.9 IoU against its stills, replacing `render_glb.py`; the baler re-angled and accepted | **Built** (25 Nov 2026), offline-tested (554 tests), the car audited, scored and rendered by both engines on a copy of the Recycling Centre's art, and the Model page checked in a browser on it. The gate needs the car's 32 directions in the game, and fal and Ludo credit for a tournament. |
 | 15 | The assistant: a chat panel on every page (the Anthropic API, Atelier's tools in-process), `qa_review`, `atelier work` and Run the queue now | "A fox mascot that waves" from words to an approved export within $2; a queue run with no conversation open | **Built** (26 Nov 2026), offline-tested (565 tests) against a fake Messages API and a fake Claude Code; the panel, Run the queue now and the settings checked in a browser with a scripted fake. The gate needs an Anthropic API key, provider credit and Claude Code signed in. |
-| 16 | Direction memory and templates: standing notes, lessons from accepted tasks, task templates | — | Backlog |
+| 16 | Direction memory and templates: standing notes, lessons from accepted tasks, task templates | — | **Built** (26 Nov 2026), offline-tested (573 tests), the Overview, Direction, Task and New task pages checked in a browser. |
 | 17 | Tiles and scenes: chained tilesets, a tile picker, `/create-tiles-pro`, scene layouts as map layers, matting, the layer picker in the web app, scenes in 3D, tiles from models | — | Backlog |
 | 18 | Motion and animation: blending, video → motion, VRMA out, Meshy's catalogue, orbiting the mannequin, clip candidates, stride-skipping loops, `/interpolation-v2`, re-posing, 2D quadrupeds | — | Backlog |
 | 19 | Finishing, cut-outs and export: collision per direction, hit flashes on chosen frames, held items and attachment points on cut-outs, normals for parts, held items from a model | — | Backlog |
@@ -2026,13 +2035,21 @@ Every idea noted while building Phases 1–10 (the "Ideas noticed", "Follow-ups"
 
 Already placed in Phases 11–15, so not repeated here: Run now and QA → task, browser notifications, and effect and variant toggles (12); template-matching the stand's head and warping a still's limbs along the rig (13); seeding the fit from SAM 3D's pose, `perImage`, Qwen-Image-Edit, `/image-to-pixelart`, the Model page's handles, painting the texture area, Tripo, Ludo's `rig: true` and shadows from the model (14); unattended runs (15).
 
-### Phase 16: direction memory and templates
+### Phase 16: direction memory and templates (built 26 Nov 2026)
 
 Art direction that Claude and the recipes keep using, rather than repeating it in every request. The playbook (Phase 12) holds what's true for every game; this holds what's true for one game or one asset.
 
 1. **Standing direction notes** (noted while scoping Phases 5–7). Notes pinned to an asset or to the style guide ("the staff is always in his right hand") that `buildPrompt` adds to every prompt for it. Kept as `asset.notes[]` and `style.notes[]` (`src/core/schema.ts`), edited on the Asset page's Overview tab and the Direction section, and shown by `task_get`.
 2. **Lessons from accepted tasks** (the same note). Accepting a task offers to keep its fix as a standing note, pre-filled from the task's instructions and Claude's summary.
 3. **Task templates** (the same note). Saved instructions you reuse, such as "our walk: 8 frames, contacts 0 and 4, these beats", in `art/templates/<id>.json` (checked in like tasks), picked in New task and New asset. Recipes (Phase 12) can take a template as their inputs.
+
+**As built (26 Nov 2026).** All three steps, offline-tested (573 tests: `test/direction.test.ts`, the routes test's notes, templates and lesson card); the Overview tab's notes, the Direction section and New task's templates checked in a browser. Where the build differs from the plan, or adds to it:
+
+1. **Notes.** Kept as `directionNotes` on the style guide and on assets: the style guide already had `notes`, a free-text field never sent to providers, so it stays as it was. A note is `{ id, text, prompt, kinds?, task?, by, at }`: `prompt: false` keeps one for Claude only (a name, a reason), and a style guide note's `kinds` limits it to some kinds of asset. `buildPrompt` puts the ones that apply after the description as "Always: a; b", before the style and the negatives, so every image prompt for the asset carries them (a prompt with no asset, such as a reference sheet, gets the style guide's for every asset). `task_get` lists them as `directionNotes`, the assistant's page context as "Standing notes", and the MCP instructions mention `direction_note`, which Claude uses to pin one when told something should always hold. They're edited on the Overview tab (the asset's own, with the style guide's that apply shown beside them) and the Direction section (with the kinds), each with an in-prompts switch; changes leave the export as it was.
+2. **Lessons.** The Task page of an accepted (done, not rejected) task shows **Keep this as a standing note?**, pre-filled with the first paragraph of your instructions, with Claude's summary to switch to, on the asset or the style guide. Kept notes carry the task's id; the card stays away once one does, or once dismissed.
+3. **Templates.** `art/templates/<id>.json`: a title, description, kind, instructions, an assetless scope (stage, animation, directions), a brief's animations, a policy, and a recipe's inputs (`{ id, args }`). New task has **From a template** (it fills the empty fields, its instructions before yours) and **Save as template**; New asset's animations have both (a brief's animations); a recipe's form has **Inputs from a template** (only that recipe's; what you type wins) and **Save inputs as a template**. `task_create { template }`, the web app's recipe route and the assistant's `run_recipe` take one; the MCP prompts don't, since their arguments are strings.
+
+**Not done:** templates for the MCP recipe prompts; suggesting a note when Claude notices the same fix twice.
 
 ### Phase 17: tiles and scenes
 

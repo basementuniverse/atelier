@@ -6,6 +6,7 @@ import { ModelCard } from '../pages/model.js';
 import { History } from '../pages/history.js';
 import { ReferencesCard } from './references-card.js';
 import { RecipeBar, RecipeButton, StageStrip, SuggestionList, useRecipes } from './workflow.js';
+import { NotesCard } from './notes.js';
 
 export const ASSET_TABS = [
   ['overview', 'Overview'],
@@ -121,6 +122,7 @@ function Overview({ d, library, reload, recipes }) {
     </div>
     ${!isRefKind(d.asset.kind) && html`<div class="card"><h2>QA</h2><${QaSummary} d=${d} onFixed=${reload} /></div>`}
     ${!isRefKind(d.asset.kind) && html`<${ReviewSummary} d=${d} onFixed=${reload} />`}
+    ${!isRefKind(d.asset.kind) && html`<${NotesCard} assetId=${d.asset.id} key=${d.asset.id} />`}
     <${ReferencesCard} d=${d} library=${library} onChange=${reload} />
   `;
 }

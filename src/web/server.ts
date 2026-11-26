@@ -14,7 +14,7 @@ import { listCandidates } from '../core/generate.js';
 import { normaliseAsset } from '../core/ops.js';
 import { qaReport } from '../core/qa.js';
 import { buildPrompt } from '../core/pipeline.js';
-import { Vec2, SpriteMode, SkeletonAnimation, ROOT_TRACKS } from '../core/schema.js';
+import { Vec2, SpriteMode, SkeletonAnimation, ROOT_TRACKS, AssetKind, TaskTemplate } from '../core/schema.js';
 import { hex, readPaletteFile } from '../image/palette.js';
 import type { Providers } from '../providers/registry.js';
 import { listInstances, registerInstance, type Instance } from './registry.js';
@@ -57,6 +57,7 @@ import { reportCard, scoreModels } from '../core/tournament.js';
 import { assistantRoutes } from './assistant.js';
 import { assistantKey } from '../core/assistant.js';
 import { taskFromFinding } from '../core/review.js';
+import { addDirectionNote, deleteTemplate, editDirectionNote, listTemplates, notesFor, removeDirectionNote, saveTemplate } from '../core/direction.js';
 import { claudePath, listWork, scheduledRunDue, startWork, stopWork } from '../core/work.js';
 import { blenderPath } from '../core/blender.js';
 import { editModelTexture } from '../core/modeltools.js';
@@ -709,6 +710,64 @@ export async function startWebServer(
     if (!project.isInitialised()) throw new HttpError(409, `No Atelier project at ${project.root}`);
     const db = project.db();
 
+    if (resource === 'notes') {
+      // standing direction notes (Phase 16): the style guide's (no assetId) or an asset's
+      const home = (assetId: unknown) => {
+        if (assetId === undefined || assetId === null || assetId === '') return {};
+        if (typeof assetId !== 'string' || !project.hasAsset(assetId)) throw new HttpError(404, `No asset ${String(assetId)}`);
+        return { assetId };
+      };
+      const noteError = (e: unknown) => (e instanceof Error && /^(No note|kinds are)/.test(e.message) ? new HttpError(400, e.message) : e);
+      if (!id && method === 'GET') {
+        const h = home(query.get('assetId'));
+        const asset = h.assetId ? project.asset(h.assetId) : undefined;
+        return { style: project.styleGuide().directionNotes, asset: asset?.directionNotes ?? null, applying: notesFor(project, asset), kind: asset?.kind ?? null };
+      }
+      const NoteBody = z.object({ assetId: z.string().nullable().optional(), text: z.string().min(1).max(500), prompt: z.boolean().optional(), kinds: z.array(AssetKind).optional(), task: z.string().optional() }).strict();
+      if (!id && method === 'POST') {
+        const b = NoteBody.parse(body);
+        try {
+          return addDirectionNote(project, home(b.assetId), { text: b.text, prompt: b.prompt, kinds: b.kinds, task: b.task, by: 'you' });
+        } catch (e) {
+          throw noteError(e);
+        }
+      }
+      if (id && method === 'PATCH') {
+        const b = z.object({ assetId: z.string().nullable().optional(), text: z.string().min(1).max(500).optional(), prompt: z.boolean().optional(), kinds: z.array(AssetKind).nullable().optional() }).strict().parse(body);
+        try {
+          return editDirectionNote(project, home(b.assetId), id, b);
+        } catch (e) {
+          throw noteError(e);
+        }
+      }
+      if (id && method === 'DELETE') {
+        const b = z.object({ assetId: z.string().nullable().optional() }).parse(body ?? {});
+        try {
+          removeDirectionNote(project, home(b.assetId), id);
+          return { removed: id };
+        } catch (e) {
+          throw noteError(e);
+        }
+      }
+    }
+
+    if (resource === 'templates') {
+      // task templates (Phase 16), in art/templates/
+      if (!id && method === 'GET') return listTemplates(project);
+      if (!id && method === 'POST') {
+        const b = TaskTemplate.omit({ version: true, createdAt: true, updatedAt: true }).partial({ animations: true, instructions: true }).strict().parse(body);
+        return saveTemplate(project, b);
+      }
+      if (id && method === 'DELETE') {
+        try {
+          deleteTemplate(project, id);
+          return { deleted: id };
+        } catch (e) {
+          throw new HttpError(404, e instanceof Error ? e.message : String(e));
+        }
+      }
+    }
+
     if (resource === 'work') {
       // Run the queue now (Phase 15): headless Claude Code, its progress kept in work_runs
       if (!id && method === 'GET') {
@@ -787,12 +846,12 @@ export async function startWebServer(
     if (resource === 'recipes') {
       if (!id && method === 'GET') return recipesView(query.get('assetId') ?? undefined);
       if (id && !sub && method === 'POST') {
-        const b = z.object({ args: z.record(z.string(), z.unknown()).default({}), note: z.string().optional() }).parse(body ?? {});
+        const b = z.object({ args: z.record(z.string(), z.unknown()).default({}), note: z.string().optional(), template: z.string().optional() }).parse(body ?? {});
         try {
-          const r = await startRecipe(project, providers, id, b.args, { note: b.note });
+          const r = await startRecipe(project, providers, id, b.args, { note: b.note, template: b.template });
           return r.kind === 'task' ? { kind: 'task', task: taskRow(r.task), estimate: { ...r.estimate, text: formatEstimate(r.estimate) } } : r;
         } catch (e) {
-          if (e instanceof RecipeError || (e instanceof Error && /^No (recipe|asset)/.test(e.message))) throw new HttpError(400, e.message);
+          if (e instanceof RecipeError || (e instanceof Error && /^(No (recipe|asset|template)|Template )/.test(e.message))) throw new HttpError(400, e.message);
           throw e;
         }
       }

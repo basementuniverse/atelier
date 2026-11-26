@@ -2,6 +2,7 @@ import { useMemo, useState } from 'preact/hooks';
 import { fmtUsd, unitsText } from '../ui/common.js';
 import { html, api, useApi, hashQuery, fmtTime, readDataUrl } from '../components/core.js';
 import { STATUS_LABEL, CompareViewer, TaskForm, formOf, FramePair } from '../components/tasks.js';
+import { LessonCard } from '../components/notes.js';
 
 export function TaskPage({ id, onChange }) {
   const isNew = id === 'new';
@@ -122,6 +123,7 @@ export function TaskPage({ id, onChange }) {
             ${!seen.images.length && !seen.missing.length && html`<p class="muted">No pictures: Claude reads only the words.</p>`}
           </div>`}
         </div>`}
+        ${!isNew && t.status === 'done' && t.result && !t.result.reverted && html`<${LessonCard} task=${t} key=${t.id} />`}
         ${!isNew && t.result &&
         html`<div class="card stack">
           <h2>Claude’s result</h2>

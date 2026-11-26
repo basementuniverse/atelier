@@ -56,6 +56,8 @@ Each line names the recipe or the web app page that deals with it. `project_stat
 | `what-next` | The project's next steps | On the server (free) |
 | `kit-add-part` | A new part for a character kit: painted through its slot's masks on the bare head in each direction, cut, then swept ([page 16](16-character-kits.md)) | On the server (paid: needs a daily cap) |
 
+**Templates** ([page 9](9-tasks.md#recipe-reuse-instructions-with-a-template)) can hold a recipe's inputs ("our carry-walk"): pick one in the recipe's form, or save what you typed as one.
+
 **From the web app.** Recipes are buttons on Home, on Production's cards, and on the Asset page's tabs. Each button shows an estimate ("Add an animation ~13.5 credits (≈$0.14)", "Audit free"). A recipe that needs inputs beyond the asset opens a small form.
 
 - **Free recipes run at once,** and the button says what they found.

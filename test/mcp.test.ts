@@ -174,6 +174,10 @@ describe('MCP server', () => {
         'model_score',
         // Phase 15
         'qa_review',
+        // Phase 16
+        'direction_note',
+        'template_list',
+        'template_save',
       ].sort()
     );
   });

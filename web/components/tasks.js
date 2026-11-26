@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { fmtUsd } from '../ui/common.js';
 import { html, useApi } from './core.js';
 import { loadImages, beginViewerDraw, drawChecker } from './viewer.js';
+import { SaveTemplate, TemplatePicker } from './templates.js';
 
 export const TASK_KINDS = {
   edit: 'Change existing frames',
@@ -220,7 +221,35 @@ export function TaskForm({ initial, assets, others, onSave, saving, isNew, statu
       ...(f.kind === 'brief' ? { brief: { animations: f.animations.filter(a => a.name) } } : isNew ? {} : { brief: null }),
     };
   };
+  // a template (Phase 16) fills in what the form leaves empty, its instructions first
+  const fromTemplate = t =>
+    setF(prev => ({
+      ...prev,
+      kind: t.kind ?? (t.animations.length ? 'brief' : prev.kind),
+      title: prev.title || `${t.title}${prev.assetId ? `: ${prev.assetId}` : ''}`,
+      instructions: [t.instructions, prev.instructions].map(s => s?.trim()).filter(Boolean).join('\n\n'),
+      scope: {
+        ...prev.scope,
+        stage: t.scope?.stage ?? prev.scope.stage,
+        animation: t.scope?.animation ?? prev.scope.animation,
+        directions: t.scope?.directions ? t.scope.directions.filter(d => !dirs.length || dirs.includes(d)) : prev.scope.directions,
+      },
+      animations: t.animations.length ? t.animations : prev.animations,
+      mode: t.policy?.mode ?? prev.mode,
+      maxUsd: t.policy?.maxUsd ?? prev.maxUsd,
+    }));
+  /** the form as a template: what's not about one asset */
+  const asTemplate = () => ({
+    kind: f.kind,
+    instructions: f.instructions,
+    ...(f.assetId && (sc.animation || sc.directions.length || sc.stage !== 'frames')
+      ? { scope: { stage: sc.stage, ...(sc.animation ? { animation: sc.animation } : {}), ...(sc.directions.length ? { directions: sc.directions } : {}) } }
+      : {}),
+    ...(f.kind === 'brief' ? { animations: f.animations.filter(a => a.name) } : {}),
+    ...(f.mode || f.maxUsd !== '' ? { policy: { ...(f.mode ? { mode: f.mode } : {}), ...(f.maxUsd !== '' ? { maxUsd: Number(f.maxUsd) } : {}) } } : {}),
+  });
   return html`<div class="card stack task-form">
+    ${isNew && html`<${TemplatePicker} filter=${t => !t.recipe || t.instructions} onPick=${fromTemplate} />`}
     <div class="row">
       <label class="row" style="gap:6px">kind
         <select value=${f.kind} onChange=${e => set('kind', e.target.value)}>
@@ -293,6 +322,7 @@ export function TaskForm({ initial, assets, others, onSave, saving, isNew, statu
             <button disabled=${saving} onClick=${() => onSave(body(), 'draft')}>Save as draft</button>`
         : html`<button class="primary" disabled=${saving} onClick=${() => onSave(body())}>Save</button>
             ${status === 'draft' && html`<button disabled=${saving} onClick=${() => onSave(body(), 'queued')}>Save and queue</button>`}`}
+      <${SaveTemplate} body=${asTemplate} />
     </div>
   </div>`;
 }

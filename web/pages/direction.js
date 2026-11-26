@@ -3,6 +3,7 @@
 import { html, useApi } from '../components/core.js';
 import { StyleGuide } from './style.js';
 import { AssetThumb } from './assets.js';
+import { NotesCard } from '../components/notes.js';
 
 const cam = v => [v.pitch !== undefined ? `${v.pitch}° down` : null, v.mode, v.mode === 'perspective' && v.fov ? `fov ${v.fov}°` : null, v.directions].filter(Boolean).join(' · ');
 
@@ -29,6 +30,7 @@ export function Direction() {
   return html`
     <h1>Direction</h1>
     <${StyleGuide} embedded />
+    <div style="margin-top:16px"><${NotesCard} /></div>
     <div style="margin-top:16px"><${Cameras} /></div>
     <div class="row" style="justify-content:space-between;margin-top:24px">
       <h2 style="margin:0">References and mockups</h2>

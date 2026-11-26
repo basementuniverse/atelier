@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { html, api, useApi, fmtTime } from './core.js';
 import { copyText } from './tasks.js';
+import { SaveTemplate, TemplatePicker } from './templates.js';
 
 /** concept → still → … → exported, each done or not */
 export function StageStrip({ stages, next }) {
@@ -22,6 +23,8 @@ function extraFields(recipe, args) {
 function RecipeForm({ recipe, args, onRun, onCancel, busy }) {
   const [values, setValues] = useState({});
   const [note, setNote] = useState('');
+  // a template (Phase 16) holding this recipe's inputs: its arguments fill in what's left empty
+  const [template, setTemplate] = useState();
   const required = recipe.inputs?.required ?? [];
   const fields = extraFields(recipe, args);
   const set = (k, v) => setValues(x => ({ ...x, [k]: v }));
@@ -39,11 +42,14 @@ function RecipeForm({ recipe, args, onRun, onCancel, busy }) {
   return html`<div class="recipe-form stack">
     <strong>${recipe.title}</strong>
     <span class="muted">${recipe.description}</span>
+    <${TemplatePicker} filter=${t => t.recipe?.id === recipe.id} onPick=${t => setTemplate(t)} label="Inputs from a template" />
+    ${template && html`<span class="muted">${Object.entries(template.recipe.args).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(' · ') || 'no inputs'} (what you type below wins)</span>`}
     ${fields.map(field)}
     ${recipe.judgement !== false && html`<label class="stack"><span class="muted">Anything else for Claude (optional)</span><textarea value=${note} onInput=${e => setNote(e.target.value)} /></label>`}
     <div class="row">
-      <button class="primary" disabled=${busy} onClick=${() => onRun({ ...args, ...values }, note || undefined)}>${recipe.judgement === false ? 'Run' : 'Queue it'}</button>
+      <button class="primary" disabled=${busy} onClick=${() => onRun({ ...args, ...values }, note || undefined, template?.id)}>${recipe.judgement === false ? 'Run' : 'Queue it'}</button>
       <button onClick=${onCancel}>Cancel</button>
+      <${SaveTemplate} label="Save inputs as a template" body=${() => ({ kind: 'recipe', recipe: { id: recipe.id, args: Object.fromEntries(Object.entries({ ...(template?.recipe.args ?? {}), ...values }).filter(([k, v]) => v !== undefined && k !== 'assetId')) }, ...(note ? { instructions: note } : {}) })} />
     </div>
   </div>`;
 }
@@ -61,11 +67,11 @@ export function RecipeButton({ recipe, args = {}, label, onDone, primary }) {
   const required = (recipe.inputs?.required ?? []).filter(k => args[k] === undefined && recipe.defaults?.[k] === undefined);
   const est = recipe.estimate?.text ?? '';
   const how = recipe.judgement === false ? (recipe.paid ? 'runs on the server' : 'runs now') : 'queued for Claude';
-  const run = async (a, note) => {
+  const run = async (a, note, template) => {
     setBusy(true);
     setError(undefined);
     try {
-      const r = await api(`recipes/${recipe.id}`, { method: 'POST', body: { args: a, note } });
+      const r = await api(`recipes/${recipe.id}`, { method: 'POST', body: { args: a, note, ...(template ? { template } : {}) } });
       setResult(r);
       setOpen(false);
       onDone?.(r);

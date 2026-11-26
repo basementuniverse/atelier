@@ -12,6 +12,7 @@ import { newId } from './project.js';
 import type { JobKind } from './db.js';
 import { RECIPES } from './recipes/index.js';
 import { needsJudgement, parseArgs, startRecipe } from './recipes/runs.js';
+import { notesFor, recipeArgs } from './direction.js';
 
 /**
  * The web app's assistant (SPEC §12 Phase 15): Claude on the Anthropic
@@ -104,6 +105,7 @@ const OWN_TOOLS: Tool[] = [
         recipe: { type: 'string', enum: RECIPES.map(r => r.id) },
         args: { type: 'object', description: "the recipe's inputs, e.g. { assetId: 'car' }" },
         note: { type: 'string', description: 'extra words for a recipe that becomes a task' },
+        template: { type: 'string', description: 'a task template (template_list) whose recipe inputs fill in what args leaves out' },
       },
       required: ['recipe'],
     },
@@ -325,7 +327,8 @@ export class Assistant {
     const id = String(use.input.recipe ?? '');
     const r = RECIPES.find(x => x.id === id);
     if (!r) return done([{ type: 'text', text: `No recipe "${id}"` }], true);
-    const { args } = parseArgs(r, use.input.args ?? {});
+    const template = typeof use.input.template === 'string' ? use.input.template : undefined;
+    const { args } = parseArgs(r, template ? recipeArgs(this.project, id, template, (use.input.args ?? {}) as Record<string, unknown>) : (use.input.args ?? {}));
     const paid = !needsJudgement(this.project, r, args) && r.steps(this.project, args as never).some(s => s.paid);
     if (paid && !approved) {
       const e = r.estimate(this.project, args as never, p => this.providers.has(p));
@@ -368,6 +371,8 @@ export class Assistant {
     if (c.assetId && this.project.hasAsset(c.assetId)) {
       const a = this.project.asset(c.assetId);
       lines.push(`Asset: ${a.id} (${a.kind}, ${a.canvas.width}×${a.canvas.height}, directions ${a.directions.join(' ')}, stage ${assetStage(this.project, a)})`);
+      const notes = notesFor(this.project, a);
+      if (notes.length) lines.push(`Standing notes: ${notes.map(n => n.text).join(' · ')}`);
       const steps = projectNextSteps(this.project, { assetId: a.id }).slice(0, 5);
       if (steps.length) lines.push(`Next steps: ${steps.map(s => `[${s.level}] ${s.text}`).join(' · ')}`);
     }
