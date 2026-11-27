@@ -26,6 +26,8 @@ import { readPaletteFile, hex } from '../image/palette.js';
 import { readFrameRef, readReferences, readStyleReferences } from './references.js';
 import { rotateFromModel, type ModelRotationOptions } from './models.js';
 import { largestSource, proxyRotation, type ProxyOptions } from './proxy.js';
+import { framedForStyle, parseStyleFrom, styleStills } from './styleFrom.js';
+import { PixelLabClient, styleImageCount } from '../providers/pixellab.js';
 
 /** How to describe a facing in a prompt */
 export const FACING: Record<string, string> = {
@@ -86,6 +88,13 @@ export type GenerateImageOptions = {
   references?: string[];
   /** style references for this call instead of the style guide's ([] for none) */
   styleReferences?: string[];
+  /**
+   * Phase 21: another asset to draw this one in the style of: its id, or
+   * "<id>/<animation>/<direction>" for one still. On PixelLab it's
+   * /generate-with-style-v2, which returns as many candidates as the canvas
+   * size allows (n is ignored); elsewhere its stills are the style references.
+   */
+  styleFrom?: string;
 };
 
 /**
@@ -117,6 +126,10 @@ export async function generateImage(project: Project, providers: Providers, opts
     styleImages: readStyleReferences(project, asset, opts.styleReferences),
     references: readReferences(project, asset, opts.references),
   };
+  const styleSource = opts.styleFrom ? parseStyleFrom(project, opts.styleFrom) : undefined;
+  if (styleSource && opts.styleReferences) throw new Error('Pass styleFrom or styleReferences, not both.');
+  if (styleSource && provider instanceof PixelLabClient) return generateInStyle(project, providers, provider, { ...opts, animation, direction, prompt: req.prompt, palette: req.palette, transparent: req.transparent, source: styleSource });
+  if (styleSource) req.styleImages = styleStills(project, styleSource);
   const toCandidates = n > 1 || !!opts.candidates;
   const target: JobTarget = { stage: toCandidates ? 'candidates' : 'raw', animation, direction };
   return runOp(project, providers, {
@@ -140,6 +153,41 @@ export async function generateImage(project: Project, providers: Providers, opts
       return provider.generateImage!(req);
     },
   });
+}
+
+/**
+ * PixelLab's /generate-with-style-v2 (Phase 21): the style source's stills,
+ * each brought to a square as wide as the asset's working canvas is long at
+ * their own pixel size, so the images come back at the canvas's size in the
+ * same pixels (seen live: an 80 px still gave nine 80×80 images for 15
+ * generations). Always candidates: how many depends on that size.
+ */
+async function generateInStyle(
+  project: Project,
+  providers: Providers,
+  client: PixelLabClient,
+  o: GenerateImageOptions & { animation: string; direction: string; prompt: string; palette?: string[]; transparent?: boolean; source: ReturnType<typeof parseStyleFrom> }
+): Promise<OpResult> {
+  const asset = project.asset(o.assetId);
+  const size = workingSize(project, asset);
+  const side = Math.max(16, Math.min(512, Math.max(size.width, size.height)));
+  const styles = await Promise.all(styleStills(project, o.source).map(png => framedForStyle(png, side)));
+  const count = styleImageCount(side);
+  const r = await runOp(project, providers, {
+    asset,
+    provider: client,
+    op: 'generate_variations',
+    kind: 'image',
+    target: { stage: 'candidates', animation: o.animation, direction: o.direction },
+    timeoutSec: o.timeoutSec ?? 300,
+    note: `${o.animation}/${o.direction} in ${o.styleFrom}'s style (${count} at ${side} px): ${o.prompt}`,
+    submit: () => client.generateWithStyle({ prompt: o.prompt, styleImages: styles, palette: o.palette, seed: o.seed, transparent: o.transparent }),
+  });
+  const notes = [
+    ...(o.n && o.n > 1 ? [`PixelLab draws in another asset's style as many images as the size allows (${count} at ${side} px), so n wasn't used.`] : []),
+    ...(side !== size.width || side !== size.height ? [`Drawn ${side}×${side} and fitted to the ${size.width}×${size.height} canvas.`] : []),
+  ];
+  return notes.length ? { ...r, warnings: [...notes, ...r.warnings] } : r;
 }
 
 // -----------------------------------------------------------------------------

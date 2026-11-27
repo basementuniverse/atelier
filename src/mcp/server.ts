@@ -37,8 +37,10 @@ import {
   listCandidates,
   removeBackground,
   selectCandidate,
+  type CandidateSet,
 } from '../core/generate.js';
 import { proxyPreview } from '../core/proxy.js';
+import { editLudoSheet, upscaleStill } from '../core/sheets.js';
 import { defaultOutput, fitModelView, generateModel, modelOf, modelSheet, renderModelImages } from '../core/models.js';
 import { budgetStatus } from '../core/costs.js';
 import { balances, formatBalances } from '../core/balance.js';
@@ -165,6 +167,12 @@ const styleReferencesArg = z
   .array(z.string())
   .optional()
   .describe("Style references for this call instead of the style guide's references ([] for none): frame references, ref: specs or project-relative PNG paths");
+const styleFromImageArg = z
+  .string()
+  .optional()
+  .describe(
+    'Another asset to draw this in the style of: its id ("hero"), or "<id>/<animation>/<direction>" for one still. PixelLab (pixel art): /generate-with-style-v2, sized to this canvas, which returns as many candidates as the size allows (9 at 65-84 px, 16 at 51-64, 4 at 86-170; n is ignored) for about 15 generations. Other providers: its stills as the style references. Not with styleReferences.'
+  );
 
 const timeoutArg = z.number().int().nonnegative().max(900).optional();
 const sheetArg = z.enum(['touched', 'all', 'none']).optional().describe("the contact sheet returned: 'touched' (default) only the directions this call drew (and their flips), 'all', or 'none'");
@@ -180,7 +188,7 @@ const qaArg = z
 const fitDurationArg = z
   .boolean()
   .optional()
-  .describe("play the guide video slowed to the nearest length Ludo's model takes (hydra 3–5 s, forge 1–5 s, in half seconds), for this call only; without it, a guide whose length the model refuses is stopped before anything is sent");
+  .describe("play the guide video slowed to the nearest length Ludo's model takes (hydra 3–5 s, ignis 1–5 s, in half seconds), for this call only; without it, a guide whose length the model refuses is stopped before anything is sent");
 const motionTemplateArg = z.enum([...MOTION_TEMPLATE_NAMES, ...QUADRUPED_TEMPLATE_NAMES] as [MotionTemplate | QuadrupedTemplate, ...(MotionTemplate | QuadrupedTemplate)[]]);
 const skeletonIdArg = z.string().optional().describe("Default: the asset's skeleton, or the project's only one");
 
@@ -764,6 +772,12 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         ),
         references: referencesArg,
         styleReferences: styleReferencesArg,
+        styleFrom: z
+          .string()
+          .optional()
+          .describe(
+            "Another character to draw this one in the style of (its asset id): PixelLab's style character (/create-character-pro with style_character_id, 10-25 generations, 8 directions), every direction guided by that character's own. The natural way to make a kit's bodies or a cast look alike. It needs a PixelLab character of 8 directions; the size asked for grows to fit its figure."
+          ),
         provider: providerArg,
         timeoutSec: timeoutArg,
       },
@@ -790,6 +804,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         transparent: z.boolean().optional().describe('default true'),
         references: referencesArg,
         styleReferences: styleReferencesArg,
+        styleFrom: styleFromImageArg,
         provider: providerArg,
         timeoutSec: timeoutArg,
       },
@@ -797,6 +812,8 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     args =>
       run(async () => {
         const r = await generateImage(project, providers, { ...args, n: 1 });
+        const set = r.done.length ? listCandidates(project, args.assetId).find(c => c.genId === r.done[0]) : undefined;
+        if (set) return candidateResult(args.assetId, r, set);
         return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', args.animation ?? 'stand') : [])];
       })
   );
@@ -816,6 +833,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         seed: z.number().int().optional(),
         references: referencesArg,
         styleReferences: styleReferencesArg,
+        styleFrom: styleFromImageArg,
         provider: providerArg,
         timeoutSec: timeoutArg,
       },
@@ -825,22 +843,25 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       run(async () => {
         const r = await generateImage(project, providers, { ...args, n: args.n ?? 4, candidates: true });
         const set = r.done.length ? listCandidates(project, args.assetId).find(c => c.genId === r.done[0]) : undefined;
-        const out: Content[] = [text(opSummary(r) + (set ? `\nCandidates: ${set.genId} (${set.files.length}). Pick with candidate_select or human_pick.` : ''))];
-        if (set) {
-          out.push(
-            image(
-              await contactSheet([{ label: set.genId, note: `${set.files.length} candidate(s)`, frames: set.files.map(f => fs.readFileSync(f)), captions: set.files.map((_, i) => `#${i + 1}`) }], {
-                title: `${args.assetId} — candidates`,
-                maxWidth: 1200,
-                smooth: project.styleGuide().render !== 'pixel',
-              })
-            )
-          );
-          return { content: out, structuredContent: { view: 'picker', assetId: args.assetId, genId: set.genId, target: set.target, pixel: project.isPixelArt(project.asset(args.assetId)) } };
-        }
-        return out;
+        if (set) return candidateResult(args.assetId, r, set);
+        return [text(opSummary(r))];
       })
   );
+
+  /** A set of candidates: the summary, a sheet of them, and the picker where widgets render */
+  async function candidateResult(assetId: string, r: OpResult, set: CandidateSet) {
+    const out: Content[] = [text(opSummary(r) + `\nCandidates: ${set.genId} (${set.files.length}). Pick with candidate_select or human_pick.`)];
+    out.push(
+      image(
+        await contactSheet([{ label: set.genId, note: `${set.files.length} candidate(s)`, frames: set.files.map(f => fs.readFileSync(f)), captions: set.files.map((_, i) => `#${i + 1}`) }], {
+          title: `${assetId} — candidates`,
+          maxWidth: 1200,
+          smooth: project.styleGuide().render !== 'pixel',
+        })
+      )
+    );
+    return { content: out, structuredContent: { view: 'picker', assetId, genId: set.genId, target: set.target, pixel: project.isPixelArt(project.asset(assetId)) } };
+  }
 
   server.registerTool(
     'candidate_select',
@@ -1299,7 +1320,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Animate from a motion preset (Ludo)',
       description:
-        "Put a named motion (motion_presets), the motion of a video, or a 3D motion (motion_list, played by a mannequin) on a character, from each direction's still: the same motion for every painted character, which is the painted route for what animate_from_skeleton does for PixelLab. One job per direction that isn't flipped, about 2 credits a second with the forge model, so 5 credits for a 2.5 s walk. Ludo chooses the frame count and length, often shorter than asked; keep the count, and fps is set from the length that comes back unless you give one. Look at the sheet: it warns about a loop Ludo flags and about a black silhouette, which a poor still can cause. Frames are fitted as one set to the size of the still, so the bob stays and normalise_frames lines them up. Ludo is told the guide's own length, so one cycle of a loop comes back, and the result warns when the frames won't hold a whole number of cycles. Each Ludo model takes only some lengths (hydra, the model for videos, 3–5 s): a guide it would refuse is stopped before anything is sent, unless fitDuration plays it slowed to one it takes. qa measures each direction's head and loop seam and redraws the failures with a prompt saying what to keep. Writes raw/<animation>/; then normalise_frames and qa_walk_cycle (which compares heads with the stand).",
+        "Put a named motion (motion_presets), the motion of a video, or a 3D motion (motion_list, played by a mannequin) on a character, from each direction's still: the same motion for every painted character, which is the painted route for what animate_from_skeleton does for PixelLab. One job per direction that isn't flipped, about 1.5 credits a second with the ignis model (the default for presets), so 3.8 credits for a 2.5 s walk. Ludo chooses the frame count and length, often shorter than asked; keep the count, and fps is set from the length that comes back unless you give one. Look at the sheet: it warns about a loop Ludo flags and about a black silhouette, which a poor still can cause. Frames are fitted as one set to the size of the still, so the bob stays and normalise_frames lines them up. Ludo is told the guide's own length, so one cycle of a loop comes back, and the result warns when the frames won't hold a whole number of cycles. Each Ludo model takes only some lengths (hydra, the model for videos, 3–5 s): a guide it would refuse is stopped before anything is sent, unless fitDuration plays it slowed to one it takes. qa measures each direction's head and loop seam and redraws the failures with a prompt saying what to keep. Writes raw/<animation>/; then normalise_frames and qa_walk_cycle (which compares heads with the stand).",
       inputSchema: {
         assetId: z.string(),
         animation: z.string().describe('Our name for it, e.g. "walk"'),
@@ -1313,13 +1334,13 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         videoFormat: z.enum(['mp4', 'gif']).optional().describe('the mannequin video: mp4 (needs ffmpeg; the default when it\'s installed) or gif'),
         directions: z.array(z.string()).optional().describe("Subset of the asset's directions"),
         frames: z.number().int().optional().describe('most frames wanted (default 16; about 16 a second is the most the model manages)'),
-        duration: z.number().positive().optional().describe("seconds Ludo draws (forge and forge-pixel take half seconds from 1 to 5, hydra, the model for videos, 3 to 5); default the preset's own length, or the guide video's, so one cycle comes back"),
+        duration: z.number().positive().optional().describe("seconds Ludo draws (ignis and ignis-pixel take half seconds from 1 to 5, hydra, the model for videos, 3 to 5); default the preset's own length, or the guide video's, so one cycle comes back"),
         fitDuration: fitDurationArg,
         fromAnimation: z.string().optional().describe("the still pose to start from (default 'stand')"),
         fps: z.number().positive().optional(),
         mode: SpriteMode.optional(),
         prompt: z.string().optional().describe('extra instructions, e.g. "keep the cape still", or for a carry "both forearms held out in front at waist height as if carrying a box, hands empty"'),
-        model: z.enum(['forge', 'forge-pixel', 'hydra']).optional().describe('default forge, forge-pixel for pixel art, hydra for a video'),
+        model: z.enum(['ignis', 'ignis-pixel', 'hydra', 'forge', 'forge-pixel']).optional().describe('default ignis, ignis-pixel for pixel art, hydra for a video (ignis takes presets only). forge and forge-pixel are Ludo\'s legacy names, being removed'),
         perspective: z.enum(['horizon', 'low', 'isometric', 'high', 'top']).optional().describe('the camera of the preset clip (default from the style guide: three-quarter low, top-down high, side horizon)'),
         timeoutSec: timeoutArg,
       },
@@ -1415,6 +1436,54 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         const r = await animateFromKeyframes(project, providers, args);
         return [text(opSummary(r)), ...(r.done.length ? await sheetFor(args.assetId, 'raw', args.animation) : [])];
       })
+  );
+
+  server.registerTool(
+    'animate_edit',
+    {
+      title: "Change Ludo's sheets of an animation (Ludo)",
+      description:
+        "Phase 21. Change an animation Ludo drew (animate_from_prompt, animate_transfer_motion, animate_from_model with output video or ludo) from the sheets Ludo returned, which it accepts for 7 days. mode: prompt (re-prompt the motion: one short change, up to 5 references; hydra 3 credits/s, griffin-hd a flat 10), outpaint (more room round a figure that leaves the frame; 1 credit a second of the source), fix_loop (mends only the loop's seam, for a sheet Ludo flagged bad_loop; 1 credit/s), improve (finer detail, only for a sheet drawn on hydra; 1 credit/s), adjust (free: the same video cut again, e.g. another frame count or loop trimming), rotate (the same motion and timing drawn from another view, each new direction starting from its raw still; hydra 3 credits/s for at least 3 s). Every mode but fix_loop and adjust starts from the original sheet, not an earlier edit (Ludo: edits of edits drift). Each direction's new sheet replaces its frames in raw/, fitted as the original was; the cost is checked against the budget first. Returns the frames.",
+      inputSchema: {
+        assetId: z.string(),
+        animation: z.string(),
+        mode: z.enum(['prompt', 'outpaint', 'fix_loop', 'improve', 'adjust', 'rotate']),
+        directions: z.array(z.string()).optional().describe("which to change (default every direction with a Ludo sheet; rotate: the directions to draw, default those with no frames yet, else every other one)"),
+        prompt: z.string().optional().describe('prompt: the change, in under about 50 words (required); outpaint, rotate: optional instructions, e.g. "its back to the camera"'),
+        references: z.array(z.string()).optional().describe('prompt: up to 5 pictures to guide the edit (two or three work best): frame references or PNG paths'),
+        model: z.enum(['hydra', 'griffin-hd', 'hydra-plus']).optional().describe('prompt: hydra (default) or griffin-hd; rotate: hydra (default) or hydra-plus'),
+        duration: z.number().positive().optional().describe("prompt, rotate: seconds (default the source's)"),
+        frames: z.number().int().optional().describe("a new frame count (4, 9, 16, 25, 36, 49 or 64; default the source's)"),
+        loop: z.boolean().optional().describe("trim to a seamless loop (default the source's)"),
+        frameSize: z.number().int().optional().describe("adjust: the sprite's size in the sheet: -9 True Size, 0 the largest, or 32-384"),
+        from: z.string().optional().describe('rotate: the direction whose sheet to turn (default the newest)'),
+        fromAnimation: z.string().optional().describe("rotate: the still each new view starts from (default 'stand')"),
+        fps: z.number().positive().optional(),
+        sheet: sheetArg,
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const { sheet, ...rest } = args;
+        const r = await editLudoSheet(project, providers, rest);
+        return [text(opSummary(r)), ...(r.done.length ? await sheetChoice(sheet, args.assetId, 'raw', args.animation, args.directions) : [])];
+      })
+  );
+
+  server.registerTool(
+    'upscale_image',
+    {
+      title: 'Upscale a still (Ludo)',
+      description:
+        "Phase 21. Ludo's upscale (0.5 credits): a still at up to 4× its size, kept in sources/ as the larger picture behind it; raw/ doesn't change. generate_rotation, the proxy and model routes and animate_transfer_motion send the largest picture they can find for a still, so after this they send the upscale instead of a small canvas-sized still (they warn when a still is under 256 px with nothing larger behind it). The source must be under 3 megapixels and 2048 px.",
+      inputSchema: {
+        assetId: z.string(),
+        image: z.string().optional().describe('a frame reference ("raw:stand/w") or a PNG path; default the default animation\'s first generated direction'),
+        timeoutSec: timeoutArg,
+      },
+    },
+    args => run(async () => [text(opSummary(await upscaleStill(project, providers, args)))])
   );
 
   // ---------------------------------------------------------------------------
@@ -2817,14 +2886,19 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: "Animate from the asset's rigged model",
       description:
-        "Play a library motion (motion_list) or one of the model's clips (model_clip) on the asset's rigged model (rig_model), per direction. output direct (free): the rendered frames, one scale for every direction and frame, the model's ground point on the pivot, contacts, fps and loop from the motion; right for prerendered-3d. pixel (free): the same with the asset's pixelate recipe and palette. video (paid, Ludo): the character's own model playing it, rendered at each direction's view, as Ludo's transfer-motion video (an MP4 data URL) onto the painted still; Ludo is told the guide's length (one cycle), and prompt, fromAnimation, duration, model and frames go to it as in animate_transfer_motion (a carry needs a prompt saying where the arms are, or a still already in the pose: generate_rotation { method: 'model', model: { motion, at, output: 'redraw' } }); a guide shorter than hydra's 3 s is refused before sending unless fitDuration (played slowed, in memory); qa redraws directions whose head came back small or whose loop jumps at its seam, with a prompt saying what to keep; contacts come from the motion; and a motion holding the hands forward is checked for arms drawn down (side views) or one arm held out (front and back). Paid outputs refuse a loop whose seam jumps more than 1.5 steps unless acceptSeam. keypoints (paid, PixelLab): the rig's joints, projected, as animate_from_skeleton's keypoints, with the body measured from the model (humanoid motions only). directions takes a list or a preset (compass-16, yaw-32). frames: 1 renders a still, at \`at\` through the motion, or with no motion or clip the rig's rest pose (animation default 'stand'). direct and pixel are normalised straight away, and normal_map { method: 'model' } then gives every frame its own normals. Returns the frames.",
+        "Play a library motion (motion_list) or one of the model's clips (model_clip) on the asset's rigged model (rig_model), per direction. output direct (free): the rendered frames, one scale for every direction and frame, the model's ground point on the pivot, contacts, fps and loop from the motion; right for prerendered-3d. pixel (free): the same with the asset's pixelate recipe and palette. video (paid, Ludo): the character's own model playing it, rendered at each direction's view, as Ludo's transfer-motion video (an MP4 data URL) onto the painted still; Ludo is told the guide's length (one cycle), and prompt, fromAnimation, duration, model and frames go to it as in animate_transfer_motion (a carry needs a prompt saying where the arms are, or a still already in the pose: generate_rotation { method: 'model', model: { motion, at, output: 'redraw' } }); a guide shorter than hydra's 3 s is refused before sending unless fitDuration (played slowed, in memory); qa redraws directions whose head came back small or whose loop jumps at its seam, with a prompt saying what to keep; contacts come from the motion; and a motion holding the hands forward is checked for arms drawn down (side views) or one arm held out (front and back). Paid outputs refuse a loop whose seam jumps more than 1.5 steps unless acceptSeam. keypoints (paid, PixelLab): the rig's joints, projected, as animate_from_skeleton's keypoints, with the body measured from the model (humanoid motions only). ludo (paid, Ludo, 1 credit a direction): Ludo renders the rigged model playing a preset (preset, from motion_presets, retargeted onto it) or one of its clips, in a Directional Sprites style (style, styleParams; default pixel_art for pixel art, sized so the figure is as many art pixels tall as the still, else plain_3d), every direction on one floor and scale; worth it for Ludo's looks, as the local renders are free. directions takes a list or a preset (compass-16, yaw-32). frames: 1 renders a still, at \`at\` through the motion, or with no motion or clip the rig's rest pose (animation default 'stand'). direct and pixel are normalised straight away, and normal_map { method: 'model' } then gives every frame its own normals. Returns the frames.",
       inputSchema: {
         assetId: z.string(),
         motion: z.string().optional(),
         clip: z.string().optional(),
         animation: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional().describe("the name on the asset (default: the motion's or the clip's)"),
         directions: z.union([z.string(), z.array(z.string())]).optional(),
-        output: z.enum(['direct', 'pixel', 'video', 'keypoints']).optional().describe('default by render: pixel → pixel, painted → video, prerendered-3d → direct'),
+        output: z.enum(['direct', 'pixel', 'video', 'keypoints', 'ludo']).optional().describe('default by render: pixel → pixel, painted → video, prerendered-3d → direct'),
+        preset: z.string().optional().describe('ludo: a Ludo preset id (motion_presets) retargeted onto the rig, in place of a clip'),
+        mirror: z.boolean().optional().describe('ludo: the preset played on the other side'),
+        style: z.string().optional().describe('ludo: a Directional Sprites style id (pixel_art, pixel_retro, pixel_hd, plain_3d, painted, cel_soft…)'),
+        styleParams: z.record(z.string(), z.unknown()).optional().describe('ludo: the style\'s settings, e.g. { resolution: 64, outline: "selective", palette: "limited" } for the pixel styles'),
+        perspective: z.enum(['horizon', 'low', 'isometric', 'high', 'top']).optional().describe('ludo: camera height (default from the style guide)'),
         frames: z.number().int().min(1).max(64).optional().describe("direct, pixel: default the motion's length at fps (1: a still). video: the most frames Ludo returns (default 16)"),
         at: z.number().min(0).max(1).optional().describe('a still (frames: 1): how far through the motion or clip'),
         fps: z.number().positive().optional().describe('default 10'),
@@ -2834,7 +2908,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         fromAnimation: z.string().optional().describe("video: the still pose to start from (default 'stand')"),
         duration: z.number().positive().optional().describe("video: seconds Ludo draws (default: the motion's own length; hydra takes 3–5 s in half seconds)"),
         fitDuration: fitDurationArg,
-        model: z.enum(['forge', 'forge-pixel', 'hydra']).optional().describe("video: Ludo's model"),
+        model: z.enum(['ignis', 'ignis-pixel', 'hydra', 'forge', 'forge-pixel']).optional().describe("video: Ludo's model (default hydra, ignis-pixel for pixel art)"),
         acceptSeam: acceptSeamArg,
         qa: qaArg,
         sheet: sheetArg,
@@ -2847,7 +2921,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         confirming(given, async args => {
           const { sheet, ...rest } = args;
           const r = await animateFromModel(project, providers, rest);
-          const name = args.animation ?? args.motion ?? args.clip ?? 'stand';
+          const name = args.animation ?? args.motion ?? args.preset ?? args.clip ?? 'stand';
           const rendered = project.asset(args.assetId).animations[name]?.rendered;
           const lines = [opSummary(r), ...r.notes];
           const touched = Array.isArray(args.directions) ? args.directions : undefined;

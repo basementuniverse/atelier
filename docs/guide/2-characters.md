@@ -22,15 +22,27 @@ What happens:
 
 **Higher quality:** `characterMode: pro` in the style guide costs 10–25 PixelLab generations per character instead of 1. Pro characters also follow the style guide's [style references](1-art-direction.md#style-reference-images), which standard characters can't take.
 
+## Recipe: a cast in one style (PixelLab)
+
+Once one character looks right, draw the rest in its style:
+
+> Using Atelier, create `**<goblin>**` (same canvas as `hero`) described as "**<a goblin tinkerer in a patched leather coat with a big brass wrench>**", in `hero`'s style.
+
+- **`generate_character { styleFrom: 'hero' }`** sends `hero`'s PixelLab character as the style character: every direction of the new one is guided by the same direction of `hero`'s, so the palette, outline, shading and pixel size carry over. Seen live: a goblin in a dwarf's style kept its browns, brass and outline in all 8 directions.
+- **It's a pro character:** 10 generations in the live run (10–25 documented), about 2 minutes. The new character is a real PixelLab character, so `animate_from_prompt` animates it like any other.
+- **The style source needs a PixelLab character with 8 directions.** One drawn on Ludo or OpenAI, or a 4-direction one, can't be: pass its stills as `styleReferences` instead.
+- **Size:** the new character must be drawn at least as big as the style character's figure, so Atelier asks for a little more when it has to and says so. That's how a character the same height comes out.
+- **Kits:** this is the natural way to make a kit's bodies look alike ([page 16](16-character-kits.md)).
+
 ## Recipe: a painted or 3D-looking character (Ludo)
 
 The same prompt works in a `painted` or `prerendered-3d` game. The differences:
 
 - `generate_character` draws the front view, then rotates it into each other direction with Ludo's camera rotation.
 - `animate_from_prompt` animates each direction's standing pose. Describe the motion only ("walking forward, arms swinging"), not the character again.
-- **Ludo chooses the frame count** (4, 9, 16…). Keep it, and change `fps` for timing. Resampling to another count can make the loop hitch.
+- **Ludo chooses the frame count** (4, 9, 16…). Keep it, and change `fps` for timing. Resampling to another count can make the loop hitch; for another count, `animate_edit { mode: 'adjust', frames }` cuts Ludo's own video again, free ([below](#recipe-change-an-animation-ludo-drew)).
 - Use a bigger canvas (128–256 px) and `workingScale` 2+, so detail survives the downscale.
-- Rotations work from the full-size image Ludo drew, not the small still on the canvas. If there isn't one, as with a small imported still, Claude warns you: import a larger picture, because a small one comes back blurred. Check the diagonals on the sheet: they sometimes barely turn, and the side view can come out slimmer than the front. Run `generate_rotation` again for that direction, or try the [3D model route](#recipe-directions-that-agree-from-a-3d-model-ludo).
+- Rotations work from the full-size image Ludo drew, not the small still on the canvas. If there isn't one, as with a small imported still, Claude warns you: import a larger picture, because a small one comes back blurred, or ask Claude to **upscale** the still first (`upscale_image`, 0.5 credits: up to 4× the size, kept in `sources/` and used from then on in its place). Check the diagonals on the sheet: they sometimes barely turn, and the side view can come out slimmer than the front. Run `generate_rotation` again for that direction, or try the [3D model route](#recipe-directions-that-agree-from-a-3d-model-ludo).
 
 ## Recipe: directions that agree, from a 3D model (Ludo)
 
@@ -75,12 +87,34 @@ Ludo has 641 named motions: walks, runs, idles, sword combos, spells, zombie gai
 
 > Animate `**<hero>**` with the preset `**<walk_heavy>**` as `walk`, then normalise it, run QA and show me the sheet.
 
-- **Cost:** about 2 credits a second, per direction that isn't flipped: 6 credits for a 3 s walk. It takes a minute or two per direction.
+- **Cost:** about 1.5 credits a second on `ignis` (the default for presets; `ignis-pixel` for pixel art), per direction that isn't flipped: 4.5 credits for a 3 s walk. It takes a minute or two per direction. Ludo has renamed its cheap models (`forge` and `forge-pixel` are now legacy, being removed); Atelier uses the new names.
 - **Frames and length are Ludo's call.** Keep what comes back. Atelier sets `fps` from the length Ludo returns, which can be well under what you asked for, so pass `fps` if you have a pace in mind.
 - **Start from clean stills.** The motion is drawn from each direction's still. A blurry or blocky still has come back as a solid black silhouette, and Atelier warns when that happens: redo the still, then run that direction again with `directions`.
 - **`prompt`** adds a note: "keep the cape still".
 - **To copy a clip,** pass `video` with a URL instead of `preset`. It uses the `hydra` model, at 3 credits a second; hydra draws 3–5 s only, so a `duration` outside that is refused before anything is sent.
 - **A 3D motion** (`motion`) is played by the character's own rigged model, or a mannequin, as the video. A cycle shorter than 3 s needs `fitDuration: true` (the guide is played slowed to 3 s) or a stretched copy of the motion. `qa: { retries: 1 }` redraws directions whose head came back small or whose loop jumps at the seam ([page 13](13-animated-models.md)).
+
+## Recipe: change an animation Ludo drew
+
+Ludo keeps each sheet it draws for 7 days and can change it, so a near miss doesn't have to be drawn again from scratch:
+
+> Using Atelier, `**<hero>**`'s `**<wave>**` should be **<9>** frames, and draw it facing **<w>** too.
+
+**`animate_edit`** takes a `mode`:
+
+| Mode | Does | Cost |
+| --- | --- | --- |
+| `adjust` | Cuts the same video again: another frame count, loop trimming on or off, the sprite's size in the sheet | Free |
+| `fix_loop` | Mends only the loop's seam, for a sheet Ludo flagged as not looping | 1 credit a second of the video |
+| `outpaint` | More room round a figure that runs off the frame | 1 credit a second |
+| `improve` | Finer detail, for a sheet drawn on `hydra` only | 1 credit a second |
+| `prompt` | One short change to the motion ("wave with the left hand"), with up to 5 `references` | `hydra` 3 credits a second, `griffin-hd` a flat 10 |
+| `rotate` | The same motion and timing drawn from another view, each new direction starting from its own still | `hydra` 3 credits a second, at least 3 s |
+
+- Each direction's new sheet replaces its frames, fitted as the original was, and the frame count follows the animation's, so directions match.
+- **Edits start from the original sheet,** not an earlier edit: Ludo says colours and detail drift with each pass. `fix_loop` and `adjust` work on the latest.
+- **Seen live:** a 16-frame wave re-cut to 9 frames for nothing, and turned from `s` to `w` for 9.1 credits: the same wave, drawn side-on.
+- After 7 days Ludo refuses the sheet, and so does Atelier, before anything is sent: animate it again.
 
 ## Recipe: choose the look first
 

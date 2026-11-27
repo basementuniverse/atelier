@@ -35,6 +35,8 @@ The kit is an asset of kind `kit`. Its own frames are the parts, cut out at the 
 3. Normalises the bodies, which locks the bare head onto every frame.
 4. Returns the parts sheet and a few random villagers.
 
+**Bodies that look alike:** for pixel-art bodies, make the second and later ones with `generate_character { styleFrom: '<first body>' }` ([page 2](2-characters.md#recipe-a-cast-in-one-style-pixellab)), so PixelLab draws each in the first one's style.
+
 **Cut settings:** `cut.exclude` names colours that are never part of a part: what the bare head was painted wearing, such as the visitor's blue top. Leave those out, and the lock would paste the visitor's hood onto other bodies too. `cut.minArea` is the smallest piece kept, in the head's pixels. The default of 250 suits a 480 × 690 head.
 
 ## Anchors

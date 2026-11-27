@@ -223,8 +223,8 @@ export const LudoStyle = z.object({
   perspective: LudoPerspective.optional(),
   /** Style reference image (relative to art/style/); when set, images use /assets/image/style */
   styleImage: z.string().optional(),
-  /** Sprite animation model: forge-pixel suits pixel art, forge is cheapest, hydra is most capable */
-  animateModel: z.enum(['hydra', 'hydra-plus', 'forge', 'forge-pixel', 'blitz', 'standard', 'eagle']).optional(),
+  /** Sprite animation model: ignis-pixel suits pixel art, ignis is cheapest, hydra is most capable, griffin-hd the most detailed (forge and forge-pixel are Ludo's legacy names for the cheap ones) */
+  animateModel: z.enum(['hydra', 'griffin-hd', 'ignis', 'ignis-pixel', 'hydra-plus', 'forge', 'forge-pixel', 'blitz', 'standard', 'eagle']).optional(),
   /** Seconds of animation per request (the model decides the frame count up to `frames`) */
   animateDuration: z.number().positive().optional(),
   /** generate_rotation { method: 'proxy' } defaults */

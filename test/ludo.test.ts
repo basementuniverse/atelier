@@ -25,7 +25,7 @@ describe('Ludo request bodies', () => {
       LudoClient.imageBody({ prompt: 'fox', size: { width: 64, height: 64 }, n: 2, kind: 'sprite' }, { artStyle: 'Hand-Painted', perspective: 'High Angle' })
     ).toEqual({ image_type: 'sprite', prompt: 'fox', art_style: 'Hand-Painted', perspective: 'High Angle', aspect_ratio: 'ar_1_1', n: 2 });
     const body = LudoClient.animateBody({ image: Buffer.from('x'), size: { width: 32, height: 32 }, prompt: 'walking', frames: 10, pixel: true }, {});
-    expect(body).toMatchObject({ motion_prompt: 'walking', crop: false, frame_size: -9, frames: 16, model: 'forge-pixel', loop: true });
+    expect(body).toMatchObject({ motion_prompt: 'walking', crop: false, frame_size: -9, frames: 16, model: 'ignis-pixel', loop: true });
     expect(String(body.initial_image)).toMatch(/^data:image\/png;base64,/);
   });
 
@@ -203,7 +203,7 @@ describe('animate_transfer_motion (mocked Ludo)', () => {
     expect(r.done).toHaveLength(1);
     expect(transfers(calls)).toHaveLength(3); // e is a flip of w
     expect(transfers(calls).map(c => c.body.direction)).toEqual(['S', 'W', 'N']);
-    expect(transfers(calls)[1].body).toMatchObject({ preset_id: 'walk_forward', perspective: 'low', duration: 2.5, frames: 16, frame_size: 0, crop: false, loop: true, model: 'forge' });
+    expect(transfers(calls)[1].body).toMatchObject({ preset_id: 'walk_forward', perspective: 'low', duration: 2.5, frames: 16, frame_size: 0, crop: false, loop: true, model: 'ignis' });
     expect(project.asset('knight').animations.walk).toMatchObject({ frames: 6, action: 'preset:walk_forward' });
     expect(project.listFrameFiles('knight', 'raw', 'walk', 'e')).toHaveLength(6);
   });

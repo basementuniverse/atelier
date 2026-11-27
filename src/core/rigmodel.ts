@@ -18,7 +18,8 @@ import { viewOf, type View } from './view.js';
 import { yawOf } from './directions.js';
 import { decode } from '../image/raw.js';
 import { encodeVideo } from './mannequin.js';
-import { LudoClient } from '../providers/ludo.js';
+import { LudoClient, type LudoViewPerspective } from '../providers/ludo.js';
+import { ludoSheetsFromModel } from './sheets.js';
 import { FalClient, glbOf } from '../providers/fal.js';
 import { BONES, REQUIRED, defaultBody, mirrorName } from '../../web/render/humanoid.js';
 import { invert, loadRig, nodeWorlds, posedMeshes, restLocal, type Rig } from '../../web/render/skin.js';
@@ -930,8 +931,16 @@ export type ModelAnimateOptions = {
   /** the name on the asset (default: the motion's or the clip's; 'stand' for a rest-pose still) */
   animation?: string;
   directions?: string[] | string;
-  /** direct and pixel: rendered (free); video: the render as Ludo's transfer-motion guide; keypoints: PixelLab from the rig's joints */
-  output?: 'direct' | 'pixel' | 'video' | 'keypoints';
+  /** direct and pixel: rendered (free); video: the render as Ludo's transfer-motion guide; keypoints: PixelLab from the rig's joints; ludo (Phase 21): Ludo renders the rig playing a preset or clip in a Directional Sprites style */
+  output?: 'direct' | 'pixel' | 'video' | 'keypoints' | 'ludo';
+  /** ludo: a Ludo preset (motion_presets) retargeted onto the rig, in place of a clip */
+  preset?: string;
+  /** ludo: the preset played on the other side */
+  mirror?: boolean;
+  /** ludo: a Directional Sprites style and its settings */
+  style?: string;
+  styleParams?: Record<string, unknown>;
+  perspective?: LudoViewPerspective;
   /** direct and pixel: frames to render (1: a still, at `at`; with no motion or clip, the rest pose). video: the most frames Ludo may return */
   frames?: number;
   /** a still's point through the motion or clip, 0–1 (frames: 1) */
@@ -947,8 +956,8 @@ export type ModelAnimateOptions = {
   fromAnimation?: string;
   /** video: seconds Ludo draws (default: the performance's own length, so one cycle comes back) */
   duration?: number;
-  /** video: Ludo's model (forge, forge-pixel, hydra) */
-  model?: 'forge' | 'forge-pixel' | 'hydra';
+  /** video: Ludo's model (ignis, ignis-pixel, hydra; forge and forge-pixel are legacy) */
+  model?: 'ignis' | 'ignis-pixel' | 'forge' | 'forge-pixel' | 'hydra';
   /** paid outputs refuse a loop whose seam jumps more than 1.5 steps unless this is set */
   acceptSeam?: boolean;
   /** video: a guide whose length Ludo's model doesn't take (hydra: 3-5 s) is played slowed to the nearest one it does, in memory */
@@ -988,6 +997,14 @@ export async function performanceFrames(
 
 export async function animateFromModel(project: Project, providers: Providers, opts: ModelAnimateOptions): Promise<OpResult & { notes: string[] }> {
   const loaded = await assetRig(project, project.asset(opts.assetId));
+  if (opts.output === 'ludo') {
+    if (opts.motion) throw new Error("output ludo plays a Ludo preset (preset) or one of the rig's clips (clip) on the model; a library motion plays with output direct, pixel or video.");
+    const directions = typeof opts.directions === 'string' ? undefined : opts.directions;
+    if (typeof opts.directions === 'string') throw new Error('output ludo draws the 8 compass directions; give them as a list.');
+    const r = await ludoSheetsFromModel(project, providers, { ...opts, directions, animation: opts.animation ?? opts.preset ?? opts.clip ?? 'anim' }, loaded.front);
+    return { ...r, notes: [] };
+  }
+  if (opts.preset) throw new Error('preset is for output ludo (Ludo renders the rig playing it); for the other outputs, put the preset on the rig as a clip first (model_clip { preset }).');
   const output = opts.output ?? (() => {
     const d = defaultOutput(project);
     return d === 'redraw' ? 'video' : d;

@@ -28,6 +28,7 @@ import {
 } from './pipeline.js';
 import { generateCharacterFromImage } from './generate.js';
 import { frontReference, readFrameRef, readStyleReferences } from './references.js';
+import { styleCharacter } from './styleFrom.js';
 import { applyAssetEffects } from './effects.js';
 import { PixelLabClient, PixelLabError, characterEndpoint, extractCharacterId, isBusy, whileBusy } from '../providers/pixellab.js';
 import { normaliseFrames, type NormaliseReport } from '../image/normalise.js';
@@ -98,11 +99,16 @@ export async function generateCharacter(
     references?: string[];
     /** style references for this call instead of the style guide's ([] for none) */
     styleReferences?: string[];
+    /** Phase 21: another character to draw this one in the style of (its asset id): PixelLab's style_character_id, always pro */
+    styleFrom?: string;
   }
 ): Promise<OpResult> {
   const asset = project.asset(opts.assetId);
   const style = project.styleGuide();
-  const chosen = opts.provider ?? ROUTES[style.render].find(n => providers.has(n));
+  if (opts.styleFrom && opts.provider && opts.provider !== 'pixellab') {
+    throw new Error(`styleFrom draws a character in another's style through PixelLab's style character. For ${opts.provider}, pass styleReferences with that character's stills instead (e.g. its raw/stand/s still).`);
+  }
+  const chosen = opts.provider ?? (opts.styleFrom ? 'pixellab' : ROUTES[style.render].find(n => providers.has(n)));
   if (!chosen) throw new Error('No provider key is configured for characters. Add PIXELLAB_API_KEY, LUDO_API_KEY or OPENAI_API_KEY to .env.');
   if (chosen !== 'pixellab') {
     return generateCharacterFromImage(project, providers, { ...opts, provider: chosen });
@@ -120,19 +126,34 @@ export async function generateCharacter(
   const sized = pixellabCharacterSize(project, asset);
   const front = frontReference(project, asset, opts.references);
   const styleImages = readStyleReferences(project, asset, opts.styleReferences);
-  const pro = pl.characterMode === 'pro';
-  const warnings = [sized.warning].filter((w): w is string => !!w);
+  const styled = opts.styleFrom ? await styleCharacter(project, opts.styleFrom) : undefined;
+  const pro = pl.characterMode === 'pro' || !!styled;
+  const warnings = [sized.warning, ...(styled?.warnings ?? [])].filter((w): w is string => !!w);
+  let imageSize = sized.size;
+  if (styled?.content) {
+    // the style character's figure must fit in the new one's frame (seen live: 64 px against a 34×68 figure failed)
+    // with a little room: PixelLab measures every view, and ours may have missed a flipped one (it saw 34×68 where the stills gave 30×68)
+    const need = { width: Math.ceil(styled.content.width * 1.1), height: Math.ceil(styled.content.height * 1.05) };
+    const grown = { width: Math.max(imageSize.width, need.width), height: Math.max(imageSize.height, need.height) };
+    if (grown.width > 168 || grown.height > 168) throw new Error(`styleFrom: "${opts.styleFrom}"'s figure is ${styled.content.width}×${styled.content.height} px, and PixelLab's pro characters are at most 168 px, so it can't be the style character.`);
+    if (grown.width !== imageSize.width || grown.height !== imageSize.height) {
+      warnings.push(`Asked PixelLab for ${grown.width}×${grown.height} px (not ${imageSize.width}×${imageSize.height}) so ${opts.styleFrom}'s ${styled.content.width}×${styled.content.height} px figure fits, as its style character needs.`);
+    }
+    imageSize = grown;
+  }
   if (front && front.of > 1) warnings.push(`PixelLab characters take one reference; used ${front.name} of ${front.of}.`);
-  if (styleImages.length && !front && !pro) {
+  if (styled && styleImages.length && opts.styleReferences === undefined) {
+    // the style character carries the style; the guide's references would fight it
+  } else if (styleImages.length && !front && !pro) {
     warnings.push(
       "PixelLab's standard characters take no style image, so the style references weren't used. Set providerStyle.pixellab.characterMode to 'pro' (10-25 generations) to use them."
     );
   }
   const request = {
     description: buildPrompt(project, asset, opts.extraPrompt),
-    imageSize: sized.size,
-    directions: (needs8 ? 8 : 4) as 4 | 8,
-    mode: pl.characterMode,
+    imageSize,
+    directions: (needs8 || styled ? 8 : 4) as 4 | 8,
+    mode: styled ? ('pro' as const) : pl.characterMode,
     seed: opts.seed,
     templateId: opts.templateId,
     proportions: opts.proportions ?? pl.proportions,
@@ -143,21 +164,22 @@ export async function generateCharacter(
     colorImage: readPaletteImage(project),
     forceColors: pl.forceColors,
     reference: front?.png,
-    styleImage: pro ? styleImages[0] : undefined,
+    styleImage: pro && !(styled && opts.styleReferences === undefined) ? styleImages[0] : undefined,
+    styleCharacterId: styled?.characterId,
   };
   const result = await runOp(project, providers, {
     asset,
     provider: client,
     op: 'generate_character',
     kind: 'character',
-    timeoutSec: opts.timeoutSec ?? 120,
+    timeoutSec: opts.timeoutSec ?? (request.mode === 'pro' ? 300 : 120),
     submit: () => client.createCharacter(request),
     onSubmitted: sub => {
       const characterId = extractCharacterId(sub.response);
       if (characterId) project.updateAsset(asset.id, { provider: { pixellab: { characterId } } });
     },
     extra: sub => ({ characterId: extractCharacterId(sub.response), animation: opts.animation ?? DEFAULT_STAND_ANIMATION }),
-    note: `pixellab character (${characterEndpoint(request)}), ${sized.size.width}px${front ? ` from ${front.name}` : ''}`,
+    note: `pixellab character (${characterEndpoint(request)}), ${imageSize.width}${imageSize.height !== imageSize.width ? `×${imageSize.height}` : ''}px${front ? ` from ${front.name}` : ''}${styled ? ` in ${opts.styleFrom}'s style` : ''}`,
   });
   return warnings.length ? { ...result, warnings: [...warnings, ...result.warnings] } : result;
 }
@@ -252,7 +274,7 @@ export type TransferMotionOptions = {
 /** A guide video's length at its own speed: as many whole frames at 12 fps as the motion's seconds, at most 4 s (performanceFrames, mannequinFrames) */
 const guideLength = (seconds: number, fps = 12) => Math.max(2, Math.round(Math.min(4, seconds) * fps)) / fps;
 
-/** The lengths a provider takes when it doesn't say: Ludo's forge, half seconds from 1 to 5 */
+/** The lengths a provider takes when it doesn't say: Ludo's ignis, half seconds from 1 to 5 */
 const HALF_SECONDS = Array.from({ length: 9 }, (_, i) => 1 + i / 2);
 
 const round2 = (v: number) => Math.round(v * 100) / 100;

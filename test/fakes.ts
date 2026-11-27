@@ -138,7 +138,7 @@ export function fakeLudo(
       return json(200, { previews });
     }
     if (path === '/assets/sprite/directional-styles') {
-      return json(200, { styles: [{ id: 'painted', label: 'Hand-painted', family: 'illustrated', pixel: false, version: 1 }, { id: 'render_3d', label: '3D render', pixel: false, version: 1 }], perspectives: ['horizon', 'low', 'isometric', 'high', 'top'] });
+      return json(200, { styles: [{ id: 'painted', label: 'Hand-painted', family: 'illustrated', pixel: false, version: 1 }, { id: 'render_3d', label: '3D render', pixel: false, version: 1 }, { id: 'plain_3d', label: 'Plain 3D', pixel: false, version: 1 }, { id: 'pixel_art', label: 'Pixel art', family: 'pixel', pixel: true, version: 1 }], perspectives: ['horizon', 'low', 'isometric', 'high', 'top'] });
     }
     if (path === '/assets/sprite/animate' || path === '/assets/sprite/animate-keyframes') {
       if (opts.failAnimateAfter !== undefined && animated >= opts.failAnimateAfter) return json(500, { message: 'internal error' });
@@ -155,6 +155,39 @@ export function fakeLudo(
         num_cols: cols,
         num_rows: rows.length,
       }, 9);
+    }
+    // Phase 21: a sheet Ludo made, changed (edit, adjust: free, rotate-spritesheet), as the live endpoints answer
+    if (path === '/assets/sprite/edit' || path === '/assets/sprite/adjust' || path === '/assets/sprite/rotate-spritesheet') {
+      if (!String(body.spritesheet_url ?? '').startsWith('https://cdn.test/')) return json(400, { message: 'spritesheet_url: External URLs are not accepted' });
+      if (path.endsWith('edit') && body.edit_mode === 'prompt' && !body.prompt) return json(400, { message: 'prompt is required for edit_mode "prompt"' });
+      const count = body.frames ?? opts.frames ?? 6;
+      const frames = await walkFrames(count, 32);
+      const cols = Math.ceil(Math.sqrt(count));
+      const rows: (Buffer | null)[][] = [];
+      for (let r = 0; r < Math.ceil(count / cols); r++) rows.push(frames.slice(r * cols, r * cols + cols));
+      const sheet = await assembleGrid(rows, { width: 32, height: 32 });
+      const task = path.endsWith('adjust') ? 'adjustSpritesheet' : path.endsWith('edit') ? 'editSpritesheet' : 'rotateSpritesheet';
+      return queue(task, { spritesheet_url: serve(`sheet-${n}.png`, sheet.png), num_frames: count, num_cols: cols, num_rows: rows.length, duration: 2.2, loop: true, bad_loop: false }, task === 'adjustSpritesheet' ? 0 : task === 'rotateSpritesheet' ? 9 : 2.2);
+    }
+    if (path === '/assets/image/upscale') {
+      const src = Buffer.from(String(body.image).split(',')[1], 'base64');
+      const meta = await sharp(src).metadata();
+      const big = await sharp(src).resize(meta.width! * 4, meta.height! * 4, { kernel: 'nearest' }).png().toBuffer();
+      return queue('upscaleImage', { url: serve(`up-${n}.png`, big) }, 0.5);
+    }
+    if (path === '/assets/sprite/directional') {
+      if (!body.preset_id && !body.animation_url && !body.model_animation) return json(400, { message: 'an animation is needed' });
+      const sheets = [];
+      for (const direction of body.directions) {
+        const count = body.num_frames ?? 36;
+        const frames = await walkFrames(count, 32);
+        const cols = Math.ceil(Math.sqrt(count));
+        const rows: (Buffer | null)[][] = [];
+        for (let r = 0; r < Math.ceil(count / cols); r++) rows.push(frames.slice(r * cols, r * cols + cols));
+        const sheet = await assembleGrid(rows, { width: 32, height: 32 });
+        sheets.push({ direction, spritesheet_url: serve(`dsheet-${n}-${direction}.png`, sheet.png), num_frames: count, num_cols: cols, num_rows: rows.length, fps: 10, loop: true, render_3d: { style_id: body.style_id, direction } });
+      }
+      return queue('createDirectionalSprites', { sheets }, body.directions.length);
     }
     if (path === '/assets/sprite/animation-presets') {
       return json(200, {

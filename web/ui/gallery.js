@@ -15,7 +15,8 @@ export function CandidateGrid({ images, selected, onSelect, disabled, captions, 
     addEventListener('keydown', onKey);
     return () => removeEventListener('keydown', onKey);
   }, [disabled, images.length, onSelect]);
-  return html`<div class="gallery">
+  // a big set (PixelLab's style matching gives up to 64 at small sizes) gets smaller tiles
+  return html`<div class=${`gallery${images.length > 12 ? ' many' : ''}`}>
     ${images.map(
       (src, i) => html`<button
         type="button"

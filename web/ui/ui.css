@@ -20,6 +20,8 @@
 .meter .fill.spend.low { background: var(--bad); }
 .spend { display: grid; gap: 10px; }
 .gallery button.cand { width: 100%; font: inherit; color: inherit; }
+.gallery.many { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; }
+.gallery.many .cand { padding: 3px; }
 .gallery.objects .cand { display: grid; gap: 4px; cursor: default; }
 .gallery.objects input[type='text'] { width: 100%; }
 .queue-plan .tasks td:first-child { width: 24px; }

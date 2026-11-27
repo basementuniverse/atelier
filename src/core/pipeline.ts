@@ -441,6 +441,15 @@ async function importOp(
   if (op.kind === 'clip') {
     return [...warnings, ...(await importClips(project, provider, assetId, op, ok))];
   }
+  if (op.kind === 'upscale') {
+    // Phase 21: kept in sources/ as the larger picture behind the still; nothing in raw/ changes
+    const [r] = await resultsOf(provider, op, ok);
+    if (!r) return [...warnings, 'The upscale came back without an image.'];
+    const png = await asPng(r.png);
+    saveSource(project, assetId, op.id, 'upscaled.png', png);
+    const size = await imageSize(png);
+    return [...warnings, `Upscaled to ${size.width}×${size.height}: ${project.rel(path.join(project.sourcesDir(assetId, op.id), 'upscaled.png'))}. Rotations, 3D models and transfers from that still now start from it.`];
+  }
   if (op.kind === 'motion' && op.video) {
     return [...warnings, ...(await importVideoOp(project, provider, assetId, op, ok))];
   }
@@ -638,7 +647,9 @@ async function importSheetAnimation(project: Project, provider: Provider, assetI
     if (flags?.out_of_frame) warnings.push(`${provider.name} says ${anim} (${label}) leaves the frame.`);
   }
   for (const r of await resultsOf(provider, op, jobs)) {
-    const ours = r.direction ? fromProviderDirection(r.direction, asset.directions) ?? (asset.directions.includes(r.direction) ? r.direction : undefined) : op.target?.direction;
+    // a turned rig's views come back under the view's name (Phase 21)
+    const seen = r.direction ? op.viewOf?.[r.direction] ?? r.direction : undefined;
+    const ours = seen ? fromProviderDirection(seen, asset.directions) ?? (asset.directions.includes(seen) ? seen : undefined) : op.target?.direction;
     if (!ours) {
       warnings.push(`A sheet came back without a direction; skipped.`);
       continue;
@@ -653,7 +664,10 @@ async function importSheetAnimation(project: Project, provider: Provider, assetI
   if (op.fpsFromResult && counts.length) {
     const lengths = jobs.flatMap(j => Number((provider.jobPayload(j) as { duration?: unknown } | undefined)?.duration) || []).sort((a, b) => a - b);
     const length = lengths[Math.floor(lengths.length / 2)];
-    if (length) project.updateAsset(assetId, { animations: { [anim]: { fps: Math.max(1, Math.round(Math.max(...counts) / length)) } } });
+    // a model's sheets (createDirectionalSprites) carry their own fps instead of a length
+    const rates = jobs.flatMap(j => ((provider.jobPayload(j) as { sheets?: { fps?: unknown }[] } | undefined)?.sheets ?? []).map(s => Number(s.fps)).filter(f => f > 0)).sort((a, b) => a - b);
+    const fps = length ? Math.max(1, Math.round(Math.max(...counts) / length)) : rates.length ? Math.round(rates[Math.floor(rates.length / 2)]) : undefined;
+    if (fps) project.updateAsset(assetId, { animations: { [anim]: { fps } } });
   }
   await applyMirror(project, project.asset(assetId), 'raw', anim);
   return warnings;

@@ -10,7 +10,7 @@ import type { ProviderName } from './env.js';
  * art/.atelier/atelier.db (gitignored). Uses node:sqlite, so no native build.
  */
 
-export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers' | 'tileset' | 'skeleton' | 'proxy' | 'depth' | 'reference' | 'model' | 'redraw' | 'motion' | 'body' | 'rig' | 'clip';
+export type JobKind = 'character' | 'animation' | 'image' | 'rotation' | 'edit' | 'remove-background' | 'layers' | 'tileset' | 'skeleton' | 'proxy' | 'depth' | 'reference' | 'model' | 'redraw' | 'motion' | 'body' | 'rig' | 'clip' | 'upscale';
 export type JobStatus = 'pending' | 'done' | 'failed' | 'cancelled';
 
 /** Where a job's images go when it finishes */
@@ -46,6 +46,12 @@ export type PendingOp = {
   target?: JobTarget;
   /** the submit response already carried the cost */
   costRecorded?: boolean;
+  /** Phase 21, a Ludo sheet made from another: how, and the generation it started from */
+  sheetEdit?: { mode: string; of: string };
+  /** Phase 21, Ludo views asked for in place of the directions wanted (a rig turned from facing s): view → provider direction */
+  viewOf?: Record<string, string>;
+  /** Phase 21, upscale_image: the sha256 of the still it enlarges */
+  upscaleOf?: string;
   /** tileset: PixelLab's tileset id (GET /tilesets/{id} holds the tiles) and the terrain names to give them */
   tilesetId?: string;
   terrains?: string[];

@@ -169,6 +169,21 @@ export type LudoStillsRequest = {
 
 export type LudoViewPerspective = 'horizon' | 'low' | 'isometric' | 'high' | 'top';
 
+/** createDirectionalSprites: a rigged model and one animation for it */
+export type LudoSheetsRequest = LudoStillsRequest & {
+  /** a preset from listAnimationPresets, retargeted onto the model */
+  presetId?: string;
+  /** or an animation GLB made for this model (animate3DModel / animate3DModelPreset) */
+  animationUrl?: string;
+  /** the preset played on the other side */
+  mirror?: boolean;
+  /** frames per sheet (4–100; Ludo moves it to fill the grid) */
+  frames?: number;
+  loop?: boolean;
+  /** the longer side of every frame, 32–640 */
+  frameSize?: number;
+};
+
 const KIND_TO_IMAGE_TYPE: Record<NonNullable<ImageRequest['kind']>, string> = {
   sprite: 'sprite',
   icon: 'item-icon',
@@ -187,19 +202,75 @@ const halfSeconds = (from: number, to: number) => Array.from({ length: Math.roun
 
 /**
  * The lengths (s) each of Ludo's animation models draws. Seen live (QA 7.1):
- * hydra refuses 2 with "Valid durations: 3, 3.5, 4, 4.5, 5"; forge takes 1–5.
+ * hydra refuses 2 with "Valid durations: 3, 3.5, 4, 4.5, 5"; forge (now ignis) takes 1–5.
  */
 export const LUDO_DURATIONS: Record<string, number[]> = {
+  ignis: halfSeconds(1, 5),
+  'ignis-pixel': halfSeconds(1, 5),
   forge: halfSeconds(1, 5),
   'forge-pixel': halfSeconds(1, 5),
   hydra: halfSeconds(3, 5),
+  'hydra-plus': halfSeconds(3, 5),
 };
 
-/** The model a transfer-motion request goes to: forge for presets, hydra for a video of your own, forge-pixel for pixel art */
+/**
+ * Credits per second of video (griffin-hd is a flat 10), from GET /pricing.
+ * Ludo's spec (27 Nov 2026): forge and forge-pixel are "LEGACY - scheduled
+ * for removal", replaced by ignis and ignis-pixel at the same rate; old names
+ * still work while Ludo keeps them.
+ */
+export const LUDO_MODEL_RATE: Record<string, number> = { ignis: 1.5, 'ignis-pixel': 1.5, forge: 1.5, 'forge-pixel': 1.5, hydra: 3, 'hydra-plus': 4 };
+
+/** The model a transfer-motion request goes to: ignis for presets, hydra for a video of your own, ignis-pixel for pixel art */
 export function ludoTransferModel(req: Pick<TransferMotionRequest, 'model' | 'pixel' | 'video'>): string {
-  // forge is the model tuned for presets; it often fails to follow a video of your own
-  return req.model ?? (req.pixel ? 'forge-pixel' : req.video ? 'hydra' : 'forge');
+  // ignis takes the presets only and fails on a reference video (Ludo's spec); hydra follows footage
+  return req.model ?? (req.pixel ? 'ignis-pixel' : req.video ? 'hydra' : 'ignis');
 }
+
+/** Ways to change a sheet Ludo made (Phase 21): editSpritesheet's modes, adjustSpritesheet ('adjust', free) and rotateSpritesheet ('rotate') */
+export type LudoSheetEdit =
+  | { mode: 'prompt'; prompt: string; images?: Buffer[]; model?: string; duration?: number }
+  | { mode: 'outpaint'; prompt?: string }
+  | { mode: 'fix_loop' | 'improve' }
+  | { mode: 'adjust'; frameSize?: number; crop?: boolean }
+  | { mode: 'rotate'; image: Buffer; finalImage?: Buffer; prompt?: string; model?: 'hydra' | 'hydra-plus'; duration?: number };
+
+export type LudoSheetRequest = LudoSheetEdit & {
+  /** the spritesheet_url Ludo returned (accepted for 7 days) */
+  sheetUrl: string;
+  frames?: number;
+  loop?: boolean;
+};
+
+/**
+ * What a sheet edit costs, in credits (GET /pricing and the spec, 27 Nov
+ * 2026): adjust is free; outpaint, fix_loop and improve 1 credit a second of
+ * the source's video; a prompt edit the model's rate for the length asked
+ * (griffin-hd a flat 10); a new view hydra's 3 (hydra-plus 4) a second, for at
+ * least 3 s.
+ */
+export function sheetEditCredits(req: LudoSheetEdit, sourceSeconds: number): number {
+  const s = Math.max(0, sourceSeconds);
+  switch (req.mode) {
+    case 'adjust':
+      return 0;
+    case 'outpaint':
+    case 'fix_loop':
+    case 'improve':
+      return Math.round(s * 10) / 10;
+    case 'prompt': {
+      const model = req.model ?? 'hydra';
+      if (model === 'griffin-hd') return 10;
+      return Math.round((LUDO_MODEL_RATE[model] ?? 3) * (req.duration ?? Math.max(model.startsWith('hydra') ? 3 : 1, s)) * 10) / 10;
+    }
+    case 'rotate':
+      return Math.round((LUDO_MODEL_RATE[req.model ?? 'hydra'] ?? 3) * Math.max(3, req.duration ?? s) * 10) / 10;
+  }
+}
+
+/** upscaleImage: 0.5 credits; a sheet from a rigged model, 1 credit a direction */
+export const LUDO_UPSCALE_CREDITS = 0.5;
+export const LUDO_SHEET_CREDITS = 1;
 
 /** The valid length nearest to `seconds` for a model (half seconds 1–5 for one not in the table) */
 export function nearestDuration(durations: number[], seconds: number): number {
@@ -366,11 +437,17 @@ export class LudoClient implements Provider {
   async resultImages(payload: unknown): Promise<ResultImage[]> {
     const out: ResultImage[] = [];
     const stills = (payload as Record<string, unknown> | null)?.images;
-    const items = Array.isArray(payload) ? payload : Array.isArray(stills) ? stills : [payload];
+    // createDirectionalSprites (Phase 21): { sheets: [{ direction, spritesheet_url, … }] }
+    const sheets = (payload as Record<string, unknown> | null)?.sheets;
+    const items = Array.isArray(payload) ? payload : Array.isArray(stills) ? stills : Array.isArray(sheets) ? sheets : [payload];
     for (const item of items as Record<string, unknown>[]) {
       if (!item || typeof item !== 'object') continue;
       if (typeof item.spritesheet_url === 'string') {
-        out.push({ png: await download(item.spritesheet_url, this.fetchImpl, this.retryDelays), sheet: sheetLayout(item) });
+        out.push({
+          png: await download(item.spritesheet_url, this.fetchImpl, this.retryDelays),
+          sheet: sheetLayout(item),
+          direction: typeof item.direction === 'string' ? DIRECTION_ORDER.find(d => LUDO_VIEW[d] === item.direction) : undefined,
+        });
       } else if (typeof item.url === 'string') {
         const rotation = typeof item.camera_rotation === 'number' ? item.camera_rotation : undefined;
         out.push({
@@ -537,6 +614,71 @@ export class LudoClient implements Provider {
     return this.post('/assets/sprite/directional-stills', LudoClient.stillsBody(req));
   }
 
+  /** Body for createDirectionalSprites (exported for tests) */
+  static sheetsBody(req: LudoSheetsRequest): Record<string, unknown> {
+    return stripUndefined({
+      ...LudoClient.stillsBody(req),
+      preset_id: req.presetId,
+      animation_url: req.animationUrl,
+      mirror: req.mirror,
+      num_frames: req.frames,
+      loop: req.loop,
+      target_frame_size: req.frameSize,
+      keep_horizontal_travel: false,
+    });
+  }
+
+  /**
+   * createDirectionalSprites (Phase 21): a rigged model's animation (a preset
+   * retargeted onto it, or an animation made for it) rendered into one sheet
+   * per direction, together, on one floor and scale, in a style. 1 credit a
+   * direction.
+   */
+  async directionalSheets(req: LudoSheetsRequest): Promise<Submitted> {
+    return this.post('/assets/sprite/directional', LudoClient.sheetsBody(req));
+  }
+
+  /** Body for editSpritesheet, adjustSpritesheet or rotateSpritesheet (exported for tests) */
+  static sheetEditBody(req: LudoSheetRequest): { endpoint: string; body: Record<string, unknown> } {
+    const frames = req.frames ? LUDO_FRAMES.find(f => f >= req.frames!) ?? 64 : undefined;
+    const common = { spritesheet_url: req.sheetUrl, frames, loop: req.loop };
+    switch (req.mode) {
+      case 'adjust':
+        return { endpoint: '/assets/sprite/adjust', body: stripUndefined({ ...common, frame_size: req.frameSize, crop: req.crop }) };
+      case 'rotate':
+        // the image is the first frame but True Size isn't on offer here: the largest frames, whole, fitted like a transfer's
+        return {
+          endpoint: '/assets/sprite/rotate-spritesheet',
+          body: stripUndefined({ ...common, image: dataUrl(req.image), final_image: req.finalImage ? dataUrl(req.finalImage) : undefined, prompt: req.prompt, model: req.model, duration: req.duration, crop: false, frame_size: 0 }),
+        };
+      case 'prompt':
+        return {
+          endpoint: '/assets/sprite/edit',
+          body: stripUndefined({ ...common, edit_mode: 'prompt', prompt: req.prompt, images: req.images?.length ? req.images.slice(0, 5).map(dataUrl) : undefined, model: req.model, duration: req.duration }),
+        };
+      case 'outpaint':
+        return { endpoint: '/assets/sprite/edit', body: stripUndefined({ ...common, edit_mode: 'outpaint', prompt: req.prompt }) };
+      default:
+        return { endpoint: '/assets/sprite/edit', body: stripUndefined({ ...common, edit_mode: req.mode }) };
+    }
+  }
+
+  /**
+   * Phase 21: a sheet Ludo made in the last 7 days, changed: re-prompted,
+   * outpainted, its loop fixed or its detail improved (editSpritesheet), cut
+   * again with other settings for free (adjustSpritesheet), or the same motion
+   * drawn from another view (rotateSpritesheet). Every one returns a new sheet.
+   */
+  editSheet(req: LudoSheetRequest, direction?: string): Promise<Submitted> {
+    const { endpoint, body } = LudoClient.sheetEditBody(req);
+    return this.post(endpoint, body, direction);
+  }
+
+  /** upscaleImage (Phase 21): the same picture at up to 4× (about 3.1 MP at most); the source must be under 3 MP and 2048 px. 0.5 credits */
+  upscale(image: Buffer): Promise<Submitted> {
+    return this.post('/assets/image/upscale', { image: dataUrl(image) });
+  }
+
   /** previewDirectionalSprites: free and synchronous; a newer preview cancels an older one (HTTP 204) */
   async directionalPreview(req: LudoStillsRequest & { size?: number }): Promise<{ direction?: string; urls: string[]; raw: unknown }[]> {
     const raw = (await this.request('POST', '/assets/sprite/directional-preview', {
@@ -583,7 +725,7 @@ export class LudoClient implements Provider {
       crop: false,
       frame_size: -9,
       frames,
-      model: style.animateModel ?? (req.pixel ? 'forge-pixel' : 'forge'),
+      model: style.animateModel ?? (req.pixel ? 'ignis-pixel' : 'ignis'),
       duration: style.animateDuration,
       image_type: 'sprite',
     });

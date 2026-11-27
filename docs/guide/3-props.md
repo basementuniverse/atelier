@@ -29,6 +29,8 @@ Why this order works:
 3. **Variations make outliers cheap to skip.** Claude can compare each candidate with the anchor before promoting one.
 4. **Group the sizes.** Small pickups, furniture and large set pieces each get one canvas size, so their scale stays believable next to each other.
 
+**Props in a character's style (pixel art):** "draw `**<barrel>**` in `**<hero>**`'s style" runs `generate_variations { styleFrom: 'hero' }`. PixelLab gets `hero`'s stills, cropped or padded to the prop's canvas at their own pixel size, and draws as many candidates as that size allows, all at the canvas's size: seen live, 36 barrels at 40 px for 15 generations, in the dwarf's palette and outline. `n` doesn't apply. On Ludo or OpenAI, `styleFrom` sends the stills as style references instead. `styleFrom: 'hero/stand/w'` names one still.
+
 Then `export_project` exports every asset at once and writes `exports/content.json` with all their content items. Add `onlyApproved: true` to include only approved assets.
 
 **Describing a set:** keep each description in the same form, e.g. "a **<object>** made of **<material>**, **<colour>**, **<one detail>**". Leave the style out, since the style guide adds it.

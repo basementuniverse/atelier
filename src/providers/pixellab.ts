@@ -93,10 +93,45 @@ export type CharacterRequest = {
   reference?: Buffer;
   /** pro mode: an image whose art style to match (/create-character-pro) */
   styleImage?: Buffer;
+  /**
+   * Phase 21: one of the account's 8-direction characters whose style to draw
+   * in, every direction guided by its own (/create-character-pro,
+   * style_character_id). Always pro. Its image_size must cover that
+   * character's content, or the job fails (for free) asking for more.
+   */
+  styleCharacterId?: string;
 };
+
+/** /generate-with-style-v2 (Phase 21): new images in the style of 1–4 pictures, at their size */
+export type StyleImagesRequest = {
+  prompt: string;
+  /** the pictures whose style to copy; the output is square, as wide as the largest of them is long */
+  styleImages: Buffer[];
+  styleDescription?: string;
+  palette?: string[];
+  seed?: number;
+  transparent?: boolean;
+};
+
+/**
+ * How many images /generate-with-style-v2 returns for an output side (its
+ * documented table; seen live: 80 px gave 9).
+ */
+export function styleImageCount(side: number): number {
+  if (side <= 32) return 64;
+  if (side <= 35) return 49;
+  if (side <= 41) return 36;
+  if (side <= 50) return 25;
+  if (side <= 64) return 16;
+  if (side <= 84) return 9;
+  if (side <= 85) return 16;
+  if (side <= 170) return 4;
+  return 1;
+}
 
 /** Which endpoint a character request goes to */
 export function characterEndpoint(req: CharacterRequest): string {
+  if (req.styleCharacterId) return '/create-character-pro';
   if (req.mode === 'pro' && (req.reference || req.styleImage)) return '/create-character-pro';
   if (req.reference) return '/create-character-v3';
   return `/create-character-with-${req.directions}-directions`;
@@ -475,6 +510,7 @@ export class PixelLabClient implements Provider {
       method: req.reference ? 'create_from_concept' : 'create_with_style',
       concept_image: req.reference ? b64(await fitWithin(req.reference, 1024)) : undefined,
       reference_image: req.styleImage ? b64(await fitWithin(req.styleImage, 168)) : undefined,
+      style_character_id: req.styleCharacterId,
       view: req.view,
       template_id: req.templateId,
       seed: req.seed,
@@ -486,6 +522,29 @@ export class PixelLabClient implements Provider {
     const endpoint = characterEndpoint(req);
     if (endpoint.startsWith('/create-character-with-')) return this.post(endpoint, PixelLabClient.characterBody(req));
     return this.post(endpoint, await PixelLabClient.referenceCharacterBody(req));
+  }
+
+  /** Body for /generate-with-style-v2 (exported for tests) */
+  static async styleImagesBody(req: StyleImagesRequest): Promise<Record<string, unknown>> {
+    return stripUndefined({
+      description: req.prompt,
+      style_images: await Promise.all(req.styleImages.slice(0, 4).map(async buf => ({ image: b64(buf), ...(await imageSize(buf)) }))),
+      style_description: req.styleDescription,
+      seed: req.seed,
+      no_background: req.transparent ?? true,
+      target_palette: req.palette?.length ? { colors: req.palette.slice(0, 256) } : undefined,
+    });
+  }
+
+  /**
+   * POST /generate-with-style-v2 (Phase 21, background job): new images in
+   * the style of the pictures given, square and as wide as the largest of them
+   * is long, as many as that size allows (styleImageCount). Seen live: an 80 px
+   * still gave nine 80×80 images for 15 generations.
+   */
+  async generateWithStyle(req: StyleImagesRequest): Promise<Submitted> {
+    if (!req.styleImages.length) throw new Error('generate-with-style-v2 needs at least one style image');
+    return this.post('/generate-with-style-v2', await PixelLabClient.styleImagesBody(req));
   }
 
   static animateBody(req: AnimateRequest): Record<string, unknown> {
@@ -664,7 +723,8 @@ export class PixelLabClient implements Provider {
 
   async resultImages(payload: unknown): Promise<ResultImage[]> {
     const out: ResultImage[] = [];
-    for (const img of collectImages(payload)) {
+    // seen live (Phase 21): pro jobs send each image again as quantized_images, the same pixels
+    for (const img of collectImages(payload).filter(i => !i.path.startsWith('quantized_images'))) {
       out.push({ png: await this.materialise(img), direction: matchDirection(img.key) ?? matchDirection(img.path) });
     }
     return out;

@@ -156,6 +156,9 @@ describe('MCP server', () => {
         'generate_pose',
         // Phase 19
         'model_hold',
+        // Phase 21
+        'animate_edit',
+        'upscale_image',
         // Phase 9
         'rig_model',
         'model_clip',

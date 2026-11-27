@@ -98,6 +98,7 @@ Rotations, animations and edits work from frames you already have, which already
 - **Keep the list short.** One or two images that show the look clearly work best. PixelLab and Ludo use only the first.
 - **Skip them for one call:** "…without the style references" (`styleReferences: []`).
 - **Use other images for one call:** for example, the barrel you just approved: `styleReferences: ["art/assets/barrel/frames/stand/default/0001.png"]`.
+- **Match another asset:** `styleFrom: '<asset>'` on `generate_character`, `generate_image` and `generate_variations` draws in that asset's style. On PixelLab it's a stronger tool than a style image: a character's every direction follows the style character's ([page 2](2-characters.md#recipe-a-cast-in-one-style-pixellab)), and a still comes back as many candidates at the canvas's size ([page 3](3-props.md#recipe-a-matching-set-of-props)). Elsewhere, the asset's stills become the style references.
 - **Remove an image from `references`** if you only want to keep it as inspiration. A file in `art/style/refs/` that isn't listed is never sent.
 
 ### Every way an image can guide generation

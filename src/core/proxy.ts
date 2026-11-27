@@ -70,6 +70,17 @@ export type ProxyOptions = {
 export const sha256 = (buf: Buffer) => crypto.createHash('sha256').update(buf).digest('hex');
 const asPng = (buf: Buffer) => sharp(buf).png().toBuffer();
 
+/** Phase 21: the upscale (upscale_image) of exactly these bytes, if one was made, kept in its sources/ */
+export function upscaledOf(project: Project, asset: AssetRecord, still: Buffer): Buffer | undefined {
+  const hash = sha256(still);
+  for (const row of project.db().jobs({ assetId: asset.id, status: 'done' })) {
+    if (row.op.kind !== 'upscale' || row.op.upscaleOf !== hash) continue;
+    const file = path.join(project.sourcesDir(asset.id, row.id), 'upscaled.png');
+    if (fs.existsSync(file)) return fs.readFileSync(file);
+  }
+  return undefined;
+}
+
 /** The provider's image behind a raw still: the one that fits to exactly those pixels */
 async function originalOf(project: Project, asset: AssetRecord, still: Buffer): Promise<Buffer | undefined> {
   for (const row of project.db().jobs({ assetId: asset.id, status: 'done' })) {
@@ -95,8 +106,10 @@ export async function largestSource(project: Project, asset: AssetRecord, still:
   if (Math.max(size.width, size.height) >= GOOD_SOURCE_SIZE) return asPng(still);
   const original = await originalOf(project, asset, still);
   if (original) return asPng(original);
+  const upscaled = upscaledOf(project, asset, still);
+  if (upscaled) return asPng(upscaled);
   if (Math.max(size.width, size.height) < SMALL_SOURCE_SIZE) {
-    warnings.push(`Working from a ${size.width}×${size.height} still, which is small for this. ${advice}`);
+    warnings.push(`Working from a ${size.width}×${size.height} still, which is small for this. ${advice} (upscale_image makes a larger one for 0.5 credits.)`);
   }
   return asPng(still);
 }
