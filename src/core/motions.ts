@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { NeedsConfirmation } from './confirm.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { dirSetting, xdgDir } from './env.js';
@@ -556,7 +557,7 @@ export function checkSeam(motion: Motion, opts: { paid: boolean; accept?: boolea
     r.steps > SEAM_WARN_STEPS
       ? `"${motion.id}" jumps at its loop seam: ${describeSeam(r)}. motion_edit { cycle: true } keeps one whole cycle and spreads what's left of the seam across it.`
       : `"${motion.id}" loops cleanly but skips part of a stride: ${stride!.why}. motion_edit { cycle: true } keeps one whole cycle.`;
-  if (opts.paid && !opts.accept) throw new Error(`${message} Nothing was sent; pass acceptSeam: true to use it as it is.`);
+  if (opts.paid && !opts.accept) throw new NeedsConfirmation(message, 'acceptSeam', `${message}\n\nSend it to the provider as it is anyway?`, 'Nothing was sent; pass acceptSeam: true to use it as it is.');
   return message;
 }
 

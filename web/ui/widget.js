@@ -13,10 +13,20 @@ import { QueuePlan } from './queue.js';
 import { BalanceList, SpendMeters } from './meters.js';
 import { ExportPlayer } from './export-player.js';
 import { ObjectPicker } from './objects.js';
+import { MaskEditor } from './mask.js';
+import { PoseEditor } from './pose.js';
+import { MarkupEditor } from './marks.js';
 
 // sizes are reported by reportSize below, not the SDK's autoResize: that waits on
 // requestAnimationFrame, which a host's sandboxed frame may not run until it's on screen
-const app = new App({ name: 'atelier-widget', version: '1' }, {}, { autoResize: false });
+// it can be shown in full screen (Phase 20), where the host offers it: the painters want the room
+const app = new App({ name: 'atelier-widget', version: '1' }, { availableDisplayModes: ['inline', 'fullscreen'] }, { autoResize: false });
+
+/** What the host has said about where the widget is shown (display mode, theme), kept outside the tree like the result */
+let hostContext = {};
+const contextListeners = new Set();
+/** Measure again (set by reportSize once connected) */
+let remeasure = () => {};
 
 /** Tell the host how tall the widget is, whenever that changes */
 function reportSize() {
@@ -24,6 +34,8 @@ function reportSize() {
   let timer;
   const measure = () => {
     timer = undefined;
+    // in full screen the host sizes the frame; the widget scrolls inside it
+    if (hostContext.displayMode === 'fullscreen') return;
     const el = document.documentElement;
     const before = el.style.height;
     el.style.height = 'max-content';
@@ -36,6 +48,7 @@ function reportSize() {
     app.sendSizeChanged({ height }).catch(() => {});
   };
   const schedule = () => (timer ??= setTimeout(measure, 30));
+  remeasure = () => ((last = 0), schedule());
   const observer = new ResizeObserver(schedule);
   observer.observe(document.documentElement);
   observer.observe(document.body);
@@ -91,6 +104,11 @@ function openLink(url) {
 
 function applyContext(ctx) {
   if (!ctx) return;
+  const before = hostContext.displayMode;
+  hostContext = { ...hostContext, ...ctx };
+  document.documentElement.classList.toggle('fullscreen', hostContext.displayMode === 'fullscreen');
+  if (before !== hostContext.displayMode) remeasure();
+  for (const f of contextListeners) f(hostContext);
   if (ctx.theme) applyDocumentTheme(ctx.theme);
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
   if (ctx.styles?.css?.fonts) applyHostFonts(ctx.styles.css.fonts);
@@ -138,13 +156,53 @@ function Failed({ error, pictures = [] }) {
   </div>`;
 }
 
-function Header({ title, sub, webUrl, label = 'Open in the web app' }) {
+function useHostContext() {
+  const [ctx, setCtx] = useState(hostContext);
+  useEffect(() => {
+    contextListeners.add(setCtx);
+    setCtx(hostContext);
+    return () => contextListeners.delete(setCtx);
+  }, []);
+  return ctx;
+}
+
+/**
+ * Full screen and back, where the host offers it (Claude shows full screen in its side panel).
+ * `invite` is the editors' bigger button while the widget is still inline.
+ */
+function FullscreenButton({ invite }) {
+  const ctx = useHostContext();
+  const [error, setError] = useState();
+  if (!(ctx.availableDisplayModes ?? []).includes('fullscreen')) return null;
+  const full = ctx.displayMode === 'fullscreen';
+  if (invite && full) return null;
+  const toggle = async () => {
+    setError(undefined);
+    try {
+      const r = await app.requestDisplayMode({ mode: full ? 'inline' : 'fullscreen' });
+      applyContext({ displayMode: r.mode });
+      if (!full && r.mode !== 'fullscreen') setError("The app didn't open it in full screen.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return html`<span class="row">
+    <button type="button" class=${invite ? 'primary' : 'link'} onClick=${toggle} title=${full ? 'Back into the conversation' : 'Open this in full screen'}>${full ? 'Exit full screen' : invite ?? 'Full screen'}</button>
+    ${error && html`<span class="warn-text">${error}</span>`}
+  </span>`;
+}
+
+function Header({ title, sub, webUrl, label = 'Open in the web app', extra }) {
   return html`<div class="w-head">
     <div>
       <strong>${title}</strong>
       ${sub && html`<span class="muted"> · ${sub}</span>`}
     </div>
-    ${webUrl && html`<button type="button" class="link" onClick=${() => openLink(webUrl)}>${label}</button>`}
+    <div class="w-tools">
+      ${extra}
+      ${webUrl && html`<button type="button" class="link" onClick=${() => openLink(webUrl)}>${label}</button>`}
+      <${FullscreenButton} />
+    </div>
   </div>`;
 }
 
@@ -316,7 +374,7 @@ function BalanceView({ s }) {
     }
   };
   return html`<div class="stack">
-    <div class="w-head"><strong>Provider balances</strong><button type="button" disabled=${busy} onClick=${refresh}>Refresh</button></div>
+    <${Header} title="Provider balances" extra=${html`<button type="button" disabled=${busy} onClick=${refresh}>Refresh</button>`} />
     <${BalanceList} list=${list} />
   </div>`;
 }
@@ -332,7 +390,211 @@ function ExportView({ s, pictures }) {
   </div>`;
 }
 
-const VIEWS = { frames: FramesView, picker: PickerView, review: ReviewView, queue: QueueView, objects: ObjectsView, spend: SpendView, balance: BalanceView, export: ExportView };
+// -----------------------------------------------------------------------------
+// Side-panel views (Phase 20): painting, posing and pointing, answered here
+// -----------------------------------------------------------------------------
+
+/** A human request as its editor needs it (ui_request), and whether it's still open */
+function useRequest(id) {
+  const req = useAsync(() => call('ui_request', { id }).then(r => r.structuredContent), [id]);
+  const r = req.data;
+  const stale = r && r.status !== 'pending' ? (r.status === 'done' ? 'Already answered.' : 'This request was cancelled.') : undefined;
+  return { ...req, stale };
+}
+
+/** Say something to Claude only as context: for a result that needs no reply */
+async function noteForClaude(context) {
+  try {
+    await app.updateModelContext({ content: [{ type: 'text', text: context }] });
+  } catch {
+    // not every host keeps widget context
+  }
+}
+
+const Focus = ({ text }) => text && html`<p class="focus">${text}</p>`;
+
+function MaskView({ s, pictures }) {
+  const req = useRequest(s.requestId);
+  const [done, setDone] = useState();
+  const r = req.data;
+  const submit = async ({ mask, note }) => {
+    const m = (await call('ui_request_submit', { id: s.requestId, result: { mask, note } })).structuredContent.result;
+    const share = `${Math.round(m.coverage * 100)}% painted`;
+    setDone(`Saved ${m.mask} (${share}).`);
+    await tellClaude(
+      `I painted the area to change on ${s.assetId} (${s.at})${note ? `: ${note}` : '.'}`,
+      `Request ${s.requestId} done: the mask is ${m.mask} (${share}; white = change). Pass it to edit_image as mask.`
+    );
+  };
+  const cancel = async () => {
+    await call('ui_request_submit', { id: s.requestId, cancel: true });
+    setDone('Cancelled: told Claude.');
+    await tellClaude(`I cancelled the mask for ${s.assetId}.`);
+  };
+  return html`<div class="stack">
+    <${Header} title=${`Paint a mask on ${s.assetId}`} sub=${s.at} webUrl=${s.webUrl} />
+    <${Focus} text=${s.focus} />
+    ${req.stale && html`<${Superseded} why=${req.stale} />`}
+    ${!req.stale && !done && html`<div class="row"><${FullscreenButton} invite="Paint in full screen" /></div>`}
+    ${req.loading && html`<${Loading} what="Loading the frame" />`}
+    ${req.error && html`<${Failed} error=${req.error} pictures=${pictures} />`}
+    ${r &&
+    !done &&
+    html`<${MaskEditor}
+      image=${r.image}
+      width=${r.payload.width}
+      height=${r.payload.height}
+      label=${s.at}
+      mask=${r.mask}
+      disabled=${!!req.stale}
+      onSubmit=${submit}
+      onCancel=${cancel}
+      maxZoomWidth=${420}
+    />`}
+    ${done && html`<p class="ok-box">${done}</p>`}
+  </div>`;
+}
+
+function PoseView({ s, pictures }) {
+  const req = useRequest(s.requestId);
+  const [done, setDone] = useState();
+  const [error, setError] = useState();
+  const r = req.data;
+  const save = async ({ poses, note }) => {
+    const out = (await call('ui_request_submit', { id: s.requestId, result: { poses, note } })).structuredContent.result;
+    setDone(`Saved the poses${out.changed.length ? ` (changed: ${out.changed.join(', ')})` : ''}.`);
+    await tellClaude(
+      `I placed the joints of ${s.assetId}${out.changed.length ? `, changing ${out.changed.join(', ')}` : ''}${note ? `: ${note}` : '.'}`,
+      `Request ${s.requestId} done: rest poses saved for ${out.saved.join(', ') || 'no direction'}${out.changed.length ? ` (${out.changed.join(', ')} moved by hand, source "human"; the rest as they were)` : ' (none moved)'}.${out.redraw.length ? ` Frames drawn from the old joints: ${out.redraw.join(', ')}; redraw them with animate_from_skeleton if the change matters.` : ''}`
+    );
+  };
+  const cancel = async () => {
+    setError(undefined);
+    try {
+      await call('ui_request_submit', { id: s.requestId, cancel: true });
+      setDone('Cancelled: told Claude.');
+      await tellClaude(`I cancelled placing the joints of ${s.assetId}.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return html`<div class="stack">
+    <${Header} title=${`Place the joints of ${s.assetId}`} webUrl=${s.webUrl} />
+    <${Focus} text=${s.focus} />
+    ${req.stale && html`<${Superseded} why=${req.stale} />`}
+    ${!req.stale && !done && html`<div class="row"><${FullscreenButton} invite="Pose in full screen" /></div>`}
+    ${req.loading && html`<${Loading} what="Loading the stills" />`}
+    ${req.error && html`<${Failed} error=${req.error} pictures=${pictures} />`}
+    ${r &&
+    !done &&
+    html`<${PoseEditor}
+      starts=${r.payload.poses}
+      stills=${r.stills}
+      motions=${r.motions}
+      initialMotion=${r.payload.motion}
+      disabled=${!!req.stale}
+      preview=${body => call('ui_pose_preview', { id: s.requestId, ...body }).then(x => x.structuredContent)}
+      save=${save}
+      cancel=${cancel}
+      maxZoomWidth=${hostContext.displayMode === 'fullscreen' ? 640 : 360}
+    />`}
+    ${error && html`<p class="error-box">${error}</p>`}
+    ${done && html`<p class="ok-box">${done}</p>`}
+  </div>`;
+}
+
+const markLine = m => `${m.id}. ${m.at} (${m.type === 'stroke' ? 'arrow' : m.type}): ${m.note || '(no note)'}`;
+
+function AnnotateView({ s, pictures }) {
+  const state = useAsync(() => call('ui_state', { requestId: s.requestId, assetId: s.assetId }).then(r => r.structuredContent), [s.requestId]);
+  const frames = useAsync(() => loadFrames({ assetId: s.assetId, stage: s.stage }), [s.assetId, s.stage]);
+  const [marks, setMarks] = useState([]);
+  const [note, setNote] = useState('');
+  const [done, setDone] = useState();
+  const [error, setError] = useState();
+  const [busy, setBusy] = useState(false);
+  const stale = state.data?.superseded;
+  const send = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      if (!marks.length && !note.trim()) throw new Error('Point at something, or write a note');
+      await call('ui_request_submit', { id: s.requestId, result: { annotations: marks, note: note || undefined } });
+      setDone(`Sent ${marks.length} mark(s).`);
+      await tellClaude(
+        [`I marked ${marks.length} thing(s) on ${s.assetId}${note ? `: ${note}` : '.'}`, ...marks.map(markLine)].join('\n'),
+        `Request ${s.requestId} done. Positions are in the ${s.stage === 'raw' ? 'raw' : 'normalised'} frames' pixels; call job_wait with id "${s.requestId}" to see the marks drawn on their frames.`
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return html`<div class="stack">
+    <${Header} title=${`Point it out on ${s.assetId}`} sub=${s.stage === 'raw' ? 'raw frames' : 'normalised frames'} webUrl=${s.webUrl} />
+    <${Focus} text=${s.question} />
+    ${stale && html`<${Superseded} why=${stale} />`}
+    ${!stale && !done && html`<div class="row"><${FullscreenButton} invite="Mark in full screen" /></div>`}
+    ${frames.loading && html`<${Loading} what="Loading frames" />`}
+    ${frames.error && html`<${Failed} error=${frames.error} pictures=${pictures} />`}
+    ${frames.data && html`<${MarkupEditor} frames=${frames.data.frames} start=${s.start} marks=${marks} onChange=${stale || done ? undefined : setMarks} pixel=${frames.data.meta.pixel} maxZoomWidth=${hostContext.displayMode === 'fullscreen' ? 560 : 360} />`}
+    ${!stale &&
+    !done &&
+    html`<label>Note for Claude (optional)<textarea value=${note} onInput=${e => setNote(e.target.value)} placeholder="anything the marks don't say" /></label>
+      <div class="row">
+        <button type="button" class="primary" disabled=${busy} onClick=${send}>Send ${marks.length || ''} mark${marks.length === 1 ? '' : 's'}</button>
+        <button type="button" class="danger" disabled=${busy} onClick=${async () => {
+          try {
+            await call('ui_request_submit', { id: s.requestId, cancel: true });
+            setDone('Cancelled: told Claude.');
+            await tellClaude(`I cancelled pointing things out on ${s.assetId}.`);
+          } catch (e) {
+            setError(e instanceof Error ? e.message : String(e));
+          }
+        }}>Cancel</button>
+      </div>`}
+    ${error && html`<p class="error-box">${error}</p>`}
+    ${done && html`<p class="ok-box">${done}</p>`}
+  </div>`;
+}
+
+function LookView({ s, pictures }) {
+  const state = useAsync(() => call('ui_state', { requestId: s.requestId, assetId: s.assetId }).then(r => r.structuredContent), [s.requestId]);
+  const frames = useAsync(() => loadFrames({ assetId: s.assetId, stage: s.stage }), [s.assetId, s.stage]);
+  const [note, setNote] = useState('');
+  const [done, setDone] = useState();
+  const [error, setError] = useState();
+  const first = s.annotations[0]?.at.split('/');
+  const closed = state.data?.superseded;
+  const seen = async () => {
+    setError(undefined);
+    try {
+      await call('ui_request_submit', { id: s.requestId, result: { note: note || undefined } });
+      setDone(note ? 'Sent your note.' : 'Closed.');
+      // a note is worth a reply; "seen" alone isn't, so it only goes into Claude's context
+      if (note.trim()) await tellClaude(`About your marks on ${s.assetId}: ${note}`, `Look request ${s.requestId} closed with a note.`);
+      else await noteForClaude(`The user looked at your marks on ${s.assetId} (request ${s.requestId}) and closed them.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return html`<div class="stack">
+    <${Header} title=${`Look at ${s.assetId}`} sub=${`${s.annotations.length} mark(s)`} webUrl=${s.webUrl} />
+    <${Focus} text=${s.message} />
+    ${frames.loading && html`<${Loading} what="Loading frames" />`}
+    ${frames.error && html`<${Failed} error=${frames.error} pictures=${pictures} />`}
+    ${frames.data && html`<${MarkupEditor} frames=${frames.data.frames} start=${first && { animation: first[0], direction: first[1], frame: Number(first[2]) }} marks=${s.annotations} pixel=${frames.data.meta.pixel} maxZoomWidth=${hostContext.displayMode === 'fullscreen' ? 560 : 360} />`}
+    ${!closed &&
+    !done &&
+    html`<label>Reply (optional)<textarea value=${note} onInput=${e => setNote(e.target.value)} placeholder="e.g. 2 is fine, fix 1 and 3" /></label>
+      <div class="row"><button type="button" class="primary" onClick=${seen}>${note.trim() ? 'Send reply' : 'Got it'}</button></div>`}
+    ${error && html`<p class="error-box">${error}</p>`}
+    ${done && html`<p class="ok-box">${done}</p>`}
+  </div>`;
+}
+
+const VIEWS = { frames: FramesView, picker: PickerView, review: ReviewView, queue: QueueView, objects: ObjectsView, spend: SpendView, balance: BalanceView, export: ExportView, mask: MaskView, pose: PoseView, annotate: AnnotateView, look: LookView };
 
 /** The latest tool result: it can arrive before Preact has run Root's effects, so it's kept here */
 let latest;

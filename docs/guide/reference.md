@@ -17,7 +17,9 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `web_app` | Starts the web app and returns its URL | |
 | resource `atelier://playbook` | `docs/playbook.md`: what the live runs taught. Claude reads it at the start of a session | |
 
-**Widgets** ([page 14](14-widgets.md)): where the client renders them (Claude Desktop's chat), `contact_sheet`, `normalise_frames`, `preview_gif`, `qa_report`, `generate_variations`, `human_pick`, `human_review`, `extract_objects { dryRun }`, `task_list`, `usage_report`, `usage_balance` and `export_asset` also show an interactive view in the conversation. The `ui_*` tools (`ui_frames`, `ui_candidates`, `ui_state`, `ui_request_submit`, `ui_tasks_select`, `ui_objects`, `ui_export_preview`) are for those views only: they're hidden from Claude.
+**Widgets** ([page 14](14-widgets.md)): where the client renders them (Claude Desktop's chat), `contact_sheet`, `normalise_frames`, `preview_gif`, `qa_report`, `generate_variations`, `human_pick`, `human_review`, `human_mask`, `human_pose`, `human_annotate`, `annotate_frames`, `extract_objects { dryRun }`, `task_list`, `usage_report`, `usage_balance` and `export_asset` also show an interactive view in the conversation, with a Full screen link where the client offers it. The `ui_*` tools (`ui_frames`, `ui_candidates`, `ui_state`, `ui_request`, `ui_request_submit`, `ui_pose_preview`, `ui_tasks_select`, `ui_objects`, `ui_export_preview`) are for those views only: they're hidden from Claude.
+
+**Questions** ([page 14](14-widgets.md#questions-from-atelier)): where the client supports elicitation, `task_list` at the start of a run with no budget asks yours (once a session), and `animate_transfer_motion`, `animate_from_skeleton` and `animate_from_model` ask before a refusal that `acceptSeam` or `confirmTypicalBody` would lift. Elsewhere they behave as below.
 
 ## Assets
 
@@ -167,16 +169,16 @@ All effect tools take `remove: true` to undo.
 
 ## Human steps (web app)
 
-Where widgets render, `human_pick` and `human_review` are answered in the conversation instead, and the answer reaches Claude as a message ([page 14](14-widgets.md)).
+Where widgets render, `human_pick`, `human_review`, `human_mask`, `human_pose` and `human_annotate` are answered in the conversation instead, and the answer reaches Claude as a message ([page 14](14-widgets.md)); `annotate_frames` shows its marks there, and a reply comes back as a message.
 
 | Tool | Opens | You |
 | --- | --- | --- |
 | `human_pick` | The gallery (or the picker widget) | Choose a candidate |
 | `human_review` | The asset page (or the review card widget) | Approve, request changes or reject; adjust pivot, contacts and points (web app only) |
-| `human_mask` | The mask painter | Paint the area an edit may change |
-| `human_pose` | The skeleton editor | Drag joints on each direction's still; try a motion on them |
-| `human_annotate` | The asset page, with Pin, Box and Arrow | Point at something Claude asked about, with notes; Claude gets the marks drawn on their frames |
-| `annotate_frames` | The asset page, with Claude's marks (free) | See numbered marks Claude drew (or `fromQa: true`: what `qa_report` found), and close it with a note |
+| `human_mask` | The mask painter (or its widget) | Paint the area an edit may change |
+| `human_pose` | The skeleton editor (or its widget) | Drag joints on each direction's still; try a motion on them |
+| `human_annotate` | The asset page, with Pin, Box and Arrow (or the markup widget) | Point at something Claude asked about, with notes; Claude gets the marks drawn on their frames |
+| `annotate_frames` | The asset page, with Claude's marks (free; or the marks widget) | See numbered marks Claude drew (or `fromQa: true`: what `qa_report` found), and close it with a note |
 | `human_model` | The Model page | Orbit the model, set its front, check and nudge the fit, see every direction, render them, or build a model from boxes; then Done |
 
 ## Task queue

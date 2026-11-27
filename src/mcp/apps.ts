@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { ATELIER_ROOT } from '../core/env.js';
 import type { Project } from '../core/project.js';
 import { listCandidates } from '../core/generate.js';
-import { cancelRequest, submitRequest } from '../core/human.js';
+import { cancelRequest, poseMotions, posePreview, submitRequest, type PoseStart } from '../core/human.js';
 import { extractObjects, type ExtractOptions } from '../core/layers.js';
 import { hasTask, listTasks, readTask, reorderTasks } from '../core/tasks.js';
 import { previewBundle } from '../export/preview.js';
@@ -117,7 +117,7 @@ async function guard(fn: () => Promise<CallToolResult> | CallToolResult): Promis
 /** The widget resource and the tools only the widget calls (hidden from the model) */
 export function registerApps(server: McpServer, project: Project): void {
   const { uri } = widget();
-  registerAppResource(server, 'Atelier', uri, { description: "Atelier's views: frames, candidates, reviews, the queue, spend and the export preview" }, async () => ({
+  registerAppResource(server, 'Atelier', uri, { description: "Atelier's views: frames, candidates, reviews, masks, poses, marks on frames, the queue, spend and the export preview" }, async () => ({
     contents: [
       {
         uri,
@@ -270,6 +270,52 @@ export function registerApps(server: McpServer, project: Project): void {
         project.db().watchRequest(id, new Date(Date.now() + 10_000).toISOString());
         const req = await submitRequest(project, id, result ?? {});
         return ok({ request: { id: req.id, kind: req.kind, status: req.status }, result: req.result }, `${id} ${req.status}`);
+      })
+  );
+
+  registerAppTool(
+    server,
+    'ui_request',
+    {
+      title: 'A human request for a widget',
+      description:
+        "Widget only. A human request (mask, pose, annotate, look) with what its editor shows as data URLs: the frame to paint on and any saved mask, or each direction's still and the motions to try.",
+      inputSchema: { id: z.string() },
+      _meta: appOnly,
+    },
+    ({ id }) =>
+      guard(() => {
+        const req = project.db().request(id);
+        if (!req) throw new Error(`No request ${id}`);
+        const at = (rel: string) => dataUrl(path.join(project.root, rel));
+        const out: Structured = { id: req.id, kind: req.kind, status: req.status, assetId: req.assetId, title: req.title, payload: req.payload, result: req.result };
+        if (req.kind === 'mask') {
+          out.image = at(String(req.payload.image));
+          if (typeof req.result?.mask === 'string') out.mask = at(req.result.mask);
+        } else if (req.kind === 'pose') {
+          const poses = req.payload.poses as Record<string, PoseStart>;
+          out.stills = Object.fromEntries(Object.entries(poses).map(([d, p]) => [d, at(p.image)]));
+          out.motions = poseMotions(project, project.skeleton(String(req.payload.skeleton)));
+        }
+        return ok(out, `${req.kind} request ${req.id}: ${req.status}`);
+      })
+  );
+
+  registerAppTool(
+    server,
+    'ui_pose_preview',
+    {
+      title: 'Play a motion on unsaved joints',
+      description: "Widget only. A pose request's skeleton editor: a motion played on the joints as they are now, before they're saved.",
+      inputSchema: { id: z.string(), direction: z.string(), joints: z.record(z.string(), z.object({ x: z.number(), y: z.number() })), motion: z.string(), draft: z.unknown().optional() },
+      _meta: appOnly,
+    },
+    ({ id, ...body }) =>
+      guard(() => {
+        const req = project.db().request(id);
+        if (!req || req.kind !== 'pose') throw new Error(`No pose request ${id}`);
+        const r = posePreview(project, req, body);
+        return ok(r as unknown as Structured, `${r.frames.length} frame(s) at ${Math.round(r.fps * 10) / 10} fps`);
       })
   );
 

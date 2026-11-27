@@ -7,7 +7,7 @@ import type { Project } from '../core/project.js';
 import { ATELIER_ROOT, keyStatus, log } from '../core/env.js';
 import { balances } from '../core/balance.js';
 import { budgetStatus } from '../core/costs.js';
-import { applyPoseEdit, cancelRequest, posePreview, poseStarts, previewPose, submitRequest, type PoseStart } from '../core/human.js';
+import { applyPoseEdit, cancelRequest, poseMotions, posePreview, poseStarts, previewPose, submitRequest, type PoseStart } from '../core/human.js';
 import { PRESETS } from '../core/directions.js';
 import { taskImages } from '../core/taskview.js';
 import { listCandidates } from '../core/generate.js';
@@ -109,6 +109,10 @@ const WIDGET_PREVIEW_TOOLS = [
   'qa_report',
   'human_pick',
   'human_review',
+  'human_mask',
+  'human_pose',
+  'human_annotate',
+  'annotate_frames',
   'extract_objects',
   'candidate_select',
   'task_list',
@@ -1477,9 +1481,7 @@ export async function startWebServer(
 
   /** A skeleton's animations, then the 3D motions (Phase 8) that don't share a name with one: humanoids only, since 3D motions move humanoid bodies */
   function withMotions3d(skeleton: { animations: Record<string, unknown>; body?: string }): string[] {
-    const names = Object.keys(skeleton.animations);
-    if (skeleton.body === 'quadruped') return names;
-    return [...names, ...listMotions(project).map(m => m.id).filter(id => !names.includes(id))];
+    return poseMotions(project, skeleton);
   }
 
   /** Everything the Model page needs: the record, the GLB, the camera, the stills and what was rendered */

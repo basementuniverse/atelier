@@ -8,7 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Project } from '../src/core/project.js';
 import { Providers } from '../src/providers/registry.js';
 import { importFrames } from '../src/core/ops.js';
-import { createReviewRequest } from '../src/core/human.js';
+import { createAnnotateRequest, createMaskRequest, createPoseRequest, createReviewRequest } from '../src/core/human.js';
+import { createSkeleton } from '../src/core/rig.js';
 import { createTask } from '../src/core/tasks.js';
 import { createKit } from '../src/core/kit.js';
 import { addDirectionNote, saveTemplate } from '../src/core/direction.js';
@@ -24,6 +25,8 @@ let project: Project;
 let requestId = '';
 let taskId = '';
 let doneId = '';
+/** Phase 20: the painters moved into web/ui, shared with the widget */
+let editorIds: string[] = [];
 const errors: string[] = [];
 
 /** a 2D context that draws nothing: happy-dom has no canvas */
@@ -51,6 +54,12 @@ beforeAll(async () => {
   frames.forEach((png, i) => fs.writeFileSync(path.join(dir, `${i}.png`), png));
   for (const d of ['s', 'w', 'n']) await importFrames(project, { assetId: 'hero', animation: 'walk', direction: d, files: frames.map((_, i) => `in/${i}.png`) });
   requestId = createReviewRequest(project, { assetId: 'hero' }).id;
+  createSkeleton(project);
+  editorIds = [
+    (await createMaskRequest(project, { assetId: 'hero', animation: 'walk' })).id,
+    (await createPoseRequest(project, { assetId: 'hero', animation: 'walk' })).id,
+    createAnnotateRequest(project, { assetId: 'hero', question: 'which ear?' }).id,
+  ];
   taskId = createTask(project, { kind: 'edit', title: 'Fix the ears', assetId: 'hero', instructions: 'bigger ears' }, 'you').id;
   // Phase 16: notes, templates, and an accepted task (its lesson card)
   addDirectionNote(project, {}, { text: 'dark brown outlines', kinds: ['character'] });
@@ -167,6 +176,8 @@ describe('every route renders', () => {
     // Phase 17: the tile picker, and a scene's objects and layout
     '#/asset/ground/tiles',
     '#/asset/room',
+    // Phase 20: the mask painter, skeleton editor and markup, now shared with the widget
+    ...editorIds.map(id => `#/request/${id}`),
   ];
 
   it('renders each page without errors', async () => {

@@ -25,3 +25,23 @@
 .queue-plan .tasks td:first-child { width: 24px; }
 .ok-box { margin: 0; padding: 8px 10px; border-radius: 6px; background: color-mix(in srgb, var(--ok) 14%, var(--panel)); white-space: pre-wrap; }
 .gallery .cand div { overflow-wrap: anywhere; }
+/* The painters (Phase 6), shared with the widget's side-panel views (Phase 20) */
+.editor { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
+@media (max-width: 900px) { .editor { grid-template-columns: 1fr; } }
+.stage { display: flex; justify-content: center; padding: 12px; overflow: auto; }
+.stage canvas { image-rendering: pixelated; cursor: crosshair; border-radius: 6px; }
+.maskwrap { position: relative; flex: none; border-radius: 6px; overflow: hidden; }
+.maskwrap img, .maskwrap canvas { position: absolute; inset: 0; }
+.maskwrap canvas { cursor: crosshair; touch-action: none; image-rendering: pixelated; }
+.maskwrap svg.pose { position: absolute; inset: 0; touch-action: none; }
+.maskwrap svg.pose circle { cursor: grab; }
+.markup-stage { border-radius: var(--radius); }
+.markup-stage canvas { cursor: default; touch-action: none; }
+.markup-stage canvas.marking { cursor: crosshair; }
+.smooth .markup-stage canvas { image-rendering: auto; }
+.markup .player-strip button.f { cursor: pointer; }
+.frame-step { gap: 6px; }
+.marks { margin: 0; padding-left: 0; list-style: none; display: grid; gap: 6px; font-size: 13px; }
+.marks li { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; }
+.marks li.here > .link { font-weight: 600; }
+.marks li input[type='text'] { width: 100%; }

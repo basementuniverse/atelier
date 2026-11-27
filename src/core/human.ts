@@ -7,7 +7,7 @@ import { listCandidates, primaryDirection, selectCandidate } from './generate.js
 import { DEFAULT_STAND_ANIMATION, normaliseAsset } from './ops.js';
 import { directionsToGenerate } from './directions.js';
 import { cameraPitch, resolveMotion, resolveSkeleton, stillOf } from './rig.js';
-import { hasMotion } from './motions.js';
+import { hasMotion, listMotions } from './motions.js';
 import { JOINTS, fitRest, fitRestQuadruped, jointLabels, motionJoints, type Joints } from './skeleton.js';
 import { Annotation, SkeletonAnimation, Vec2, type AssetRecord, type RestPose } from './schema.js';
 import { alphaBBox, decode, imageSize } from '../image/raw.js';
@@ -222,6 +222,13 @@ export function previewPose(project: Project, skeletonId: string, input: unknown
     throw new Error(`Skeleton "${skeleton.id}" has no animation "${name}", and there's no 3D motion of that name`);
   }
   return { frames: motionJoints(skeleton, motion, joints, camera), fps: motion.frames / motion.duration };
+}
+
+/** The motions the skeleton editor offers: the skeleton's own, then (for a humanoid) the 3D motions */
+export function poseMotions(project: Project, skeleton: { animations: Record<string, unknown>; body?: string }): string[] {
+  const names = Object.keys(skeleton.animations);
+  if (skeleton.body === 'quadruped') return names;
+  return [...names, ...listMotions(project).map(m => m.id).filter(id => !names.includes(id))];
 }
 
 export function posePreview(project: Project, req: HumanRequest, input: unknown): { frames: Joints[]; fps: number } {

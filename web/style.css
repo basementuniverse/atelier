@@ -93,10 +93,6 @@ textarea { width: 100%; min-height: 64px; resize: vertical; }
 .gallery .cand { border: 2px solid var(--line); border-radius: var(--radius); padding: 6px; background: var(--panel); cursor: pointer; text-align: center; }
 .gallery .cand.sel { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
 .gallery .cand img { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 6px; }
-.editor { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
-@media (max-width: 900px) { .editor { grid-template-columns: 1fr; } }
-.stage { display: flex; justify-content: center; padding: 12px; overflow: auto; }
-.stage canvas { image-rendering: pixelated; cursor: crosshair; border-radius: 6px; }
 /* asset viewer: a viewport-sized canvas over a scrolling sizer, so the scrollbars match the zoomed frame */
 .viewer { position: relative; height: clamp(320px, 65vh, 760px); margin-top: 10px; border-radius: 6px; background: var(--bg); overflow: hidden; }
 .viewer-scroll { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; }
@@ -110,11 +106,6 @@ textarea { width: 100%; min-height: 64px; resize: vertical; }
 .cand-thumb:hover { border-color: var(--line); }
 .cand-thumb.sel { border-color: var(--accent); }
 .cand-thumb img { display: block; width: 72px; height: 72px; object-fit: contain; border-radius: 4px; }
-.maskwrap { position: relative; flex: none; border-radius: 6px; overflow: hidden; }
-.maskwrap img, .maskwrap canvas { position: absolute; inset: 0; }
-.maskwrap canvas { cursor: crosshair; touch-action: none; image-rendering: pixelated; }
-.maskwrap svg.pose { position: absolute; inset: 0; touch-action: none; }
-.maskwrap svg.pose circle { cursor: grab; }
 .strip { display: flex; gap: 6px; overflow-x: auto; padding: 8px 2px; }
 .strip .f { flex: none; border: 2px solid transparent; border-radius: 6px; padding: 2px; cursor: pointer; text-align: center; font-size: 11px; color: var(--muted); }
 .strip .f.cur { border-color: var(--accent); }

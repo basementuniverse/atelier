@@ -98,3 +98,10 @@ pre { margin: 0; white-space: pre-wrap; font: 12px/1.4 var(--font-mono, ui-monos
 .meter .fill.low { background: var(--bad); }
 .meter .fill.estimate { background: repeating-linear-gradient(45deg, var(--ok), var(--ok) 6px, color-mix(in srgb, var(--ok) 70%, transparent) 6px, color-mix(in srgb, var(--ok) 70%, transparent) 12px); }
 .run-bar { padding-top: 6px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
+/* full screen (Phase 20): the host sizes the frame, so the widget scrolls inside it and its stages grow */
+html.fullscreen, html.fullscreen body { height: 100%; }
+html.fullscreen body { overflow: auto; }
+html.fullscreen #app { padding: 10px 14px; }
+html.fullscreen .player-stage, html.fullscreen .export-stage { max-height: none; }
+.w-tools { display: flex; gap: 10px; align-items: baseline; }

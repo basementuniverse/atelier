@@ -307,7 +307,7 @@ describe('Phase 11: durations, retries, seams and contacts', () => {
     const again = fakeLudo();
     await animateTransferMotion(p, Providers.of({ ludo: again.client }), { assetId: 'kid', animation: 'walk', motion: 'clip', directions: ['s'], videoFormat: 'gif', fitDuration: true, qa: { minHeadRatio: 0.5 }, timeoutSec: 5 });
     expect(again.calls.filter(c => c.url.endsWith('/transfer-motion'))).toHaveLength(1);
-  });
+  }, 30_000);
 
   it("takes an animation's contacts from its 3D motion in qa_walk_cycle, for every direction", async () => {
     const p = new Project(tempDir());

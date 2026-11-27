@@ -88,7 +88,7 @@ describe('MCP Apps', () => {
       expect(withView).toContain(name);
     }
     const appOnly = tools.filter(t => (t._meta as any)?.ui?.visibility?.join() === 'app').map(t => t.name).sort();
-    expect(appOnly).toEqual(['ui_candidates', 'ui_export_preview', 'ui_frames', 'ui_objects', 'ui_request_submit', 'ui_state', 'ui_tasks_select']);
+    expect(appOnly).toEqual(['ui_candidates', 'ui_export_preview', 'ui_frames', 'ui_objects', 'ui_pose_preview', 'ui_request', 'ui_request_submit', 'ui_state', 'ui_tasks_select']);
     await client.close();
   });
 

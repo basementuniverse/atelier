@@ -2,10 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { ElicitResultSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { Project } from '../core/project.js';
 import { envFilePath, keyStatus, log } from '../core/env.js';
+import { NeedsConfirmation } from '../core/confirm.js';
 import { PRESETS } from '../core/directions.js';
 import { AssetKind, BoneTrack, CollisionShape, type AnimationCollision, Easing, Hex, PixelLabProportions, Projection, RenderStyle, SpriteMode, type Effect } from '../core/schema.js';
 import {
@@ -334,6 +335,54 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
       return undefined;
     }
   };
+  // ---------------------------------------------------------------------------
+  // Elicitation (Phase 20): small questions to the user, where the client can ask them
+  // ---------------------------------------------------------------------------
+
+  /** Whether the client takes form elicitation (an empty elicitation capability means form, from before modes) */
+  const canAsk = (): boolean => {
+    const e = server.server.getClientCapabilities()?.elicitation as Record<string, unknown> | undefined;
+    return !!e && (!!e.form || !Object.keys(e).length);
+  };
+  /**
+   * Ask the user something through the client, outside the conversation. Undefined when the client
+   * can't ask, the user declines or cancels, or nobody answers in five minutes: nothing may depend on it.
+   */
+  const askUser = async (message: string, properties: Record<string, Record<string, unknown>>): Promise<{ answered: 'accept' | 'decline' | 'cancel' | 'none'; content?: Record<string, unknown> }> => {
+    if (!canAsk()) return { answered: 'none' };
+    const requestedSchema = { type: 'object' as const, properties, required: Object.keys(properties) };
+    try {
+      const caps = server.server.getClientCapabilities()?.elicitation as Record<string, unknown>;
+      const r = caps.form
+        ? await server.server.elicitInput({ mode: 'form', message, requestedSchema: requestedSchema as never }, { timeout: 300_000 })
+        : await server.server.request({ method: 'elicitation/create', params: { message, requestedSchema } }, ElicitResultSchema, { timeout: 300_000 });
+      return { answered: r.action, content: r.content as Record<string, unknown> | undefined };
+    } catch (e) {
+      log('elicitation:', e instanceof Error ? e.message : e);
+      return { answered: 'none' };
+    }
+  };
+  /**
+   * A paid call that refuses until a flag is passed (NeedsConfirmation: a loop that jumps at its seam,
+   * a typical body for a chibi) asks the user instead, where the client can, and runs again with the flag
+   * on their yes. Where it can't, the refusal is as it always was.
+   */
+  const confirming = async <A extends Record<string, unknown>>(args: A, go: (a: A) => Promise<Reply>): Promise<Reply> => {
+    try {
+      return await go(args);
+    } catch (e) {
+      if (!(e instanceof NeedsConfirmation) || args[e.flag]) throw e;
+      const r = await askUser(e.question, { go: { type: 'boolean', title: 'Go ahead anyway', default: false } });
+      if (r.answered === 'accept' && r.content?.go === true) {
+        const out = await go({ ...args, [e.flag]: true });
+        const said = text(`The user was asked and said go ahead (${e.flag}: true).`);
+        return Array.isArray(out) ? [said, ...out] : { ...out, content: [said, ...out.content] };
+      }
+      if (r.answered === 'none') throw e;
+      throw new Error(`${e.reason} Nothing was sent: the user was asked whether to go ahead anyway and said no. Don't pass ${e.flag}; fix what's wrong, or ask them in the conversation.`);
+    }
+  };
+
   /** Content plus the frame viewer widget's data */
   const framesView = async (content: Content[], v: { assetId: string; stage?: 'raw' | 'frames'; animation?: string; direction?: string; qa?: { status: string; issues: unknown[] } }) => ({
     content,
@@ -1275,12 +1324,14 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         timeoutSec: timeoutArg,
       },
     },
-    args =>
-      run(async () => {
-        const { sheet, ...rest } = args;
-        const r = await animateTransferMotion(project, providers, rest);
-        return [text(opSummary(r)), ...(r.done.length ? await sheetChoice(sheet, args.assetId, 'raw', args.animation, args.directions) : [])];
-      })
+    given =>
+      run(() =>
+        confirming(given, async args => {
+          const { sheet, ...rest } = args;
+          const r = await animateTransferMotion(project, providers, rest);
+          return [text(opSummary(r)), ...(r.done.length ? await sheetChoice(sheet, args.assetId, 'raw', args.animation, args.directions) : [])];
+        })
+      )
   );
 
   server.registerTool(
@@ -1501,13 +1552,15 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         timeoutSec: timeoutArg,
       },
     },
-    args =>
-      run(async () => {
-        const name = args.as ?? args.motion ?? args.animation!;
-        const { sheet, ...rest } = args;
-        const r = await animateFromSkeleton(project, providers, rest);
-        return [text(opSummary(r)), ...(r.done.length ? await sheetChoice(sheet, args.assetId, 'raw', name, args.directions) : [])];
-      })
+    given =>
+      run(() =>
+        confirming(given, async args => {
+          const name = args.as ?? args.motion ?? args.animation!;
+          const { sheet, ...rest } = args;
+          const r = await animateFromSkeleton(project, providers, rest);
+          return [text(opSummary(r)), ...(r.done.length ? await sheetChoice(sheet, args.assetId, 'raw', name, args.directions) : [])];
+        })
+      )
   );
 
   // ---------------------------------------------------------------------------
@@ -2789,21 +2842,23 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         timeoutSec: timeoutArg,
       },
     },
-    args =>
-      run(async () => {
-        const { sheet, ...rest } = args;
-        const r = await animateFromModel(project, providers, rest);
-        const name = args.animation ?? args.motion ?? args.clip ?? 'stand';
-        const rendered = project.asset(args.assetId).animations[name]?.rendered;
-        const lines = [opSummary(r), ...r.notes];
-        const touched = Array.isArray(args.directions) ? args.directions : undefined;
-        if (rendered && !r.pending.length && (args.output === 'direct' || args.output === 'pixel' || (!args.output && project.styleGuide().render !== 'painted'))) {
-          await normaliseAsset(project, { assetId: args.assetId, animation: name, directions: touched });
-          lines.push(`Rendered and normalised ${name}.`);
-          return [text(lines.join('\n')), ...(await sheetChoice(sheet, args.assetId, 'frames', name, touched))];
-        }
-        return [text(lines.join('\n')), ...(r.done.length ? await sheetChoice(sheet, args.assetId, 'raw', name, touched) : [])];
-      })
+    given =>
+      run(() =>
+        confirming(given, async args => {
+          const { sheet, ...rest } = args;
+          const r = await animateFromModel(project, providers, rest);
+          const name = args.animation ?? args.motion ?? args.clip ?? 'stand';
+          const rendered = project.asset(args.assetId).animations[name]?.rendered;
+          const lines = [opSummary(r), ...r.notes];
+          const touched = Array.isArray(args.directions) ? args.directions : undefined;
+          if (rendered && !r.pending.length && (args.output === 'direct' || args.output === 'pixel' || (!args.output && project.styleGuide().render !== 'painted'))) {
+            await normaliseAsset(project, { assetId: args.assetId, animation: name, directions: touched });
+            lines.push(`Rendered and normalised ${name}.`);
+            return [text(lines.join('\n')), ...(await sheetChoice(sheet, args.assetId, 'frames', name, touched))];
+          }
+          return [text(lines.join('\n')), ...(r.done.length ? await sheetChoice(sheet, args.assetId, 'raw', name, touched) : [])];
+        })
+      )
   );
 
   server.registerTool(
@@ -3064,8 +3119,19 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         title: z.string().optional(),
         focus: z.string().optional().describe('what to paint, shown to the user'),
       },
+      _meta: uiMeta(),
     },
-    args => run(async () => humanReply(() => createMaskRequest(project, args), 'paint a mask'))
+    args =>
+      run(async () =>
+        humanReply(
+          () => createMaskRequest(project, args),
+          'paint a mask',
+          req => {
+            const p = project.db().request(req.id)!.payload as { animation: string; direction: string; frame: number };
+            return { view: 'mask', assetId: args.assetId, focus: args.focus, at: `${p.animation}/${p.direction}/${p.frame}`, pixel: project.isPixelArt(project.asset(args.assetId)) };
+          }
+        )
+      )
   );
 
   server.registerTool(
@@ -3083,8 +3149,16 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         title: z.string().optional(),
         focus: z.string().optional().describe('what to fix, shown to the user'),
       },
+      _meta: uiMeta(),
     },
-    args => run(async () => humanReply(() => createPoseRequest(project, args), 'place the joints'))
+    args =>
+      run(async () =>
+        humanReply(
+          () => createPoseRequest(project, args),
+          'place the joints',
+          () => ({ view: 'pose', assetId: args.assetId, focus: args.focus, pixel: project.isPixelArt(project.asset(args.assetId)) })
+        )
+      )
   );
 
   const atArg = z.string().regex(/^[^/]+\/[^/]+\/\d+$/).describe('the frame: "<animation>/<direction>/<frame>", frame 1-based');
@@ -3112,8 +3186,19 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         frame: z.number().int().positive().optional().describe('1-based, default 1'),
         title: z.string().optional(),
       },
+      _meta: uiMeta(),
     },
-    args => run(async () => humanReply(() => createAnnotateRequest(project, args), 'point at something'))
+    args =>
+      run(async () =>
+        humanReply(
+          () => createAnnotateRequest(project, args),
+          'point at something',
+          req => {
+            const p = project.db().request(req.id)!.payload as { stage: string; animation: string; direction: string; frame: number };
+            return { view: 'annotate', assetId: args.assetId, question: args.question, stage: p.stage, start: { animation: p.animation, direction: p.direction, frame: p.frame }, pixel: project.isPixelArt(project.asset(args.assetId)) };
+          }
+        )
+      )
   );
 
   server.registerTool(
@@ -3145,6 +3230,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         message: z.string().optional().describe('what you want the user to see, shown above the frames'),
         title: z.string().optional(),
       },
+      _meta: uiMeta(),
     },
     args =>
       run(async () => {
@@ -3163,17 +3249,20 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         if (!drawn.images.length) throw new Error(`None of those frames exist at ${stage}: ${drawn.missing.join('; ')}`);
         const web = await ensureWeb();
         const req = createLookRequest(project, { assetId: asset.id, annotations: marks, message: args.message, stage, title: args.title });
-        return [
+        const url = requestUrl(web.url, req);
+        const content = [
           text(
             [
               `${marks.length} mark(s) on ${drawn.images.length} frame(s) of ${asset.id} (${stage}).`,
               ...marks.map(m => `${m.id}. ${m.at}: ${m.note || m.type}`),
               ...(drawn.missing.length ? [`Not drawn: ${drawn.missing.join('; ')}`] : []),
-              `In the web app: ${requestUrl(web.url, req)} (request ${req.id}). Show the pictures in your reply and give the link; the user's note, if any, comes back through job_wait.`,
+              `In the web app: ${url} (request ${req.id}). Show the pictures in your reply and give the link; the user's note, if any, comes back through job_wait.`,
             ].join('\n')
           ),
           ...drawn.images.map(i => image(i.png)),
         ];
+        // the look widget (Phase 20): the marks over the frames, and the user's note back as a message
+        return { content, structuredContent: { view: 'look', assetId: asset.id, requestId: req.id, stage, message: args.message, annotations: marks, webUrl: url, pixel: project.isPixelArt(asset) } };
       })
   );
 
@@ -3199,6 +3288,9 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     plan: 'Spend nothing: write the plan and its estimate with task_update { plan }, which blocks the task for the user\'s go-ahead.',
   };
 
+  /** whether this session has asked for a run's budget (Phase 20): once is enough */
+  let askedRunBudget = false;
+
   server.registerTool(
     'task_list',
     {
@@ -3223,6 +3315,21 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         if (!status) tasks = tasks.filter(t => t.status === 'queued' || !claimLive(t));
         tasks = tasks.slice(0, limit ?? 50);
         const ready = (t: Task) => t.dependsOn.every(d => hasTask(project, d) && ['review', 'done'].includes(readTask(project, d).status));
+        // Phase 20: the start of a run with no budget, where the client can ask (and no widget asks instead): once a session
+        if (!budgetUsd && !status && !project.run && !askedRunBudget && !clientHasWidgets(server) && canAsk()) {
+          const paid = tasks.filter(t => t.status === 'queued' && ready(t)).map(t => estimateTask(project, has, t));
+          const total = batchEstimate(paid);
+          if (paid.some(e => e.basis !== 'free')) {
+            askedRunBudget = true;
+            const suggested = project.config().work.budgetUsd;
+            const r = await askUser(
+              `${paid.length} queued task(s) ready to run, estimated ~$${total.usd.toFixed(2)}${total.unpriced ? ` and ${total.unpriced} with no USD figure` : ''}. What's the most this run may spend on providers? Paid calls are refused once it would pass it.`,
+              { budgetUsd: { type: 'number', title: 'Run budget (USD)', minimum: 0.01, default: suggested } }
+            );
+            const given = Number(r.content?.budgetUsd);
+            if (r.answered === 'accept' && given > 0) project.run = { startedAt: new Date().toISOString(), budgetUsd: given };
+          }
+        }
         const b = budgetStatus(project);
         let left = b.run ? b.run.budgetUsd - b.run.spent.usd : undefined;
         const rows = tasks.map(t => {

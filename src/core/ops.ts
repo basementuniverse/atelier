@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { NeedsConfirmation } from './confirm.js';
 import path from 'node:path';
 import { Project, type FrameStage } from './project.js';
 import { refreshNormals } from './normals.js';
@@ -359,8 +360,12 @@ export async function animateTransferMotion(project: Project, providers: Provide
       const m = still ? measureFigure(await decode(still)) : undefined;
       const crown = m ? m.crown / m.height : 0;
       if (crown > TYPICAL_CROWN_SHARE && !opts.confirmTypicalBody) {
-        throw new Error(
-          `${asset.id} has no rest poses or body, so the mannequin would have a typical adult's, and its head is far bigger than one's (the top of its head is ${Math.round(crown * 100)}% of its height across; an adult's is about 8%): Ludo would draw it with adult proportions, tall and thin. Give it a rigged model (generate_model, rig_model, then animate_from_model { output: 'video' }), or rest poses (skeleton_estimate, or body_estimate), or pass confirmTypicalBody: true. For a big head, motion_edit { neutralise: { neck: 0, head: 0.5 } } also takes out the walk's constant nod.`
+        const reason = `${asset.id} has no rest poses or body, so the mannequin would have a typical adult's, and its head is far bigger than one's (the top of its head is ${Math.round(crown * 100)}% of its height across; an adult's is about 8%): Ludo would draw it with adult proportions, tall and thin.`;
+        throw new NeedsConfirmation(
+          reason,
+          'confirmTypicalBody',
+          `${reason}\n\nSend it to Ludo with a typical adult mannequin anyway?`,
+          "Give it a rigged model (generate_model, rig_model, then animate_from_model { output: 'video' }), or rest poses (skeleton_estimate, or body_estimate), or pass confirmTypicalBody: true. For a big head, motion_edit { neutralise: { neck: 0, head: 0.5 } } also takes out the walk's constant nod."
         );
       }
       warnings.push('No rest poses, so the mannequin has a typical body. skeleton_estimate (or body_estimate) first fits it to the character.');

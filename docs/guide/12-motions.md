@@ -108,7 +108,7 @@ Motion-capture walks rarely loop as they come. Seen live: Mixamo's 32-frame walk
 
 **A clean seam isn't enough.** A cross-faded loop can join up smoothly and still hold part of a stride too many or too few (seen live: a carry-walk loop of 1.4 steps). Atelier checks two things: the loop's length against the period it repeats on inside itself, and its foot-downs, which in whole strides alternate left and right at an even beat, the one across the seam included. `motion_get` says "Stride: SKIPS part of one" with the reason, and `motion_list` marks it.
 
-**Paid calls check the seam and the stride first.** `animate_transfer_motion { motion }`, `animate_from_skeleton { motion }` and `animate_from_model`'s paid outputs refuse a loop whose seam jumps more than 1.5 steps, or that skips part of a stride, before anything is sent; pass `acceptSeam: true` to go ahead anyway. Free renders only warn.
+**Paid calls check the seam and the stride first.** `animate_transfer_motion { motion }`, `animate_from_skeleton { motion }` and `animate_from_model`'s paid outputs refuse a loop whose seam jumps more than 1.5 steps, or that skips part of a stride, before anything is sent; pass `acceptSeam: true` to go ahead anyway. Where the client can ask you directly (Phase 20, [page 14](14-widgets.md#questions-from-atelier)), Atelier asks "send it anyway?" instead of refusing, and only your yes sends it. Free renders only warn.
 
 **Timing for sprites:** a game that picks walk frames by distance needs exactly one cycle in its frame count. Ludo draws for whole half-seconds (1 to 5 s), so a cycle of about 2 s (`duration: 2`) fits one Ludo call exactly; the result warns when the frames won't hold a whole number of cycles.
 
@@ -133,7 +133,7 @@ Motion-capture walks rarely loop as they come. Seen live: Mixamo's 32-frame walk
 **For painted characters (Ludo):** `animate_transfer_motion { motion: 'slash' }` renders the motion at each direction's view and sends that video as the motion to copy, telling Ludo to draw for the video's own length (otherwise it draws about 2 s and loops a shorter guide: a 1 s walk came back as two cycles). With ffmpeg installed it's an MP4 (Ludo takes them as data URLs; 26–56 KB seen live); otherwise a GIF.
 
 - **With a rigged model** ([page 13](13-animated-models.md)), the character's own model plays it: by far the better guide.
-- **Without one,** a mannequin with the character's body plays it. A character with no rest poses gets a typical adult's body, and Ludo then draws it with adult proportions: seen live, a chibi's walk came back tall and thin. So a character whose head is far bigger than an adult's is refused unless it has rest poses (`skeleton_estimate`), a body, or a rig, or you pass `confirmTypicalBody: true`.
+- **Without one,** a mannequin with the character's body plays it. A character with no rest poses gets a typical adult's body, and Ludo then draws it with adult proportions: seen live, a chibi's walk came back tall and thin. So a character whose head is far bigger than an adult's is refused unless it has rest poses (`skeleton_estimate`), a body, or a rig, or you pass `confirmTypicalBody: true` (or, where the client can ask you, you say go ahead when Atelier asks).
 - **`qa: { retries: 1 }`** measures each direction's head width against its still when the frames come back, and redraws the ones that came back small (paid, within the budget), keeping whichever drawing is closer.
 
 ## Troubleshooting

@@ -167,6 +167,9 @@ describe('MCP server', () => {
         'ui_export_preview',
         'ui_frames',
         'ui_objects',
+        // Phase 20: the painters' widgets
+        'ui_request',
+        'ui_pose_preview',
         'ui_request_submit',
         'ui_state',
         'ui_tasks_select',

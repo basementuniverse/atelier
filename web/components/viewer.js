@@ -1,19 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { html } from './core.js';
+import { loadImages } from '../ui/common.js';
 
-export function loadImages(urls) {
-  return Promise.all(
-    urls.map(
-      src =>
-        new Promise(resolve => {
-          const img = new Image();
-          img.onload = () => resolve(img);
-          img.onerror = () => resolve(null);
-          img.src = src;
-        })
-    )
-  );
-}
+export { loadImages };
 
 export const ZOOM_MIN = 0.1;
 export const ZOOM_MAX = 64;

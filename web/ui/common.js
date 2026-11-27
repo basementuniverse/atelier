@@ -6,6 +6,21 @@ import htm from 'htm';
 
 export const html = htm.bind(h);
 
+/** Load images (URLs or data URLs); one that fails to load comes back null */
+export function loadImages(urls) {
+  return Promise.all(
+    urls.map(
+      src =>
+        new Promise(resolve => {
+          const img = new Image();
+          img.onload = () => resolve(img);
+          img.onerror = () => resolve(null);
+          img.src = src;
+        })
+    )
+  );
+}
+
 export const fmtUsd = n => `$${(n ?? 0).toFixed(2)}`;
 export const fmtAmount = (unit, n) => (unit === 'usd' ? fmtUsd(n) : `${Math.round(n * 100) / 100} ${unit}`);
 export const unitsText = units =>

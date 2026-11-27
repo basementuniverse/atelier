@@ -14,6 +14,18 @@ const log = (kind, text) => {
 };
 
 let current = { tool: undefined, args: {}, result: undefined };
+/** inline, or fullscreen (Phase 20): the frame covers the page, as Claude's side panel does */
+let mode = 'inline';
+
+function setMode(next) {
+  mode = next;
+  frame.classList.toggle('full', mode === 'fullscreen');
+  if (mode === 'inline') frame.style.height = frame.dataset.inlineHeight ?? '120px';
+  send({
+    method: 'ui/notifications/host-context-changed',
+    params: { displayMode: mode, containerDimensions: mode === 'fullscreen' ? { width: innerWidth, height: innerHeight } : { maxHeight: 4000, width: frame.clientWidth } },
+  });
+}
 
 async function post(path, body) {
   const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -44,8 +56,8 @@ addEventListener('message', async e => {
           hostCapabilities: { openLinks: {}, serverTools: {}, logging: {}, updateModelContext: { text: {} }, message: { text: {} } },
           hostContext: {
             theme: dark() ? 'dark' : 'light',
-            displayMode: 'inline',
-            availableDisplayModes: ['inline'],
+            displayMode: mode,
+            availableDisplayModes: ['inline', 'fullscreen'],
             platform: 'web',
             containerDimensions: { maxHeight: 4000, width: frame.clientWidth },
             toolInfo: current.tool ? { tool: { name: current.tool, inputSchema: { type: 'object' } } } : undefined,
@@ -76,11 +88,17 @@ addEventListener('message', async e => {
       case 'ui/open-link':
         window.open(m.params.url, '_blank', 'noopener');
         return reply(m.id, {});
-      case 'ui/request-display-mode':
-        return reply(m.id, { mode: 'inline' });
+      case 'ui/request-display-mode': {
+        const want = m.params?.mode === 'fullscreen' ? 'fullscreen' : 'inline';
+        log('mode', want);
+        reply(m.id, { mode: want });
+        if (want !== mode) setMode(want);
+        return;
+      }
       case 'ui/notifications/size-changed':
         if (m.params?.height) {
-          frame.style.height = `${Math.min(4000, Math.ceil(m.params.height) + 2)}px`;
+          frame.dataset.inlineHeight = `${Math.min(4000, Math.ceil(m.params.height) + 2)}px`;
+          if (mode === 'inline') frame.style.height = frame.dataset.inlineHeight;
           log('size', `${m.params.height}px`);
         }
         return;
@@ -131,6 +149,9 @@ async function run() {
     if (!r.structuredContent?.view) log('note', `${tool} returned no widget data (an error, or nothing to show): the text above is all a host would show`);
     // a fresh frame per result, as a host renders a new widget per tool call
     const { html } = await (await fetch('/api/widget/resource')).json();
+    mode = 'inline';
+    frame.classList.remove('full');
+    delete frame.dataset.inlineHeight;
     frame.style.height = '120px';
     frame.srcdoc = html;
   } catch (e) {
