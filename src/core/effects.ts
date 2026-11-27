@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 import type { Project } from './project.js';
-import { Effect, PaletteSwapEffect, type AssetRecord, type CollisionShape, type EffectType, type Variant } from './schema.js';
+import { Effect, PaletteSwapEffect, type AnimationCollision, type AssetRecord, type CollisionShape, type EffectType, type Variant } from './schema.js';
 import { alphaBBox, decode, encode, flipAroundColumn, type Rgba } from '../image/raw.js';
 import { applyEffect, applyEffects, EFFECT_ORDER, type EffectContext } from '../image/effects.js';
 
@@ -39,6 +39,14 @@ function hasEffects(asset: AssetRecord) {
 /** The effects and variants that are on: one turned off in the web app (Phase 12) is kept but not applied */
 export function live(asset: AssetRecord): Pick<AssetRecord, 'effects' | 'variants'> {
   return { effects: asset.effects.filter(e => !e.off), variants: Object.fromEntries(Object.entries(asset.variants).filter(([, v]) => !v.off)) };
+}
+
+/** The source frames (1-based) a variant keeps of an animation of `count` frames: its list, else all */
+export function variantFrames(v: Variant, animation: string, count: number): number[] | undefined {
+  const list = Array.isArray(v.frames) ? v.frames : v.frames?.[animation];
+  if (!list) return undefined;
+  const kept = [...new Set(list)].filter(f => f <= count).sort((a, b) => a - b);
+  return kept.length ? kept : undefined;
 }
 
 /** Source animations of a variant: its list, else every animation that isn't derived */
@@ -126,9 +134,11 @@ export async function applyAssetEffects(project: Project, assetId: string, anima
         if (!variantSources(asset, v).includes(anim)) continue;
         const target = derivedName(anim, name);
         const withShadow = v.shadow ?? v.effect.type !== 'silhouette';
+        const keep = variantFrames(v, anim, decoded.length);
         let clipped = 0;
         const out: Buffer[] = [];
         for (const [i, img] of decoded.entries()) {
+          if (keep && !keep.includes(i + 1)) continue;
           const p = applyEffects(img, pre, ctx);
           const e = applyEffect(p.img, v.effect, ctx);
           const s = withShadow ? applyEffects(e.img, shadows, at(i)) : { img: e.img, clipped: 0 };
@@ -143,9 +153,14 @@ export async function applyAssetEffects(project: Project, assetId: string, anima
     for (const [name, v] of Object.entries(on.variants)) {
       if (!variantSources(asset, v).includes(anim)) continue;
       const target = derivedName(anim, name);
+      const count = Math.max(0, ...Object.values(dirs).map(f => f.length));
+      const keep = variantFrames(v, anim, count);
+      // a variant of some frames is a set of stills, swapped in at those frames, never played through
       asset = project.updateAsset(asset.id, {
-        animations: { [target]: { frames: spec?.frames ?? 1, fps: spec?.fps ?? 10, mode: spec?.mode ?? 'repeat', derived: { from: anim, variant: name } } },
+        animations: { [target]: { frames: keep?.length ?? spec?.frames ?? 1, fps: spec?.fps ?? 10, mode: spec?.mode ?? 'repeat', derived: { from: anim, variant: name, ...(keep ? { frames: keep } : {}) } } },
       });
+      // only an existing key may be cleared: frames from an earlier call that are no longer wanted
+      if (!keep && asset.animations[target]?.derived?.frames) asset = project.replaceAsset(asset.id, a => void delete a.animations[target].derived!.frames, 'variant_frames').asset;
     }
   }
 
@@ -201,6 +216,8 @@ export type SetEffectOptions = {
   name?: string;
   animations?: string[];
   shadow?: boolean;
+  /** variant: only these frames (1-based), for every animation or per animation */
+  frames?: Variant['frames'];
   remove?: boolean;
 };
 
@@ -261,11 +278,11 @@ export async function setEffect(
       const clash = sources.map(a => derivedName(a, name)).find(n => asset.animations[n] && !asset.animations[n].derived);
       if (clash) throw new Error(`Variant "${name}" would overwrite the animation "${clash}"; choose another name`);
     }
-    const variant = { effect, animations: opts.animations, shadow: opts.shadow };
+    const variant = { effect, animations: opts.animations, shadow: opts.shadow, ...(opts.frames ? { frames: opts.frames } : {}) };
     change = next => (opts.remove ? void delete next.variants[name] : void (next.variants[name] = variant));
     summary = opts.remove
       ? `Removed variant "${name}".`
-      : `Variant "${name}": ${(opts.animations ?? Object.keys(asset.animations).filter(a => !asset.animations[a].derived)).map(a => derivedName(a, name)).join(', ') || '(no animations yet)'}.`;
+      : `Variant "${name}": ${(opts.animations ?? Object.keys(asset.animations).filter(a => !asset.animations[a].derived)).map(a => derivedName(a, name)).join(', ') || '(no animations yet)'}${opts.frames ? `, only frames ${Array.isArray(opts.frames) ? opts.frames.join(', ') : Object.entries(opts.frames).map(([a, f]) => `${a} ${f.join(', ')}`).join('; ')}` : ''}.`;
   }
 
   const { changed } = project.replaceAsset(asset.id, change, opts.as === 'bake' ? effect.type : `variant_${effect.type}`);
@@ -332,6 +349,8 @@ export type CollisionOptions = {
   animations?: string[];
   /** directions to cover (default: all) */
   directions?: string[];
+  /** frames to cover, 1-based (default: all) */
+  frames?: number[];
   /** feet: share of the sprite's height (default 0.25) */
   feet?: number;
   /** px to shrink the shape by on every side (default 0) */
@@ -358,7 +377,8 @@ async function unionMask(project: Project, asset: AssetRecord, opts: CollisionOp
     if (!dirs) throw new Error(`No normalised frames for "${anim}"`);
     for (const [dir, files] of Object.entries(dirs)) {
       if (opts.directions && !opts.directions.includes(dir)) continue;
-      for (const f of files) {
+      for (const [i, f] of files.entries()) {
+        if (opts.frames && !opts.frames.includes(i + 1)) continue;
         const img = await decode(f);
         if (img.width !== width || img.height !== height) continue;
         for (let p = 0; p < width * height; p++) if (img.data[p * 4 + 3] > threshold) mask[p] = 1;
@@ -473,6 +493,64 @@ function insetRect(r: { x: number; y: number; width: number; height: number }, i
   return { type: 'rect', x: r.x + i, y: r.y + i, width: r.width - 2 * i, height: r.height - 2 * i };
 }
 
+/** A shape flipped about the pivot's pixel column, as a mirrored direction's frames are (2·pivot + 1 − x) */
+export function mirrorShape(shape: CollisionShape, pivotX: number): CollisionShape {
+  const m = (x: number) => 2 * pivotX + 1 - x;
+  if (shape.type === 'rect') return { ...shape, x: m(shape.x + shape.width) };
+  if (shape.type === 'circle') return { ...shape, x: m(shape.x) };
+  return { type: 'polygon', points: [...shape.points].reverse().map(p => ({ x: m(p.x), y: p.y })) };
+}
+
+/**
+ * Per-animation collision (Phase 19): one shape over the chosen directions,
+ * or one each (`perDirection`), the flipped directions mirrored from their
+ * source's. Frames (1-based) limit both the pixels measured and where it applies.
+ */
+export async function computeAnimationCollision(project: Project, opts: Omit<CollisionOptions, 'animations'> & { animation: string; perDirection?: boolean }): Promise<AnimationCollision> {
+  const asset = project.asset(opts.assetId);
+  const onDisk = project.framesOnDisk(asset.id, fs.existsSync(path.join(project.assetDir(asset.id), 'base')) ? 'base' : 'frames');
+  if (!onDisk[opts.animation]) throw new Error(`No normalised frames for "${opts.animation}". Run normalise_frames first.`);
+  const frames = opts.frames?.length ? { frames: [...new Set(opts.frames)].sort((a, b) => a - b) } : {};
+  if (!opts.perDirection) return { shape: await computeCollision(project, { ...opts, animations: [opts.animation] }), ...frames };
+  const directions: Record<string, CollisionShape> = {};
+  const wanted = opts.directions ?? asset.directions;
+  for (const d of wanted) {
+    if (asset.mirror[d] || !onDisk[opts.animation][d]) continue;
+    directions[d] = await computeCollision(project, { ...opts, animations: [opts.animation], directions: [d] });
+  }
+  for (const d of wanted) {
+    const from = asset.mirror[d];
+    if (from && directions[from]) directions[d] = mirrorShape(directions[from], asset.pivot.x);
+  }
+  if (!Object.keys(directions).length) throw new Error(`No frames of "${opts.animation}" in ${wanted.join(', ')}.`);
+  return { directions, ...frames };
+}
+
+/**
+ * The <id>-collision item: the asset's shape as it always was (relative to the
+ * pivot), and with per-animation ones an `animations` map beside it, each with
+ * its shape, its directions' shapes and its frames (0-based, as the game counts them).
+ */
+export function collisionItem(asset: AssetRecord): Record<string, unknown> | undefined {
+  const keyed = Object.entries(asset.collisions ?? {});
+  if (!asset.collision && !keyed.length) return undefined;
+  const base = asset.collision ? collisionForExport(asset, asset.collision) : {};
+  if (!keyed.length) return base;
+  return {
+    ...base,
+    animations: Object.fromEntries(
+      keyed.map(([anim, c]) => [
+        anim,
+        {
+          ...(c.shape ? { shape: collisionForExport(asset, c.shape) } : {}),
+          ...(c.directions ? { directions: Object.fromEntries(Object.entries(c.directions).map(([d, s]) => [d, collisionForExport(asset, s)])) } : {}),
+          ...(c.frames ? { frames: c.frames.map(f => f - 1) } : {}),
+        },
+      ])
+    ),
+  };
+}
+
 /** The shape relative to the pivot (sprite origin), as exported for the game */
 export function collisionForExport(asset: AssetRecord, shape: CollisionShape) {
   const { x: px, y: py } = asset.pivot;
@@ -482,15 +560,19 @@ export function collisionForExport(asset: AssetRecord, shape: CollisionShape) {
 }
 
 /** A frame scaled up with the shape drawn over it, for review */
-export async function collisionPreview(project: Project, asset: AssetRecord, shape: CollisionShape): Promise<Buffer> {
+export async function collisionPreview(project: Project, asset: AssetRecord, shape: CollisionShape, at: { animation?: string; direction?: string; frame?: number } = {}): Promise<Buffer> {
   const stage = fs.existsSync(path.join(project.assetDir(asset.id), 'base')) ? 'base' : 'frames';
   const onDisk = project.framesOnDisk(asset.id, stage);
-  const anim = asset.defaultAnimation && onDisk[asset.defaultAnimation] ? asset.defaultAnimation : Object.keys(onDisk)[0];
-  const dir = anim ? asset.directions.find(d => onDisk[anim][d]) : undefined;
+  const anim = at.animation && onDisk[at.animation] ? at.animation : asset.defaultAnimation && onDisk[asset.defaultAnimation] ? asset.defaultAnimation : Object.keys(onDisk)[0];
+  // a flipped direction shows its source's frame, flipped
+  const wanted = at.direction && anim && (onDisk[anim][at.direction] || onDisk[anim][asset.mirror[at.direction]]) ? at.direction : undefined;
+  const dir = wanted ?? (anim ? asset.directions.find(d => onDisk[anim][d]) : undefined);
+  const source = dir && asset.mirror[dir] && !onDisk[anim!]?.[dir] ? asset.mirror[dir] : dir;
   const { width, height } = asset.canvas;
   const k = Math.max(1, Math.min(8, Math.floor(480 / Math.max(width, height))));
-  let frame: Rgba | undefined = anim && dir ? await decode(onDisk[anim][dir][0]) : undefined;
-  if (frame && dir && asset.mirror[dir]) frame = flipAroundColumn(frame, asset.pivot.x);
+  const files = anim && source ? onDisk[anim][source] : undefined;
+  let frame: Rgba | undefined = files ? await decode(files[Math.min(files.length, Math.max(1, at.frame ?? 1)) - 1]) : undefined;
+  if (frame && dir && source !== dir) frame = flipAroundColumn(frame, asset.pivot.x);
   const base = frame
     ? await sharp(await encode(frame)).resize(width * k, height * k, { kernel: project.isPixelArt(asset) ? 'nearest' : 'lanczos3' }).png().toBuffer()
     : await sharp({ create: { width: width * k, height: height * k, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer();

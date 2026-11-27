@@ -70,7 +70,7 @@ export function previewHtml(project: Project, asset: AssetRecord, items: Content
       <label>Scale <input id="scale" type="range" min="1" max="8" value="3" /></label>
       <label><input id="guides" type="checkbox" checked /> pivot &amp; baseline</label>
       <label><input id="playing" type="checkbox" checked /> play</label>
-      ${asset.collision ? '<label><input id="collision" type="checkbox" checked /> collision</label>' : ''}
+      ${asset.collision || Object.keys(asset.collisions ?? {}).length ? '<label><input id="collision" type="checkbox" checked /> collision</label>' : ''}
     </div>
     <div id="error"></div>
     <canvas id="stage"></canvas>
@@ -192,7 +192,12 @@ export function previewHtml(project: Project, asset: AssetRecord, items: Content
                 ctx.fillRect(x + (ASSET.pivot.x + 0.5) * s - 4, y + (ASSET.pivot.y + 0.5) * s, 9, 1);
                 ctx.fillRect(x + (ASSET.pivot.x + 0.5) * s, y + (ASSET.pivot.y + 0.5) * s - 4, 1, 9);
               }
-              if (collision && showCollision?.checked) {
+              // an animation's own shape (Phase 19): its direction's, else its own, on its frames; else the asset's
+              const own = collision?.animations?.[cell.animation];
+              const frameNow = cell.sprite.currentAnimationState?.currentFrame ?? 0;
+              const shape = own && (!own.frames || own.frames.includes(frameNow)) ? (own.directions?.[cell.direction] ?? own.shape) : own ? undefined : collision?.type ? collision : undefined;
+              if (shape && showCollision?.checked) {
+                const collision = shape;
                 const ox = x + ASSET.pivot.x * s, oy = y + ASSET.pivot.y * s;
                 ctx.strokeStyle = 'rgba(0,200,120,0.95)';
                 ctx.fillStyle = 'rgba(0,200,120,0.2)';

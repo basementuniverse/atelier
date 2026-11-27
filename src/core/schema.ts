@@ -408,7 +408,9 @@ export const AnimationSpec = z.object({
   /** The prompt / template last used to generate it */
   action: z.string().optional(),
   /** Made by normalise_frames from another animation through one of the asset's variants (don't edit its frames) */
-  derived: z.object({ from: z.string(), variant: z.string() }).optional(),
+  derived: z.object({ from: z.string(), variant: z.string(), /** the source's frames it holds (1-based), when the variant keeps only some (Phase 19) */ frames: z.array(z.number().int().positive()).optional() }).optional(),
+  /** a held item's layer (Phase 19): drawn over animation `of`, frame for frame, with the parts the body hides already taken out */
+  layer: z.object({ of: z.string(), item: z.string() }).optional(),
   /** Drawn by animate_from_skeleton: the motion it followed, and the px of transparent margin added around raw frames for it */
   skeleton: z.object({ id: z.string(), animation: z.string(), pad: z.number().int().nonnegative().default(0) }).optional(),
   /** Drawn by animate_from_skeleton from a 3D motion (Phase 8): its id in art/motions/, and the margin, as for skeleton */
@@ -520,6 +522,11 @@ export const Variant = z.object({
   animations: z.array(z.string()).optional(),
   /** give the variant frames the asset's baked drop shadow too (default: yes, except silhouettes) */
   shadow: z.boolean().optional(),
+  /**
+   * Phase 19: only these frames of each source (1-based), so the sheet holds just the frames a game flashes on;
+   * one list for every animation, or a list per animation (those not named keep every frame)
+   */
+  frames: z.union([z.array(z.number().int().positive()).min(1), z.record(z.string(), z.array(z.number().int().positive()).min(1))]).optional(),
 });
 export type Variant = z.infer<typeof Variant>;
 
@@ -530,6 +537,19 @@ export const CollisionShape = z.discriminatedUnion('type', [
   z.object({ type: z.literal('polygon'), points: z.array(Vec2).min(3) }),
 ]);
 export type CollisionShape = z.infer<typeof CollisionShape>;
+
+/**
+ * Collision for one animation (Phase 19): an attack's reach, or a body that
+ * turns with the sprite. `shape` stands for every direction, `directions`
+ * one each (flipped directions included, mirrored about the pivot); `frames`
+ * (1-based) are the frames it applies on, default all of them.
+ */
+export const AnimationCollision = z.object({
+  shape: CollisionShape.optional(),
+  directions: z.record(z.string(), CollisionShape).optional(),
+  frames: z.array(z.number().int().positive()).optional(),
+});
+export type AnimationCollision = z.infer<typeof AnimationCollision>;
 
 // -----------------------------------------------------------------------------
 // Skeletons (art/skeletons/<id>.json) and rigs (how one fits an asset)
@@ -684,6 +704,27 @@ export const CutoutConfig = z.object({
   overlap: z.number().int().nonnegative().optional(),
   /** stops per frame of the motion */
   samples: z.number().int().min(1).max(8).default(2),
+  /** Phase 19: named points on bones (a hand, a muzzle), baked as tracks the game reads with getAttachmentPoint */
+  points: z.array(z.object({ name: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/), bone: z.string(), along: z.number().min(-1).max(2).default(1) })).optional(),
+  /**
+   * Phase 19: items held on a bone (a sword in the hand), each one more part: `image` is an asset (its still in
+   * the same direction), a frame reference or a PNG; `grip` the point in it that's held (default its bottom
+   * middle); drawn just in front of the bone's part, or `behind` it
+   */
+  held: z
+    .array(
+      z.object({
+        name: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/),
+        bone: z.string(),
+        along: z.number().min(-1).max(2).default(1),
+        image: z.string(),
+        grip: Vec2.optional(),
+        behind: z.boolean().optional(),
+      })
+    )
+    .optional(),
+  /** Phase 19: each part's normal map, cut from the still's (default: when the asset has normal maps) */
+  normals: z.boolean().optional(),
 });
 export type CutoutConfig = z.infer<typeof CutoutConfig>;
 
@@ -845,9 +886,32 @@ export type ModelFit = z.infer<typeof ModelFit>;
  * its front turned to +Z by front.yaw, set on the ground under the pivot when
  * it is loaded (the lowest point at y = 0, the footprint centred).
  */
+/**
+ * An item the rigged model holds (Phase 19): another asset's model on one of
+ * its bones, placed once at rest and carried by the bone from there.
+ */
+export const HeldModel = z.object({
+  name: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/),
+  /** the asset whose model is held */
+  from: z.string(),
+  /** a VRM bone of a humanoid rig (rightHand), or a joint's own name */
+  bone: z.string().default('rightHand'),
+  /** the point held, in the item's units from its ground point (the bottom middle of its box) */
+  grip: V3.default([0, 0, 0]),
+  /** degrees about x, then y, then z, at rest, in the rig's frame (+Y up, facing +Z) */
+  rotation: V3.default([0, 0, 0]),
+  /** rig units from the bone at rest */
+  offset: V3.default([0, 0, 0]),
+  /** its longest side, as a share of the character's height */
+  length: z.number().positive().default(0.4),
+});
+export type HeldModel = z.infer<typeof HeldModel>;
+
 export const ModelRecord = z.object({
   /** relative to the asset folder: models/<genId>.glb */
   file: z.string(),
+  /** items it holds (Phase 19): animate_from_model renders each as a layer of its own, <animation>-<name> */
+  held: z.array(HeldModel).optional(),
   /** "<provider>:<model>", e.g. fal:trellis-2, ludo:prop, primitives */
   source: z.string(),
   /** sha256 of the image it was made from */
@@ -1073,6 +1137,8 @@ export const AssetRecord = z.object({
   /** suffix → variant: normalise_frames writes <animation>-<suffix> for each source animation */
   variants: z.record(z.string().regex(/^[a-z0-9][a-z0-9-_]*$/), Variant).default({}),
   collision: CollisionShape.optional(),
+  /** animation → its own collision (Phase 19), exported in the same <id>-collision item */
+  collisions: z.record(z.string(), AnimationCollision).optional(),
   rig: Rig.optional(),
   cutout: CutoutConfig.optional(),
   normalMap: NormalMapConfig.optional(),

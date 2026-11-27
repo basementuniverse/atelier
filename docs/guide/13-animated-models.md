@@ -42,6 +42,16 @@ The model needs to be a whole figure standing apart: rig it after `generate_mode
 
 For a motion that starts away from the stand pose (a carry, a crouch), **`pose_still { motion }`** (free) cuts the stand still along the rig's bones and moves each part into the motion's pose (`at`: 0–1 through it). The result is raw frames of `<motion>-pose`. Pass that as `animate_transfer_motion { fromAnimation: '<motion>-pose' }`: Ludo then starts from the character's own drawing, already in the pose, rather than a still redrawn by a model. Check limbs that cross the body by eye. Character kits use it too ([page 16](16-character-kits.md)).
 
+## Recipe: something in the hand
+
+> Using Atelier, put `**<sword>**`'s model in `**<knight>**`'s right hand, blade forward, and render its walk.
+
+1. **`model_hold { name: 'sword', from: 'sword', rotation: [90, 0, 0] }`** (free) puts another asset's model on a bone (`bone`, default `rightHand`; a joint name for other rigs). It's placed once at rest: its `grip` (default the bottom middle of its box) on the bone, moved by `offset`, turned by `rotation` (degrees about x, y and z in the rig's frame: +Y up, facing +Z), its longest side `length` of the character's height (default 0.4). From there the bone carries it. The result shows the model holding it from four directions; pass `motion` and `at` to see it mid-swing.
+2. **`animate_from_model { output: 'direct' }`** (or `'pixel'`) renders the body as before, and each held item as a layer of its own, `walk-sword`. A layer holds only the item's pixels that are in sight, with whatever the body hides already taken out, so the game draws it over the body frame for frame and gets the depth right: in front of the body when the sword swings forward, behind it when it swings back. The game can also swap the item or leave it out.
+3. **`export_asset`** lists the layers in `<id>-layers` (`{ "walk": { "sword": "walk-sword" } }`).
+
+`render_model` shows the model with what it holds. A layer's normals come from its own pixels, not the model. Held items are for rendered frames: a video for Ludo and PixelLab's keypoints leave them out.
+
 ## Recipe: animals and other bodies
 
 > Using Atelier, rig `**<wolf>**` as a quadruped, add Ludo's walk preset to it, and render it in 4 directions.

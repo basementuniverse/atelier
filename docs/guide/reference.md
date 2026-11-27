@@ -93,6 +93,7 @@ See [3D motions](12-motions.md).
 | --- | --- | --- |
 | `rig_model` | Rigs the asset's model (paid: Ludo 1 credit, or Meshy on fal about $0.20), and measures the rig's own front | `type` (`humanoid`, `quadruped`, `other`), `provider` (`ludo` \| `fal`) |
 | `model_clip` | Adds a motion made for the rig (paid, Ludo): a preset, or candidates from a prompt, shown side by side | `preset` or `prompt`, `name`, `mirror`, `inPlace`, `variants`, `loop` |
+| `model_hold` | Puts another asset's model on a bone of the rigged model (free); `animate_from_model`'s direct and pixel outputs render it as a layer, `<animation>-<name>`, with what the body hides taken out | `name`, `from`, `bone`, `grip`, `rotation`, `offset`, `length`, `remove`; `motion`/`clip` and `at` for the sheet |
 | `model_clip_pick` | Keeps one of a prompted clip's candidates under the call's name; the others leave the list (free). Without `keep`, shows them | `keep`, `clip`, `as`, `drop`, `direction` |
 | `animate_from_model` | Plays a library motion or a clip on the rig, per direction; `frames: 1` renders a still (rest pose, or posed `at`) | `motion` or `clip`, `animation`, `directions` (a list or a preset), `output` (`direct`, `pixel`, `video`, `keypoints`), `frames`, `at`, `fps`; video: `prompt`, `fromAnimation`, `duration`, `fitDuration`, `model`, `qa` (`minHeadRatio`, `maxSeam`, `retries`); `acceptSeam`, `sheet` |
 | `model_texture_edit` | Recolours part of the model's texture, in the model and its rig, by colour range (free) | `select` (`hue`, `saturation`, `value`), `to` or `sample`, `grow`, `dryRun`. On the Model page's Texture tab: painted areas, a colour picked on the model, or the still's own colours |
@@ -144,11 +145,11 @@ Art direction for other assets, never exported. See [Reference images](10-refere
 | --- | --- | --- |
 | `outline` | An outline (bake or variant) | `width`, `colour`, `corners`, `inner`, `as`, `name` |
 | `drop_shadow` | A ground ellipse, an offset shadow, or the shadow the asset's 3D model casts (`model`) | `shape` (`ellipse` \| `offset` \| `model`), `opacity`, `width`, `height`, `offset` |
-| `hit_flash` | `<anim>-hit` variants | `colour`, `strength`, `animations` |
+| `hit_flash` | `<anim>-hit` variants | `colour`, `strength`, `animations`, `frames` (only some frames: `<id>-variant-frames` says which) |
 | `silhouette` | `<anim>-silhouette` variants | `colour`, `opacity` |
 | `palette_swap` | A recolour (new asset, bake or variant) | `map`, `tolerance`, `hue`, `saturation`, `lightness`, `as`, `newId` |
 | `normal_map` | Normal maps for every frame, rebuilt by each normalise; `method: 'depth'` is paid, once per frame; `method: 'model'` takes the model's own normals for directions rendered from it | `method`, `strength`, `bevel`, `detail`, `relief`, `flipY`, `animations`, `remove` |
-| `collision_shape` | A stored collision shape | `shape` (`feet` \| `box` \| `circle` \| `polygon`), `inset`, `set` |
+| `collision_shape` | A collision shape for the asset, or (Phase 19) one animation's own: per direction (flips mirrored), on chosen frames; all in `<id>-collision` | `shape` (`box`, `feet`, `circle`, `polygon`), `animations`, `animation`, `perDirection`, `frames`, `directions`, `direction`, `feet`, `inset`, `maxPoints`, `set`, `remove` |
 | `attachment_keyframes` | An attachment point that moves frame by frame in one animation: by hand, or following a skeleton joint; exported as `sprite`'s `attachmentPointKeyframes` | `point`, `animation`, `directions`, `keyframes` (`frame`, `x`, `y`), `joint` (e.g. `RIGHT ARM`), `offset`, `remove` |
 
 All effect tools take `remove: true` to undo.
@@ -237,7 +238,7 @@ See [Character kits and the Studio](16-character-kits.md). All free except `kit_
 | Tool | Does |
 | --- | --- |
 | `export_asset` | Sheet, content list and preview page for one asset. The web app's **Export preview** page (`#/ship/<id>`) plays the last export through the real packages |
-| `export_cutout` | A character as parts on bones, with motions baked for `CutoutSprite` (`animations`, which can include 3D motions, `directions`, `overlap`, `samples`, `remove`); `export_asset` repeats it |
+| `export_cutout` | A character as parts on bones, with motions baked for `CutoutSprite` (`animations`, which can include 3D motions, `directions`, `overlap`, `samples`, `points` (named points on bones, read with `getAttachmentPoint`), `held` (items held on a bone, as parts), `normals` (each part's normals, drawn with `drawNormals`), `remove`); `export_asset` repeats it |
 | `export_project` | Every asset, plus a combined `exports/content.json` (`onlyApproved`) |
 
 ## Frame references

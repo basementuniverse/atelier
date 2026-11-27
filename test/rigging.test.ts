@@ -12,6 +12,8 @@ import { normaliseAsset, animateTransferMotion } from '../src/core/ops.js';
 import { setNormalMap } from '../src/core/normals.js';
 import {
   addModelClip,
+  heldSheet,
+  setHeld,
   candidatesSheet,
   clipCandidates,
   pickClip,
@@ -29,6 +31,7 @@ import { BONES, BONE_NAMES, REQUIRED, defaultBody, fk, mannequinMeshes } from '.
 import { invert, loadRig, nodeWorlds, posedMeshes } from '../web/render/skin.js';
 import { multiply } from '../web/render/camera.js';
 import { writeGlb } from '../web/render/gltf.js';
+import { primitiveMeshes } from '../web/render/primitives.js';
 import { rotX } from '../web/render/quat.js';
 import { blank, decode, encode } from '../src/image/raw.js';
 import { fakeLudo, fakePixelLabSkeleton } from './fakes.js';
@@ -329,6 +332,47 @@ describe('rig_model and model_clip (paid, on fakes)', () => {
     expect(kept).toMatchObject({ kept: 'kneel', dropped: ['kneel-1'], orphaned: ['kneel-1'] });
     expect(p.asset('knight').model!.rig!.clips.map(c => c.name)).toEqual(['idle-breathe', 'kneel']);
     expect(clipCandidates(p, 'knight', 'kneel')).toEqual(['kneel']);
+  });
+
+  it('holds another model on a bone, rendered as a layer with what the body hides taken out (Phase 19)', async () => {
+    const p = await knight({ rigged: true });
+    p.createAsset({ id: 'sword', kind: 'prop', description: 'a sword', canvas: { width: 32, height: 32 }, directions: ['s'] });
+    fs.mkdirSync(path.join(p.assetDir('sword'), 'models'), { recursive: true });
+    fs.writeFileSync(path.join(p.assetDir('sword'), 'models', 'sword.glb'), writeGlb({ meshes: primitiveMeshes([{ type: 'box', position: [0, 0.5, 0], size: [0.1, 1, 0.1] }]) }));
+    p.updateAsset('sword', { model: { file: 'models/sword.glb', source: 'test' } });
+    expect(() => setHeld(p, { assetId: 'knight', name: 'sword' })).toThrow(/from/);
+    setHeld(p, { assetId: 'knight', name: 'sword', from: 'sword', rotation: [90, 0, 0], length: 0.5 });
+    expect(p.asset('knight').model!.held).toMatchObject([{ name: 'sword', from: 'sword', bone: 'rightHand', length: 0.5 }]);
+    const sheet = await heldSheet(p, 'knight');
+    expect(sheet.subarray(1, 4).toString()).toBe('PNG');
+    const m = motionFrom2D(humanoid('h'), 'walk3d', MOTION_TEMPLATES['walk-8']());
+    saveMotion(p, m, 'project');
+    // east drawn rather than flipped from west, so the right hand is near one way and far the other
+    p.replaceAsset('knight', a => void (a.mirror = {}), 'test');
+    const r = await animateFromModel(p, new Providers(), { assetId: 'knight', motion: 'walk3d', output: 'direct', directions: ['s', 'w', 'e'], frames: 4 });
+    expect(r.warnings.join(' ')).not.toMatch(/never in sight/);
+    const spec = p.asset('knight').animations['walk3d-sword'];
+    expect(spec).toMatchObject({ frames: 4, layer: { of: 'walk3d', item: 'sword' } });
+    for (const d of ['s', 'w', 'e']) expect(p.listFrameFiles('knight', 'raw', 'walk3d-sword', d)).toHaveLength(4);
+    // seen from the side the sword is in sight; seen from the other side the body hides some of it
+    const seen = async (d: string) => {
+      let n = 0;
+      for (const f of p.listFrameFiles('knight', 'raw', 'walk3d-sword', d)) {
+        const img = await decode(f);
+        for (let i = 3; i < img.data.length; i += 4) if (img.data[i]) n++;
+      }
+      return n;
+    };
+    expect(await seen('s')).toBeGreaterThan(0);
+    expect(await seen('w')).not.toBe(await seen('e'));
+    // the body's own frames have no sword in them
+    const body = await decode(p.listFrameFiles('knight', 'raw', 'walk3d', 's')[0]);
+    const layer = await decode(p.listFrameFiles('knight', 'raw', 'walk3d-sword', 's')[0]);
+    let overlapOnly = 0;
+    for (let i = 3; i < layer.data.length; i += 4) if (layer.data[i] && !body.data[i]) overlapOnly++;
+    expect(overlapOnly).toBeGreaterThan(0);
+    setHeld(p, { assetId: 'knight', name: 'sword', remove: true });
+    expect(p.asset('knight').model!.held).toBeUndefined();
   });
 
   it('keeps the motion contract: a converted walk records its contacts', async () => {

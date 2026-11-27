@@ -452,6 +452,100 @@ describe('export_cutout', () => {
   });
 });
 
+describe('held items, points and normals (Phase 19)', () => {
+  async function rigged() {
+    const project = new Project(tempDir());
+    project.init({ name: 'cut19' });
+    project.createAsset({ id: 'hero', kind: 'character', description: 'd', canvas: { width: 64, height: 64 }, directions: ['s', 'w', 'e'], mirror: { e: 'w' } });
+    project.writeFrames('hero', 'raw', 'stand', 's', [await encode(drawFront())]);
+    project.writeFrames('hero', 'raw', 'stand', 'w', [await encode(drawSide())]);
+    await normaliseAsset(project, { assetId: 'hero' });
+    createSkeleton(project);
+    const size = { width: 64, height: 64 };
+    project.updateAsset('hero', { rig: { skeleton: 'humanoid', rest: { s: { animation: 'stand', size, joints: frontBody(), source: 'estimate' }, w: { animation: 'stand', size, joints: sideBody(), source: 'estimate' } } } });
+    // a sword: a 3×12 blade on a 3×3 grip, drawn upright
+    const sword = blank(8, 16);
+    fillRect(sword, 3, 0, 2, 12, [200, 200, 220]);
+    fillRect(sword, 2, 12, 4, 3, [120, 70, 30]);
+    fs.writeFileSync(path.join(project.root, 'sword.png'), await encode(sword));
+    return project;
+  }
+
+  it('bakes named points, and holds an item at one that turns with the bone but never stretches', async () => {
+    const project = await rigged();
+    const build = await buildCutout(project, project.asset('hero'), {
+      animations: ['walk'],
+      points: [{ name: 'hand-r', bone: 'forearm_r' }],
+      held: [{ name: 'sword', bone: 'forearm_r', image: 'sword.png' }],
+    });
+    expect(build.warnings).toEqual([]);
+    const s = build.rig.directions.s as { parts: { bone: string; joint: { x: number; y: number } }[]; points: Record<string, { x: number; y: number }> };
+    const pivot = project.asset('hero').pivot;
+    // the right wrist, frontBody's RIGHT ARM at (32 − 7, 38)
+    expect(s.points['hand-r']).toMatchObject({ x: 25 - pivot.x, y: 38 - pivot.y });
+    const order = s.parts.map(p => p.bone);
+    expect(order.indexOf('held:sword')).toBe(order.indexOf('forearm_r') + 1);
+    expect(s.parts.find(p => p.bone === 'held:sword')!.joint).toEqual({ x: s.points['hand-r'].x, y: s.points['hand-r'].y });
+    const walk = build.rig.animations.walk.directions.s;
+    expect(walk['point:hand-r.x']).toBeDefined();
+    expect(walk['held:sword.rotation']).toBeDefined();
+    // never stretched: its scale stays 1 while the forearm's changes
+    expect(new Set((walk['held:sword.scale'] as TrackOptions).stops.map(x => x.value))).toEqual(new Set([1]));
+    expect(Object.keys(build.atlas.regions)).toContain('s_held_sword');
+    // behind: just before the bone instead
+    const behind = await buildCutout(project, project.asset('hero'), { animations: ['walk'], held: [{ name: 'sword', bone: 'forearm_r', image: 'sword.png', behind: true }] });
+    const b = (behind.rig.directions.s as { parts: { bone: string }[] }).parts.map(p => p.bone);
+    expect(b.indexOf('held:sword')).toBe(b.indexOf('forearm_r') - 1);
+    await expect(buildCutout(project, project.asset('hero'), { held: [{ name: 'x', bone: 'tail', image: 'sword.png' }] })).rejects.toThrow(/doesn't have/);
+  });
+
+  it("cuts each part's normals from the still's, into a sheet that lines up", async () => {
+    const project = await rigged();
+    for (const d of ['s', 'w']) {
+      const n = blank(64, 64);
+      for (let i = 0; i < 64 * 64; i++) n.data.set([128, 128, 255, 255], i * 4);
+      project.writeFrames('hero', 'normals', 'stand', d, [await encode(n)]);
+    }
+    const build = await buildCutout(project, project.asset('hero'), { animations: ['walk'], normals: true });
+    expect(build.normalsSheet).toBeDefined();
+    const [colour, normals] = [await decode(build.sheet), await decode(build.normalsSheet!)];
+    expect([normals.width, normals.height]).toEqual([colour.width, colour.height]);
+    // visible in one, visible in the other, place for place
+    for (let i = 3; i < colour.data.length; i += 4) expect(normals.data[i] > 0).toBe(colour.data[i] > 0);
+    const part = (build.rig.directions.s as { parts: { normals?: string }[] }).parts[0];
+    expect(part.normals).toMatch(/^hero-cutout-normals-atlas_s_/);
+    // without normal maps: a warning, and none
+    fs.rmSync(path.join(project.assetDir('hero'), 'normals'), { recursive: true });
+    const none = await buildCutout(project, project.asset('hero'), { animations: ['walk'], normals: true });
+    expect(none.normalsSheet).toBeUndefined();
+    expect(none.warnings.join()).toMatch(/no normal map/);
+  });
+});
+
+describe('CutoutSprite attachment points (Phase 19)', () => {
+  class Motion {
+    progress = 0;
+    current: Record<string, number> = { 'point:hand.x': 5, 'point:hand.y': -10, 'point:hand.rotation': 0.5 };
+    constructor(readonly options: unknown) {}
+    update() {}
+  }
+  const rig = {
+    directions: { w: { parts: [], points: { hand: { x: 3, y: -12, rotation: 1 } } }, e: { mirror: 'w' } },
+    animations: { walk: { duration: 1, mode: 'repeat', directions: { w: {} } } },
+  };
+
+  it('reads a point from the motion, else its rest place, and flips it for a flipped direction', () => {
+    const sprite = new CutoutSprite(rig as never, (n: string) => n, Motion);
+    sprite.direction = 'w';
+    expect(sprite.getAttachmentPoint('hand')).toEqual({ x: 3, y: -12, rotation: 1 });
+    sprite.play('walk');
+    expect(sprite.getAttachmentPoint('hand')).toEqual({ x: 5, y: -10, rotation: 0.5 });
+    sprite.direction = 'e';
+    expect(sprite.getAttachmentPoint('hand')).toEqual({ x: 1 - 5, y: -10, rotation: Math.PI - 0.5 });
+    expect(sprite.getAttachmentPoint('foot')).toBeUndefined();
+  });
+});
+
 describe('CutoutSprite', () => {
   /** MultiAnimation's surface, with time run by hand */
   class FakeMotion {

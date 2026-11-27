@@ -154,6 +154,8 @@ describe('MCP server', () => {
         'motion_from_video',
         'model_clip_pick',
         'generate_pose',
+        // Phase 19
+        'model_hold',
         // Phase 9
         'rig_model',
         'model_clip',

@@ -108,7 +108,12 @@ export function ExportPlayer({ bundle }) {
               ctx.fillRect(x + (bundle.pivot.x + 0.5) * s - 4, y + (bundle.pivot.y + 0.5) * s, 9, 1);
               ctx.fillRect(x + (bundle.pivot.x + 0.5) * s, y + (bundle.pivot.y + 0.5) * s - 4, 1, 9);
             }
-            if (collision && g) {
+            // an animation's own shape (Phase 19): its direction's, else its own, on its frames; else the asset's
+            const own = collision?.animations?.[cell.animation];
+            const now = cell.sprite.currentAnimationState?.currentFrame ?? 0;
+            const shape = own ? (!own.frames || own.frames.includes(now) ? own.directions?.[cell.direction] ?? own.shape : undefined) : collision?.type ? collision : undefined;
+            if (shape && g) {
+              const collision = shape;
               const ox = x + bundle.pivot.x * s;
               const oy = y + bundle.pivot.y * s;
               ctx.strokeStyle = 'rgba(0,200,120,0.95)';

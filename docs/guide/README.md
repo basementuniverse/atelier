@@ -113,10 +113,10 @@ The prompts in these pages use `<angle brackets>` for the parts you fill in.
 
 ## What's coming
 
-Phases 0–18 are built. Phases 19–21 are a backlog of smaller ideas ([SPEC.md](../SPEC.md) §12). Still to come, so don't expect these to work:
+Phases 0–19 are built. Phases 20–21 are a backlog of smaller ideas ([SPEC.md](../SPEC.md) §12). Still to come, so don't expect these to work:
 
 - **Painting and posing in the conversation:** the mask painter, skeleton editor and markup tools as side-panel widgets. For now they're in the web app.
-- **Smaller gaps:** editing per-frame attachment points by dragging on the asset page (they're set through Claude for now); collision shapes per animation and direction; held items and normals on cut-out parts.
+- **Smaller gaps:** editing per-frame attachment points and collision shapes by dragging on the asset page (they're set through Claude for now).
 - **Waiting on live runs:** several provider routes are built but haven't been tried with real credit (fal's multi-view models and Tripo, Meshy, SAM 3D Body, Ludo's clips and `rig: true` models, Qwen-Image-Edit on Replicate, PixelLab's `/image-to-pixelart`, tiles pro and interpolation, quadruped rigs, Ludo's re-posing, motion from video, and the web app's assistant on the Anthropic API). [SPEC.md](../SPEC.md) §9 and §12 list them; they may need small fixes once run. TRELLIS.2 and Hunyuan3D on fal, Ludo's hero model and rig, and Ludo's transfer motion guided by the character's own rigged model have been run live.
 
 [SPEC.md](../SPEC.md) §10 and §12 have the full plan.

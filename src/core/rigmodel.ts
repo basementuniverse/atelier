@@ -6,7 +6,7 @@ import type { Providers } from '../providers/registry.js';
 import type { JobState, Provider } from '../providers/provider.js';
 import type { PendingOp } from './db.js';
 import type { ProviderName } from './env.js';
-import type { AssetRecord, Body, Motion, ModelRecord } from './schema.js';
+import { HeldModel, type AssetRecord, type Body, type Motion, type ModelRecord } from './schema.js';
 import { applyMirror, ensureAnimation, mergeResults, runOp, saveSource, type OpResult } from './pipeline.js';
 import { archiveModel, assetModel, assetScale, defaultOutput, modelOf, modelsDir, targetDirections, touchesEdge } from './models.js';
 import { assetFrame, defaultSupersample, directionView, lightVector, loadModel, modelPath, passPng, renderView, shownPng, texturesWithGamma, type Frame } from './render.js';
@@ -21,10 +21,10 @@ import { encodeVideo } from './mannequin.js';
 import { LudoClient } from '../providers/ludo.js';
 import { FalClient, glbOf } from '../providers/fal.js';
 import { BONES, REQUIRED, defaultBody, mirrorName } from '../../web/render/humanoid.js';
-import { loadRig, nodeWorlds, posedMeshes, restLocal, type Rig } from '../../web/render/skin.js';
-import { compose, multiply, transformPoint, translation, viewCamera } from '../../web/render/camera.js';
+import { invert, loadRig, nodeWorlds, posedMeshes, restLocal, type Rig } from '../../web/render/skin.js';
+import { compose, multiply, transformDirection, transformPoint, translation, viewCamera } from '../../web/render/camera.js';
 import { frontMatrix, render, type Pass, type RenderResult, type Texture } from '../../web/render/raster.js';
-import { IDENTITY, conj, mul, rotate, slerp, sub3, type Quat, type V3 } from '../../web/render/quat.js';
+import { IDENTITY, conj, fromEuler, mul, rotate, slerp, sub3, type Quat, type V3 } from '../../web/render/quat.js';
 
 /**
  * Animated 3D characters (SPEC §12 Phase 9): an asset's model, rigged by a
@@ -469,6 +469,115 @@ export function performanceOf(project: Project, asset: AssetRecord, opts: { moti
     pose: (L, f) => poseRigWithClip(L, clip, f, entry.loop),
     contacts: () => [],
   };
+}
+
+// -----------------------------------------------------------------------------
+// Held items (Phase 19): another model on a bone, rendered as its own layer
+// -----------------------------------------------------------------------------
+
+export type PreparedHeld = {
+  name: string;
+  node: number;
+  meshes: RigMesh[];
+  textures: (Texture | null)[];
+  /** the item placed at rest, in the rig's space */
+  rest: Float64Array;
+  /** the bone's world at rest, inverted: a frame's bone world × this carries the item */
+  restInv: Float64Array;
+};
+
+type RigMesh = ReturnType<typeof posedMeshes>[number];
+
+/** The model's held items, loaded and placed at rest on their bones */
+export async function heldItems(project: Project, asset: AssetRecord, L: LoadedRig, only?: string[]): Promise<PreparedHeld[]> {
+  const list = (modelOf(project, asset)?.held ?? []).filter(h => !only || only.includes(h.name));
+  const out: PreparedHeld[] = [];
+  for (const h of list) {
+    const item = project.asset(h.from);
+    const record = modelOf(project, item);
+    if (!record) throw new Error(`"${h.from}" (held as ${h.name}) has no model: generate_model on it first.`);
+    const M = await loadModel(modelPath(project, item, record));
+    const node = L.humanoid && L.map[h.bone] !== undefined ? L.map[h.bone] : L.rig.nodes.findIndex((n: { name?: string }) => n.name === h.bone || normaliseName(n.name ?? '') === normaliseName(h.bone));
+    if (node === undefined || node < 0) throw new Error(`The rig has no bone "${h.bone}" to hold ${h.name} with${L.humanoid ? ' (VRM names: rightHand, leftHand, …)' : ''}.`);
+    const k = (h.length * (L.size[1] || 1)) / Math.max(...M.size, 1e-6);
+    const at = transformPoint(L.restWorlds[node], [0, 0, 0]);
+    const q = fromEuler(h.rotation, 'XYZ');
+    const rest = multiply(multiply(translation(at[0] + h.offset[0], at[1] + h.offset[1], at[2] + h.offset[2]), compose([0, 0, 0], q, [k, k, k])), translation(-h.grip[0], -h.grip[1], -h.grip[2]));
+    out.push({ name: h.name, node, meshes: M.scene.meshes as RigMesh[], textures: M.textures, rest, restInv: invert(L.restWorlds[node]) });
+  }
+  return out;
+}
+
+/** A held item where its bone carries it in a pose; `flat` paints it one colour (for working out what it covers) */
+function heldMeshes(h: PreparedHeld, worlds: Float64Array[], textureBase: number, flat?: number[]): RigMesh[] {
+  const M = multiply(multiply(worlds[h.node], h.restInv), h.rest);
+  return h.meshes.map(m => {
+    const n = m.positions.length / 3;
+    const positions = new Float32Array(n * 3);
+    const normals = m.normals ? new Float32Array(n * 3) : null;
+    for (let v = 0; v < n; v++) {
+      positions.set(transformPoint(M, [m.positions[v * 3], m.positions[v * 3 + 1], m.positions[v * 3 + 2]]).slice(0, 3), v * 3);
+      if (normals && m.normals) {
+        // the item is scaled: a normal is turned, then brought back to unit length
+        const d = transformDirection(M, [m.normals[v * 3], m.normals[v * 3 + 1], m.normals[v * 3 + 2]]);
+        const l = Math.hypot(d[0], d[1], d[2]) || 1;
+        normals.set([d[0] / l, d[1] / l, d[2] / l], v * 3);
+      }
+    }
+    const material = flat ? { ...m.material, color: flat, texture: null } : { ...m.material, texture: m.material.texture === null ? null : m.material.texture + textureBase };
+    return { ...m, positions, normals, ...(flat ? { colors: null } : {}), material };
+  });
+}
+
+/** Meshes in the rig's space, rendered as renderPosed renders the rig */
+function renderMeshes(L: LoadedRig, meshes: RigMesh[], textures: (Texture | null)[], view: View & { yaw: number }, frame: Frame, opts: { passes?: Pass[]; frontYaw?: number; supersample?: number; light?: number[] }): RenderResult {
+  const camera = viewCamera({ ...view, width: frame.width, height: frame.height, scale: frame.scale, origin: frame.origin, radius: L.radius * 1.5 });
+  return render({ meshes }, camera, {
+    passes: opts.passes ?? ['colour'],
+    textures,
+    model: multiply(frontMatrix(opts.frontYaw ?? 0), translation(L.ground[0], L.ground[1], L.ground[2])),
+    supersample: opts.supersample,
+    light: opts.light ? { direction: opts.light } : undefined,
+  });
+}
+
+/**
+ * A held item's layer for one pose: its own colours, with an alpha that's
+ * the share of each pixel where it's the visible surface (a second render,
+ * the body black and the item white, gives that share), so drawn over the
+ * body's frame it shows in front where it's in front and nowhere it's hidden.
+ */
+export function heldLayer(L: LoadedRig, held: PreparedHeld[], which: number, worlds: Float64Array[], view: View & { yaw: number }, frame: Frame, opts: { frontYaw?: number; supersample?: number; gamma?: number; pass?: Pass; light?: number[] }) {
+  const h = held[which];
+  const pass = opts.pass ?? 'colour';
+  const own = renderMeshes(L, heldMeshes(h, worlds, 0), texturesWithGamma(h.textures, opts.gamma), view, frame, { ...opts, passes: [pass] })[pass]!;
+  const body = posedMeshes(L.rig, worlds).map(m => ({ ...m, colors: null, material: { ...m.material, color: [0, 0, 0, 1], texture: null } }));
+  const others = held.flatMap((x, i) => (i === which ? [] : heldMeshes(x, worlds, 0, [0, 0, 0, 1])));
+  const cover = renderMeshes(L, [...body, ...others, ...heldMeshes(h, worlds, 0, [1, 1, 1, 1])], [], view, frame, { ...opts, passes: ['colour'] }).colour!;
+  const out = { width: own.width, height: own.height, data: new Uint8ClampedArray(own.data.length) };
+  let visible = 0;
+  for (let i = 0; i < own.data.length; i += 4) {
+    const a = Math.round((cover.data[i] / 255) * cover.data[i + 3]);
+    if (!a || !own.data[i + 3]) continue;
+    out.data[i] = own.data[i];
+    out.data[i + 1] = own.data[i + 1];
+    out.data[i + 2] = own.data[i + 2];
+    out.data[i + 3] = Math.min(a, own.data[i + 3]);
+    visible++;
+  }
+  return { image: out, visible };
+}
+
+/** The rig and what it holds, together, as one picture (for looking at; frames keep them apart) */
+export function renderWithHeld(L: LoadedRig, held: PreparedHeld[], worlds: Float64Array[], view: View & { yaw: number }, frame: Frame, opts: { passes?: Pass[]; frontYaw?: number; supersample?: number; light?: number[]; gamma?: number } = {}): RenderResult {
+  if (!held.length) return renderPosed(L, worlds, view, frame, opts);
+  const textures = texturesWithGamma(L.textures, opts.gamma);
+  const meshes: RigMesh[] = posedMeshes(L.rig, worlds);
+  for (const h of held) {
+    meshes.push(...heldMeshes(h, worlds, textures.length));
+    textures.push(...texturesWithGamma(h.textures, opts.gamma));
+  }
+  return renderMeshes(L, meshes, textures, view, frame, opts);
 }
 
 /** Render a posed rig at a view and frame: placed on the ground, turned to face s */
@@ -974,16 +1083,30 @@ export async function animateFromModel(project: Project, providers: Providers, o
     const f = perf.kind === 'motion' ? spriteFrameTime(perf.motion, i, frames) : (perf.loop ? i / frames : i / Math.max(1, frames - 1)) * perf.span;
     return perf.pose(L, f);
   };
+  // held items (Phase 19): each its own layer, <animation>-<item>, drawn over the body frame for frame
+  const held = await heldItems(project, asset, L);
+  const layerName = (item: string) => `${name}-${item}`;
+  for (const h of held) if (asset.animations[layerName(h.name)] && !asset.animations[layerName(h.name)].layer) throw new Error(`"${layerName(h.name)}" is an animation of its own: name the held item or the animation differently.`);
+  const unseen = new Set(held.map(h => h.name));
   for (const d of directions) {
     const view = directionView(project, asset, d);
     const out: Buffer[] = [];
+    const layers: Buffer[][] = held.map(() => []);
     for (let i = 0; i < frames; i++) {
-      const r = renderPosed(L, poseAt(i), view, frame, { passes: ['colour'], frontYaw: front, gamma, supersample });
+      const worlds = poseAt(i);
+      const r = renderPosed(L, worlds, view, frame, { passes: ['colour'], frontYaw: front, gamma, supersample });
       if (touchesEdge(r.colour!)) clipped.add(d);
       out.push(await passPng(r.colour!));
+      for (const [k, h] of held.entries()) {
+        const layer = heldLayer(L, held, k, worlds, view, frame, { frontYaw: front, gamma, supersample });
+        if (layer.visible) unseen.delete(h.name);
+        layers[k].push(await passPng(layer.image));
+      }
     }
     project.writeFrames(asset.id, 'raw', name, d, out);
+    for (const [k, h] of held.entries()) project.writeFrames(asset.id, 'raw', layerName(h.name), d, layers[k]);
   }
+  if (unseen.size) warnings.push(`${[...unseen].join(', ')}: never in sight (hidden by the body, or off the canvas). Check its bone, offset and rotation with model_hold.`);
   if (clipped.size) warnings.push(`${[...clipped].join(', ')}: the character reaches the edge of the canvas in some frames and is cut off. Make the canvas bigger, or move the pivot.`);
   ensureAnimation(project, asset.id, name, frames);
   const contacts = perf && frames > 1 ? perf.contacts(frames) : [];
@@ -1002,6 +1125,13 @@ export async function animateFromModel(project: Project, providers: Providers, o
     },
   });
   await applyMirror(project, project.asset(asset.id), 'raw', name);
+  // each layer times as the body does, placed by the render as it is (so normalising doesn't move it)
+  for (const h of held) {
+    const spec = project.asset(asset.id).animations[name];
+    ensureAnimation(project, asset.id, layerName(h.name), frames);
+    project.updateAsset(asset.id, { animations: { [layerName(h.name)]: { frames: spec.frames, fps: spec.fps, mode: spec.mode, action: `held ${h.name}`, ...(spec.contacts ? { contacts: spec.contacts } : {}), rendered: spec.rendered, layer: { of: name, item: h.name } } } });
+    await applyMirror(project, project.asset(asset.id), 'raw', layerName(h.name));
+  }
   if (output === 'pixel' && !project.asset(asset.id).pixelate) {
     const { defaultPixelSize } = await import('./pixelate.js');
     project.editAsset(asset.id, { pixelate: { pixelSize: defaultPixelSize(asset) } }, 'pixelate');
@@ -1255,8 +1385,47 @@ export async function renderRigImages(project: Project, opts: { assetId: string;
   const view = { ...base, ...(opts.pitch !== undefined ? { pitch: opts.pitch } : {}), yaw };
   const frame = opts.size ? restFrame(L, opts.size) : assetFrame(project, asset, await rigScale(project, asset, L));
   const passes = opts.passes ?? ['colour'];
-  const r = renderPosed(L, worlds, view, frame, { passes, frontYaw: front, gamma, supersample: opts.supersample ?? defaultSupersample(project), light: lightVector(project.styleGuide().light.direction) });
+  // with what it holds (Phase 19), to see where it sits
+  const held = await heldItems(project, asset, L).catch(() => []);
+  const r = renderWithHeld(L, held, worlds, view, frame, { passes, frontYaw: front, gamma, supersample: opts.supersample ?? defaultSupersample(project), light: lightVector(project.styleGuide().light.direction) });
   const out: { pass: Pass; png: Buffer }[] = [];
   for (const pass of passes) out.push({ pass, png: await shownPng(pass, r[pass]!) });
   return out;
+}
+
+// -----------------------------------------------------------------------------
+// model_hold (Phase 19)
+// -----------------------------------------------------------------------------
+
+export type HoldOptions = { assetId: string; name: string; from?: string; bone?: string; grip?: V3; rotation?: V3; offset?: V3; length?: number; remove?: boolean };
+
+/** Put another asset's model in the rigged model's hand (or take it away): kept on the model record, free */
+export function setHeld(project: Project, opts: HoldOptions): ModelRecord['held'] {
+  const asset = project.asset(opts.assetId);
+  const record = modelOf(project, asset);
+  if (!record?.rig) throw new Error(`"${asset.id}" isn't rigged yet: rig_model first.`);
+  const others = (record.held ?? []).filter(h => h.name !== opts.name);
+  let next = others;
+  if (!opts.remove) {
+    const before = record.held?.find(h => h.name === opts.name);
+    const from = opts.from ?? before?.from;
+    if (!from) throw new Error('Give `from`: the asset whose model is held.');
+    if (!modelOf(project, project.asset(from))) throw new Error(`"${from}" has no model: generate_model on it first.`);
+    next = [...others, HeldModel.parse({ ...before, name: opts.name, from, ...(opts.bone ? { bone: opts.bone } : {}), ...(opts.grip ? { grip: opts.grip } : {}), ...(opts.rotation ? { rotation: opts.rotation } : {}), ...(opts.offset ? { offset: opts.offset } : {}), ...(opts.length ? { length: opts.length } : {}) })];
+  } else if (others.length === (record.held ?? []).length) throw new Error(`"${asset.id}" holds no "${opts.name}".`);
+  // the frames already drawn don't change by themselves: animate_from_model draws the layers again
+  project.replaceAsset(asset.id, a => void (next.length ? (a.model!.held = next) : delete a.model!.held), 'model_hold');
+  return project.asset(asset.id).model!.held;
+}
+
+/** The rig holding its items, from four directions, at rest or posed (at, through a motion or clip) */
+export async function heldSheet(project: Project, assetId: string, opts: { motion?: string; clip?: string; at?: number } = {}): Promise<Buffer> {
+  const { contactSheet } = await import('../image/sheet.js');
+  const frames: Buffer[] = [];
+  const directions = ['s', 'w', 'n', 'e'];
+  for (const direction of directions) {
+    const [img] = await renderRigImages(project, { assetId, ...opts, direction, passes: ['lit'], size: 160, supersample: 2 });
+    frames.push(img.png);
+  }
+  return contactSheet([{ label: opts.motion ?? opts.clip ?? 'rest', frames, captions: directions }], { smooth: true, title: `${assetId}: holding ${(modelOf(project, project.asset(assetId))?.held ?? []).map(h => h.name).join(', ') || 'nothing'}` });
 }

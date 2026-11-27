@@ -21,6 +21,7 @@ Effects always apply in the same order, whatever order you add them: palette swa
 - **`outline`**: `width` in px, `colour`, and `corners: true` for rounder outlines. `inner: true` recolours the sprite's own edge instead of growing it, which helps when the canvas is tight. **Outer outlines need spare canvas:** QA reports pixels pushed past the edge.
 - **`drop_shadow`**: an ellipse on the baseline, as wide as the body (`opacity` defaults to 0.35). It needs a few rows below the baseline; if there's no room, it's raised. In pixel art it's a hard-edged checkerboard, not soft alpha. For UI and icons, use `shape: "offset"` with an `offset` like `{x: 1, y: 1}`. For an asset rendered from a 3D model, `shape: "model"` uses the shadow the model itself casts, rendered beside each direction ([page 11](11-models.md#recipe-the-models-own-shadow)).
 - **`hit_flash`**: adds `walk-hit`, `idle-hit` and so on. In the game, switch to `walk-hit` for a frame or two, keeping the frame index. Limit `animations` to keep the sheet small. Change `colour` (red for poison) and `strength` (1 is flat colour).
+  - **Only some frames:** "flash only on walk frames 1 and 5" (`frames: [1, 5]`, or `{ walk: [1, 5], attack: [3] }` per animation) keeps just those frames, so the sheet holds only what the game flashes on. The export then adds `<id>-variant-frames`, saying which source frame each one is (0-based): `{ "walk-hit": { "from": "walk", "frames": [0, 4] } }`. In the game, swap in `walk-hit` frame `frames.indexOf(walkFrame)` when the walk is on one of those frames. `frames` works for any variant (outline, silhouette).
 - **`collision_shape`**: see [below](#collision-shapes).
 
 To remove one: "remove the outline from `hero`" (`remove: true`).
@@ -74,6 +75,25 @@ Small painted sprites suit it best, and a sprite with strong shapes survives bet
 - **`set`** stores a shape you give by hand.
 
 On export it becomes a fourth content item, `<id>-collision`, relative to the sprite's origin (the feet), and the preview page draws it over every animation. Read it in the game with `ContentManager.get('hero-collision')`.
+
+### Per animation and direction
+
+> Give `**<knight>**`'s `**<attack>**` its own box per direction, on frames **<3 and 4>** only.
+
+An attack's reach, a crouch's lower box, or a long body that turns with the sprite: `collision_shape { animation: 'attack' }` gives that animation its own shape, kept beside the asset's.
+
+- **`perDirection: true`** measures each direction on its own. Flipped directions get their source's shape mirrored about the pivot.
+- **`frames: [3, 4]`** measures only those frames (1-based) and records that the shape applies only on them: an attack's active frames.
+- **`set`** with `animation` (and `direction`) stores a shape you give; **`remove`** with `animation` drops just that one.
+
+The same `<id>-collision` item carries them under `animations`, beside the asset's own shape, which stays where games already read it:
+
+```json
+{ "type": "rect", "x": -6, "y": -8, "width": 12, "height": 8,
+  "animations": { "attack": { "directions": { "e": { "type": "rect", … }, "w": { … } }, "frames": [2, 3] } } }
+```
+
+`frames` there are 0-based, as the game counts them. Use an animation's direction shape if it has one, else its `shape`, else the asset's. The preview page and the web app's export preview draw whichever applies on each frame.
 
 Next: [Review and export](6-review-export.md).
 

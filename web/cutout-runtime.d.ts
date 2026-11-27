@@ -25,4 +25,14 @@ export class CutoutSprite {
   play(name?: string): void;
   update(dt: number): void;
   draw(context: CanvasRenderingContext2D, position?: { x: number; y: number }, scale?: number): void;
+  /**
+   * A named point (export_cutout { points }) now, relative to the sprite's origin in sprite pixels, with the
+   * rotation of its bone in radians; a flipped direction's flip applied. Undefined if there's no such point.
+   */
+  getAttachmentPoint(name: string): { x: number; y: number; rotation: number } | undefined;
+  /**
+   * The parts' normal maps (export_cutout with normals), where draw() puts the parts, each part's vectors
+   * turned with it (and mirrored for a flipped direction). Draw into a normal buffer cleared to (128, 128, 255).
+   */
+  drawNormals(context: CanvasRenderingContext2D, position?: { x: number; y: number }, scale?: number, normals?: (name: string) => any): void;
 }

@@ -89,13 +89,69 @@ export class CutoutSprite {
     }
   }
 
+  /**
+   * A named point (export_cutout { points }) now: where it is
+   * relative to the sprite's origin, in sprite pixels, and which way its bone points (radians), with a
+   * flipped direction's flip applied. Undefined if the rig has no such point.
+   */
+  getAttachmentPoint(name) {
+    const values = this.motion?.current;
+    const rest = this.rig.directions[this.source]?.points?.[name];
+    const key = `point:${name}`;
+    let p;
+    if (values && values[`${key}.x`] !== undefined) p = { x: values[`${key}.x`], y: values[`${key}.y`], rotation: values[`${key}.rotation`] };
+    else if (rest) p = { ...rest };
+    else return undefined;
+    // a flip turns about the middle of the origin's pixel column (draw's translate(-1, 0) then scale(-1, 1))
+    return this.source !== this._direction ? { x: 1 - p.x, y: p.y, rotation: Math.PI - p.rotation } : p;
+  }
+
   /** Where a part's bone is now, relative to the sprite's origin */
   bone(part, values) {
     if (!values) return { x: part.joint.x, y: part.joint.y, rotation: part.angle, scale: 1 };
     return { x: values[`${part.bone}.x`], y: values[`${part.bone}.y`], rotation: values[`${part.bone}.rotation`], scale: values[`${part.bone}.scale`] };
   }
 
-  draw(context, position = { x: 0, y: 0 }, scale = 1) {
+  /**
+   * The parts' normal maps (export_cutout with normals), drawn where draw() puts the parts, each turned
+   * as its part is: a normal on a part that's rotated points the other way on screen, so each part's
+   * normals are rotated (and a flipped direction's mirrored) before drawing. Draw into the game's
+   * normal buffer, cleared to (128, 128, 255). `normals` looks a part's normal image up by name.
+   */
+  drawNormals(context, position = { x: 0, y: 0 }, scale = 1, normals = this.image) {
+    this.draw(context, position, scale, (part, at, flipped) => (part.normals ? this.turnedNormals(normals(part.normals), part.normals, at.rotation - part.angle, flipped) : null));
+  }
+
+  /** A normal image with its vectors turned by an on-screen rotation (and mirrored), cached by a 64th of a turn */
+  turnedNormals(image, name, rotation, flipped) {
+    if (!image) return null;
+    const steps = 64;
+    const step = ((Math.round((rotation / (Math.PI * 2)) * steps) % steps) + steps) % steps;
+    const key = `${name}|${step}|${flipped ? 1 : 0}`;
+    this.normalCache ??= new Map();
+    const hit = this.normalCache.get(key);
+    if (hit) return hit;
+    const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(image.width, image.height) : Object.assign(document.createElement('canvas'), { width: image.width, height: image.height });
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    const data = ctx.getImageData(0, 0, image.width, image.height);
+    // on screen (y down) the part turns by φ; in the normals' frame (green up) that's −φ. A flip mirrors x, and the turn with it
+    const phi = (step / steps) * Math.PI * 2 * (flipped ? -1 : 1);
+    const [c, s] = [Math.cos(phi), Math.sin(phi)];
+    for (let i = 0; i < data.data.length; i += 4) {
+      if (!data.data[i + 3]) continue;
+      let nx = data.data[i] / 127.5 - 1;
+      const ny = data.data[i + 1] / 127.5 - 1;
+      if (flipped) nx = -nx;
+      data.data[i] = Math.round((nx * c + ny * s + 1) * 127.5);
+      data.data[i + 1] = Math.round((-nx * s + ny * c + 1) * 127.5);
+    }
+    ctx.putImageData(data, 0, 0);
+    this.normalCache.set(key, canvas);
+    return canvas;
+  }
+
+  draw(context, position = { x: 0, y: 0 }, scale = 1, pick = part => this.image(part.image)) {
     const flipped = this.source !== this._direction;
     const values = this.motion?.current;
     context.save();
@@ -117,7 +173,8 @@ export class CutoutSprite {
       context.scale(at.scale, 1);
       context.rotate(-part.angle);
       context.translate(-part.joint.x, -part.joint.y);
-      context.drawImage(this.image(part.image), part.offset.x, part.offset.y);
+      const image = pick(part, at, flipped);
+      if (image) context.drawImage(image, part.offset.x, part.offset.y);
       context.restore();
     }
     context.restore();

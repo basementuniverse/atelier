@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { Project } from '../core/project.js';
 import { envFilePath, keyStatus, log } from '../core/env.js';
 import { PRESETS } from '../core/directions.js';
-import { AssetKind, BoneTrack, CollisionShape, Easing, Hex, PixelLabProportions, Projection, RenderStyle, SpriteMode, type Effect } from '../core/schema.js';
+import { AssetKind, BoneTrack, CollisionShape, type AnimationCollision, Easing, Hex, PixelLabProportions, Projection, RenderStyle, SpriteMode, type Effect } from '../core/schema.js';
 import {
   animateFromKeyframes,
   generatePose,
@@ -56,10 +56,10 @@ import { SEAM_WARN_STEPS, blendStoredMotions, claimMotionId, deleteMotion, descr
 import { estimateBodyFromRest, estimateBodySam3d, importMeshy, importMotionFile, meshyCatalogue } from '../core/motionImport.js';
 import { bodyOf } from '../core/motion3d.js';
 import { motionSheet } from '../core/mannequin.js';
-import { addModelClip, animateFromModel, candidatesSheet, clipCandidates, performanceSheet, pickClip, renderRigImages, rigModel } from '../core/rigmodel.js';
+import { addModelClip, animateFromModel, candidatesSheet, clipCandidates, heldSheet, performanceSheet, pickClip, setHeld, renderRigImages, rigModel } from '../core/rigmodel.js';
 import { editModelTexture, shareModel } from '../core/modeltools.js';
 import { MOTION_TEMPLATE_NAMES, QUADRUPED_TEMPLATE_NAMES, humanoid, type MotionTemplate, type QuadrupedTemplate } from '../core/skeleton.js';
-import { collisionForExport, collisionPreview, computeCollision, paletteSwapAsset, setEffect } from '../core/effects.js';
+import { collisionForExport, collisionPreview, computeAnimationCollision, computeCollision, paletteSwapAsset, setEffect } from '../core/effects.js';
 import { setCutout } from '../core/cutout.js';
 import { attachmentSheet, setAttachmentKeyframes } from '../core/attachments.js';
 import { setNormalMap } from '../core/normals.js';
@@ -2067,14 +2067,19 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     name: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional().describe('variant name: its animations are <animation>-<name>'),
     animations: z.array(z.string()).optional().describe('variant: source animations (default: all that are not themselves variants)'),
     remove: z.boolean().optional().describe('remove this baked effect, or the variant with this name'),
+    frames: z
+      .union([z.array(z.number().int().positive()).min(1), z.record(z.string(), z.array(z.number().int().positive()).min(1))])
+      .optional()
+      .describe("variant: only these frames (1-based), as a list for every animation or { animation: [frames] }; the export adds <id>-variant-frames saying which source frame each holds"),
   };
   const shadowArg = z.boolean().optional().describe('variant: also give its frames the baked drop shadow (default: yes, except silhouettes)');
 
   const effectReply = async (
-    args: { assetId: string; as?: 'bake' | 'variant'; name?: string; animations?: string[]; remove?: boolean; shadow?: boolean },
+    args: { assetId: string; as?: 'bake' | 'variant'; name?: string; animations?: string[]; remove?: boolean; shadow?: boolean; frames?: number[] | Record<string, number[]> },
     effect: Effect,
     defaultAs: 'bake' | 'variant'
   ) => {
+    if (args.frames && (args.as ?? defaultAs) !== 'variant') throw new Error('frames chooses which frames a variant keeps: pass as: \'variant\'.');
     const r = await setEffect(project, { ...args, as: args.as ?? defaultAs, effect }, assetId => normaliseAsset(project, { assetId }));
     const lines = [r.summary, r.changed.length ? '' : 'Nothing changed.'];
     if (!r.renormalised && r.changed.length) lines.push('It is applied the next time normalise_frames runs.');
@@ -2132,7 +2137,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Hit flash',
       description:
-        "Flash frames for when something is hit: every animation gets a copy tinted toward colour (default white, strength 1 = flat), as variant animations <animation>-hit (as 'variant', default). The game switches to e.g. walk-hit for a frame or two, keeping the frame index. Limit animations to keep the sheet small.",
+        "Flash frames for when something is hit: every animation gets a copy tinted toward colour (default white, strength 1 = flat), as variant animations <animation>-hit (as 'variant', default). The game switches to e.g. walk-hit for a frame or two, keeping the frame index. Limit animations to keep the sheet small, or frames to keep only the frames the game flashes on ([1, 5], or { walk: [1, 5], attack: [3] }): walk-hit then holds just those, and the export's <id>-variant-frames item says which walk frame each one is (0-based), so the game swaps one in only when it's on one of them.",
       inputSchema: { ...effectArgs, colour: Hex.optional(), strength: z.number().min(0).max(1).optional(), shadow: shadowArg },
     },
     ({ colour, strength, ...args }) => run(() => effectReply(args, { type: 'hit_flash', colour: colour ?? '#ffffff', strength: strength ?? 1 }, 'variant'))
@@ -2188,12 +2193,16 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Collision shape',
       description:
-        "Work out a collision shape from the normalised frames (before effects) and store it on the asset; export_asset then adds a plain JSON item <id>-collision with it relative to the sprite's origin (the pivot), and the preview page draws it. box: the sprite's bounds; feet: the bottom band, for top-down and 3/4 movement (default for characters in those projections); circle; polygon: a convex hull of up to maxPoints. Covers the union of the chosen animations (default: the default animation) over all directions. Or give the shape yourself with set.",
+        "Work out a collision shape from the normalised frames (before effects) and store it on the asset; export_asset then adds a plain JSON item <id>-collision with it relative to the sprite's origin (the pivot), and the preview page draws it. box: the sprite's bounds; feet: the bottom band, for top-down and 3/4 movement (default for characters in those projections); circle; polygon: a convex hull of up to maxPoints. Covers the union of the chosen animations (default: the default animation) over all directions. Or give the shape yourself with set. With animation, the shape is that animation's own (an attack's reach, a crouch's lower box), kept beside the asset's and exported in the same item under animations.<name>: perDirection gives each direction its own (a long body that turns with the sprite; flipped directions mirrored from their source's), and frames (1-based) measures only those frames and says it applies only on them (an attack's active frames; exported 0-based). set with animation (and direction) stores a shape you give; remove with animation drops just that one.",
       inputSchema: {
         assetId: z.string(),
         shape: z.enum(['box', 'feet', 'circle', 'polygon']).optional(),
-        animations: z.array(z.string()).optional(),
+        animations: z.array(z.string()).optional().describe("the asset's own shape: the animations it covers"),
+        animation: z.string().optional().describe("this animation's own shape instead"),
+        perDirection: z.boolean().optional().describe('with animation: a shape for each direction'),
+        frames: z.array(z.number().int().positive()).optional().describe('with animation: the frames (1-based) it is measured on and applies to'),
         directions: z.array(z.string()).optional(),
+        direction: z.string().optional().describe('with animation and set: the one direction the shape is for'),
         feet: z.number().min(0.05).max(1).optional().describe('feet: share of the sprite height (default 0.25)'),
         inset: z.number().int().nonnegative().optional().describe('px to shrink by on each side (forgiving hitboxes)'),
         maxPoints: z.number().int().min(3).max(32).optional(),
@@ -2202,20 +2211,36 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         remove: z.boolean().optional(),
       },
     },
-    ({ set, remove, ...args }) =>
+    ({ set, remove, animation, perDirection, direction, frames, ...args }) =>
       run(async () => {
         const asset = project.asset(args.assetId);
+        const projection = project.styleGuide().projection;
+        const kind = args.shape ?? (asset.kind === 'character' && (projection === 'three-quarter' || projection === 'top-down') ? 'feet' : 'box');
+        if (animation) {
+          if (!asset.animations[animation]) throw new Error(`"${asset.id}" has no animation "${animation}" (it has: ${Object.keys(asset.animations).join(', ')}).`);
+          if (remove) {
+            project.replaceAsset(asset.id, a => void (a.collisions && delete a.collisions[animation]), 'collision_shape');
+            return [text(`Removed ${animation}'s collision shape.`)];
+          }
+          let entry: AnimationCollision;
+          if (set) {
+            const before = asset.collisions?.[animation] ?? {};
+            entry = direction ? { ...before, directions: { ...before.directions, [direction]: set } } : { ...before, shape: set };
+            if (frames?.length) entry = { ...entry, frames: [...new Set(frames)].sort((a, b) => a - b) };
+          } else entry = await computeAnimationCollision(project, { ...args, shape: kind, animation, perDirection, frames });
+          const { asset: updated } = project.replaceAsset(asset.id, a => void (a.collisions = { ...a.collisions, [animation]: entry }), 'collision_shape');
+          const shown = entry.directions ? Object.entries(entry.directions) : entry.shape ? [[direction ?? asset.directions[0], entry.shape] as const] : [];
+          const pics = await Promise.all(shown.slice(0, 8).map(([d, sh]) => collisionPreview(project, updated, sh, { animation, direction: d, frame: entry.frames?.[0] })));
+          return [
+            text(`${animation}'s collision (canvas px)${entry.frames ? ` on frames ${entry.frames.join(', ')}` : ''}: ${JSON.stringify(entry.directions ?? entry.shape)}\nExported in ${asset.id}-collision under animations.${animation}, relative to the pivot.`),
+            ...pics.map(p => image(p)),
+          ];
+        }
         if (remove) {
           project.replaceAsset(asset.id, a => void delete a.collision, 'collision_shape');
           return [text(`Removed ${asset.id}'s collision shape.`)];
         }
-        const projection = project.styleGuide().projection;
-        const shape =
-          set ??
-          (await computeCollision(project, {
-            ...args,
-            shape: args.shape ?? (asset.kind === 'character' && (projection === 'three-quarter' || projection === 'top-down') ? 'feet' : 'box'),
-          }));
+        const shape = set ?? (await computeCollision(project, { ...args, shape: kind }));
         const { asset: updated } = project.replaceAsset(asset.id, a => void (a.collision = shape), 'collision_shape');
         return [
           text(`Collision (canvas px): ${JSON.stringify(shape)}\nExported relative to the pivot: ${JSON.stringify(collisionForExport(updated, shape))}`),
@@ -2677,6 +2702,36 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   );
 
   server.registerTool(
+    'model_hold',
+    {
+      title: 'Put an item in a rigged model\'s hand',
+      description:
+        "Free. Another asset's model (a sword, a torch, a box: generate_model on it, or boxes on the Model page) held on one of the rigged model's bones: placed once at rest (its grip on the bone, plus offset, turned by rotation, its longest side `length` of the character's height) and carried by the bone from there. animate_from_model { output: 'direct' | 'pixel' } then renders each held item as a layer of its own, <animation>-<name>: its own pixels with what the body hides already taken out, so the game draws it over the body frame for frame (export_asset lists them in <id>-layers) and can swap or drop it. render_model shows the model holding it. Frames already drawn don't change by themselves. Returns the model holding it from four directions (at a point through a motion or clip with motion/clip and at).",
+      inputSchema: {
+        assetId: z.string(),
+        name: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/),
+        from: z.string().optional().describe('the asset whose model is held'),
+        bone: z.string().optional().describe('a VRM bone of a humanoid rig (default rightHand), or a joint name'),
+        grip: z.tuple([z.number(), z.number(), z.number()]).optional().describe("the point held, in the item's units from the bottom middle of its box (default that point)"),
+        rotation: z.tuple([z.number(), z.number(), z.number()]).optional().describe("degrees about x, y, z at rest, in the rig's frame (+Y up, facing +Z): [90, 0, 0] lays an upright sword forward"),
+        offset: z.tuple([z.number(), z.number(), z.number()]).optional().describe('rig units from the bone at rest'),
+        length: z.number().positive().optional().describe("its longest side as a share of the character's height (default 0.4)"),
+        remove: z.boolean().optional(),
+        motion: z.string().optional(),
+        clip: z.string().optional(),
+        at: z.number().min(0).max(1).optional(),
+      },
+    },
+    args =>
+      run(async () => {
+        const { motion, clip, at, ...hold } = args;
+        const held = setHeld(project, hold);
+        const lines = [args.remove ? `${args.assetId} no longer holds ${args.name}.` : `${args.assetId} holds ${(held ?? []).map(h => `${h.name} (${h.from} on ${h.bone})`).join(', ')}.`, 'animate_from_model draws the layers again with the next render.'];
+        return [text(lines.join('\n')), image(await heldSheet(project, args.assetId, { motion, clip, at }))];
+      })
+  );
+
+  server.registerTool(
     'model_clip_pick',
     {
       title: "Keep one of a prompted clip's candidates",
@@ -2831,6 +2886,24 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         directions: z.array(z.string()).optional().describe('default: all of the asset\'s; flipped ones reuse their source'),
         overlap: z.number().int().nonnegative().optional().describe('px each part keeps around its joints, so bent limbs leave no gap (default canvas height / 32)'),
         samples: z.number().int().min(1).max(8).optional().describe('stops per frame of a motion (default 2)'),
+        points: z
+          .array(z.object({ name: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/), bone: z.string(), along: z.number().min(-1).max(2).optional() }))
+          .optional()
+          .describe("named points on bones, baked frame by frame (along: 0 the bone's start, 1 its end, the default: forearm_r at 1 is the right wrist); the game reads one with CutoutSprite.getAttachmentPoint(name): position and the bone's rotation"),
+        held: z
+          .array(
+            z.object({
+              name: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/),
+              bone: z.string(),
+              along: z.number().min(-1).max(2).optional(),
+              image: z.string().describe("an asset (its normalised still in the same direction), a frame reference (frames:sword/s) or a PNG path"),
+              grip: vecSchema.optional().describe("the point in the image that's held, in its px (default its bottom middle)"),
+              behind: z.boolean().optional().describe('draw it just behind the bone instead of in front'),
+            })
+          )
+          .optional()
+          .describe('items held on a bone, each one more part: it rides its point, turns with the bone and is never stretched'),
+        normals: z.boolean().optional().describe("each part's normal map, cut from the still's (default: when the asset has normal maps); CutoutSprite.drawNormals draws them turned with their parts"),
         remove: z.boolean().optional().describe('stop exporting a cut-out for this asset'),
       },
     },
@@ -2843,7 +2916,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
           text(
             [
               `Parts: ${project.rel(r.cutout.sheet)}`,
-              `Content list: ${project.rel(r.content)} (+ ${args.assetId}-cutout-sheet, -cutout-atlas, -cutout)`,
+              `Content list: ${project.rel(r.content)} (+ ${args.assetId}-cutout-sheet, -cutout-atlas, -cutout${fs.existsSync(path.join(project.exportDir(), args.assetId, `${args.assetId}-cutout-normals.png`)) ? ', -cutout-normals-sheet, -cutout-normals-atlas' : ''})`,
               `Runtime: ${project.rel(path.join(project.exportDir(), 'cutout-runtime.js'))}`,
               `Preview: ${r.preview}`,
               ...r.cutout.notes,

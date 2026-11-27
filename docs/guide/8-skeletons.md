@@ -107,6 +107,14 @@ Set `knight.direction` at any time and the walk carries on from the same point. 
 - **A limb hidden behind the body** borrows the other side's, a shade darker, so a side view still has two arms. Claude tells you when this happens.
 - **Effects aren't on the parts.** Outlines and shadows stay on the frames, so draw a ground shadow in the game.
 
+**Points, held items and normals:**
+
+> Using Atelier, export `knight` as a cut-out holding `sword` in its right hand, with a point at the left hand.
+
+- **Points** (`points: [{ name: 'hand-l', bone: 'forearm_l' }]`): a named point on a bone, `along` it (0 its start, 1 its end, the default: the wrist), baked frame by frame. `knight.getAttachmentPoint('hand-l')` gives where it is now relative to the sprite's origin, and which way the bone points (radians), flipped directions included: hang a torch or a particle emitter on it.
+- **Held items** (`held: [{ name: 'sword', bone: 'forearm_r', image: 'sword' }]`): one more part, riding a point on the bone. It turns with the bone but never stretches, and is drawn just in front of it (`behind: true` for just behind). `image` is another asset (its still in the same direction), a frame reference or a PNG, drawn as it's held at rest; `grip` is the point in it that's held (default its bottom middle).
+- **Normals** (on by default when the asset has normal maps): each part's normals are cut from the still's, into `<id>-cutout-normals.png` in the same places. `knight.drawNormals(normalContext, position, scale)` draws them where the parts are, each part's normals turned with it, into the game's normal buffer.
+
 ## Recipe: write your own motion
 
 Describe the poses, and check them before spending anything:

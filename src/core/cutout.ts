@@ -1,11 +1,13 @@
 import type { Project } from './project.js';
-import type { AssetRecord, RestPose, Skeleton, SkeletonAnimation } from './schema.js';
+import { CutoutConfig, type AssetRecord, type RestPose, type Skeleton, type SkeletonAnimation } from './schema.js';
 import { directionsToGenerate } from './directions.js';
 import { convexHull } from './effects.js';
 import { cameraPitch, resolveMotion, resolveSkeleton, stillOf, type ResolvedMotion } from './rig.js';
 import { hasMotion } from './motions.js';
 import { boneEnds, facingOf, poseAt, posedJoints, type BoneEnds, type Camera, type Joints, type Point } from './skeleton.js';
-import { alphaBBox, blank, decode, encode, type Rgba } from '../image/raw.js';
+import { alphaBBox, blank, decode, encode, flipAroundColumn, type Rgba } from '../image/raw.js';
+import { readFrameRef } from './references.js';
+import fs from 'node:fs';
 import { contactSheet, type ContactRow } from '../image/sheet.js';
 
 /**
@@ -28,6 +30,10 @@ export type Layout = { bone: string; order: number; ends: BoneEnds; radius: numb
 
 export type Part = Layout & {
   image: Rgba;
+  /** its normal map, cut as the image was (Phase 19) */
+  normals?: Rgba;
+  /** a held item (Phase 19): drawn at a point on this bone, turning with it but never stretched */
+  held?: { bone: string; along: number };
   /** the image's top-left on the canvas */
   left: number;
   top: number;
@@ -251,7 +257,7 @@ function paintInto(image: Rgba, allowed: (x: number, y: number) => boolean) {
 }
 
 /** Cut a still into parts on its bones, back to front. `joints` are in the still's pixels. */
-export function cutParts(still: Rgba, skeleton: Skeleton, joints: Joints, direction: string, overlap: number): Part[] {
+export function cutParts(still: Rgba, skeleton: Skeleton, joints: Joints, direction: string, overlap: number, normals?: Rgba): Part[] {
   const bones = layoutBones(skeleton, joints, direction);
   const spine = bones.find(b => b.order >= 0 && b.order < 1);
   const hull = spine ? trunkHull(skeleton, joints, spine) : [];
@@ -292,32 +298,43 @@ export function cutParts(still: Rgba, skeleton: Skeleton, joints: Joints, direct
 
   dropFragments(owner, width, height);
 
+  const usable = normals && normals.width === width && normals.height === height ? normals : undefined;
   const parts: Part[] = [];
   for (const [index, b] of bones.entries()) {
     const image = blank(width, height);
+    const normal = usable ? blank(width, height) : undefined;
     let pixels = 0;
     for (let i = 0; i < width * height; i++) {
       const p = { x: (i % width) + 0.5, y: Math.floor(i / width) + 0.5 };
       const own = owner[i] === index;
       if (own) pixels++;
       const joint = overlap > 0 && data[i * 4 + 3] && (length(p, b.ends.start) <= overlap || length(p, b.ends.end) <= overlap);
-      if (own || joint) data.copy(image.data, i * 4, i * 4, i * 4 + 4);
+      if (own || joint) {
+        data.copy(image.data, i * 4, i * 4, i * 4 + 4);
+        // the still's own normal, at its own alpha
+        if (normal) usable!.data.copy(normal.data, i * 4, i * 4, i * 4 + 3), (normal.data[i * 4 + 3] = data[i * 4 + 3]);
+      }
     }
     if (!pixels) continue;
-    // what nearer parts hide, in this part's own colours
-    paintInto(image, (x, y) => {
+    // what nearer parts hide, in this part's own colours (and slopes)
+    const hidden = (x: number, y: number) => {
       const i = y * width + x;
       if (owner[i] <= index) return false;
       const p = { x: x + 0.5, y: y + 0.5 };
       return b === spine ? onTrunk(p) : toSegment(p, b.ends.start, b.ends.end).distance <= b.radius;
-    });
+    };
+    paintInto(image, hidden);
+    if (normal) paintInto(normal, hidden);
     const box = alphaBBox(image, 0)!;
-    const cropped = blank(box.right - box.left + 1, box.bottom - box.top + 1);
-    for (let y = 0; y < cropped.height; y++) {
-      const from = ((y + box.top) * width + box.left) * 4;
-      image.data.copy(cropped.data, y * cropped.width * 4, from, from + cropped.width * 4);
-    }
-    parts.push({ ...b, image: cropped, left: box.left, top: box.top, pixels });
+    const crop = (from: Rgba) => {
+      const out = blank(box.right - box.left + 1, box.bottom - box.top + 1);
+      for (let y = 0; y < out.height; y++) {
+        const at = ((y + box.top) * width + box.left) * 4;
+        from.data.copy(out.data, y * out.width * 4, at, at + out.width * 4);
+      }
+      return out;
+    };
+    parts.push({ ...b, image: crop(image), ...(normal ? { normals: crop(normal) } : {}), left: box.left, top: box.top, pixels });
   }
   return parts;
 }
@@ -376,6 +393,21 @@ export function drawPart(target: Rgba, part: Part, move: BoneMove) {
   }
 }
 
+/** A point along a bone: 0 its start, 1 its end */
+function pointOn(ends: BoneEnds, along: number): Point {
+  return { x: ends.start.x + (ends.end.x - ends.start.x) * along, y: ends.start.y + (ends.end.y - ends.start.y) * along };
+}
+
+/** Where a part goes for a set of bone ends: a held item rides its point and turns with its bone, unstretched */
+export function moveOf(part: Part, ends: Record<string, BoneEnds>): BoneMove {
+  if (part.held) {
+    const bone = ends[part.held.bone];
+    return { ...pointOn(bone, part.held.along), rotation: angleOf(bone.start, bone.end), scale: 1 };
+  }
+  const { start, end } = ends[part.bone];
+  return { ...start, rotation: angleOf(start, end), scale: length(start, end) / length(part.ends.start, part.ends.end) };
+}
+
 function compose(parts: Part[], size: { width: number; height: number }, move: (part: Part) => BoneMove): Rgba {
   const out = blank(size.width, size.height);
   for (const part of parts) drawPart(out, part, move(part));
@@ -423,7 +455,7 @@ function track(samples: { progress: number; value: number }[], tolerance: number
 const REPEAT: Record<SkeletonAnimation['mode'], string> = { repeat: 'loop', 'play-once-and-stop': 'once', 'play-once-and-reset': 'once' };
 
 /** A motion in one direction, as options for `new MultiAnimation(...)`: x, y, rotation and scale per bone */
-export function bakeMotion(skeleton: Skeleton, motion: SkeletonAnimation | ResolvedMotion, rest: Joints, camera: Camera, parts: Layout[], origin: Point, samples: number) {
+export function bakeMotion(skeleton: Skeleton, motion: SkeletonAnimation | ResolvedMotion, rest: Joints, camera: Camera, parts: (Layout | Part)[], origin: Point, samples: number, points: { name: string; bone: string; along: number }[] = []) {
   const resolved = 'at' in motion ? motion : undefined;
   const count = Math.max(2, motion.frames * samples);
   const frames = Array.from({ length: count + 1 }, (_, i) => {
@@ -439,27 +471,39 @@ export function bakeMotion(skeleton: Skeleton, motion: SkeletonAnimation | Resol
   const options: Record<string, unknown> = {
     _default: { mode: 'auto', repeat: REPEAT[motion.mode], repeats: 0, duration: motion.duration, interpolationFunction: 'linear' },
   };
-  for (const part of parts) {
-    const size = length(part.ends.start, part.ends.end);
+  /** x, y and rotation (unwrapped, so a limb turning past ±180° keeps turning rather than spinning back the long way) per stop */
+  const movesOf = (at: (ends: Record<string, BoneEnds>) => BoneMove) => {
     let turn = 0;
     let last: number | undefined;
-    const moves = frames.map(({ progress, ends }) => {
-      const { start, end } = ends[part.bone];
-      // a limb turning past ±180° keeps turning, rather than spinning back the long way
-      const angle = angleOf(start, end);
-      if (last !== undefined) turn += Math.round((last - angle) / (Math.PI * 2)) * Math.PI * 2;
-      last = angle;
-      return { progress, x: start.x - origin.x, y: start.y - origin.y, rotation: angle + turn, scale: length(start, end) / size };
+    return frames.map(({ progress, ends }) => {
+      const m = at(ends);
+      if (last !== undefined) turn += Math.round((last - m.rotation) / (Math.PI * 2)) * Math.PI * 2;
+      last = m.rotation;
+      return { progress, x: m.x - origin.x, y: m.y - origin.y, rotation: m.rotation + turn, scale: m.scale };
     });
-    const series = (pick: (m: (typeof moves)[number]) => number) => moves.map(m => ({ progress: round(m.progress), value: round(pick(m)) }));
-    options[`${part.bone}.x`] = track(series(m => m.x), 0.02);
-    options[`${part.bone}.y`] = track(series(m => m.y), 0.02);
-    options[`${part.bone}.rotation`] = track(series(m => m.rotation), 0.002);
-    options[`${part.bone}.scale`] = track(series(m => m.scale), 0.003);
+  };
+  const series = (moves: ReturnType<typeof movesOf>, pick: (m: ReturnType<typeof movesOf>[number]) => number) => moves.map(m => ({ progress: round(m.progress), value: round(pick(m)) }));
+  for (const part of parts) {
+    const moves = movesOf(ends => ('image' in part ? moveOf(part, ends) : moveOf({ ...part, image: blank(1, 1), left: 0, top: 0, pixels: 0 }, ends)));
+    options[`${part.bone}.x`] = track(series(moves, m => m.x), 0.02);
+    options[`${part.bone}.y`] = track(series(moves, m => m.y), 0.02);
+    options[`${part.bone}.rotation`] = track(series(moves, m => m.rotation), 0.002);
+    options[`${part.bone}.scale`] = track(series(moves, m => m.scale), 0.003);
     if (resolved?.kind === '3d') {
-      const depths = frames.map(f => depthOf(f.joints, part.bone));
-      if (depths.every(d => d !== undefined)) options[`${part.bone}.depth`] = track(frames.map((f, i) => ({ progress: round(f.progress), value: round(depths[i]!) })), 0.05);
+      // a held item goes just in front of its bone (higher draws later), or just behind it
+      const held = 'held' in part && part.held ? part : undefined;
+      const bone = held ? held.held!.bone : part.bone;
+      const nudge = held ? (held.order < (parts.find(p => p.bone === bone)?.order ?? 0) ? -0.01 : 0.01) : 0;
+      const depths = frames.map(f => depthOf(f.joints, bone));
+      if (depths.every(d => d !== undefined)) options[`${part.bone}.depth`] = track(frames.map((f, i) => ({ progress: round(f.progress), value: round(depths[i]! + nudge) })), 0.05);
     }
+  }
+  // named points (Phase 19): where the hand is, frame by frame, for the game to hang things on
+  for (const p of points) {
+    const moves = movesOf(ends => ({ ...pointOn(ends[p.bone], p.along), rotation: angleOf(ends[p.bone].start, ends[p.bone].end), scale: 1 }));
+    options[`point:${p.name}.x`] = track(series(moves, m => m.x), 0.02);
+    options[`point:${p.name}.y`] = track(series(moves, m => m.y), 0.02);
+    options[`point:${p.name}.rotation`] = track(series(moves, m => m.rotation), 0.002);
   }
   return options;
 }
@@ -474,6 +518,9 @@ export type CutoutOptions = {
   directions?: string[];
   overlap?: number;
   samples?: number;
+  points?: { name: string; bone: string; along?: number }[];
+  held?: { name: string; bone: string; along?: number; image: string; grip?: Point; behind?: boolean }[];
+  normals?: boolean;
 };
 
 export type CutoutRig = {
@@ -481,13 +528,15 @@ export type CutoutRig = {
   version: 1;
   size: { x: number; y: number };
   origin: Point;
-  directions: Record<string, { parts: { bone: string; image: string; offset: Point; joint: Point; angle: number }[] } | { mirror: string }>;
+  directions: Record<string, { parts: { bone: string; image: string; normals?: string; offset: Point; joint: Point; angle: number }[]; points?: Record<string, { x: number; y: number; rotation: number }> } | { mirror: string }>;
   animations: Record<string, { duration: number; mode: SkeletonAnimation['mode']; contacts?: number[]; frames: number; directions: Record<string, Record<string, unknown>> }>;
 };
 
 export type CutoutBuild = {
   /** the parts of every direction, packed */
   sheet: Buffer;
+  /** their normal maps, packed in the same places (Phase 19) */
+  normalsSheet?: Buffer;
   atlas: { relative: false; width: number; height: number; regions: Record<string, { x: number; y: number; width: number; height: number }> };
   rig: CutoutRig;
   /** one row per direction: the parts, the rest pose, the first animation */
@@ -534,6 +583,53 @@ async function pack(entries: { name: string; image: Rgba }[]) {
   return { png: await encode(sheet), atlas: { relative: false as const, width: sheet.width, height: sheet.height, regions } };
 }
 
+/** Images into the places pack() gave others of the same sizes: a normal map sheet that lines up with the colour one */
+async function packAt(regions: CutoutBuild['atlas']['regions'], size: { width: number; height: number }, entries: { name: string; image: Rgba }[]) {
+  const sheet = blank(size.width, size.height);
+  for (const { name, image } of entries) {
+    const at = regions[name];
+    if (!at) continue;
+    for (let row = 0; row < image.height; row++) image.data.copy(sheet.data, ((at.y + row) * sheet.width + at.x) * 4, row * image.width * 4, (row + 1) * image.width * 4);
+  }
+  return encode(sheet);
+}
+
+/** A flat normal (facing the camera) wherever an image is visible */
+function flatNormals(image: Rgba): Rgba {
+  const out = blank(image.width, image.height);
+  for (let i = 0; i < image.width * image.height; i++) if (image.data[i * 4 + 3]) out.data.set([128, 128, 255, image.data[i * 4 + 3]], i * 4);
+  return out;
+}
+
+/**
+ * A held item's picture for one direction: an asset's normalised still there
+ * (its source's, flipped, for a flipped direction; else its first), or a frame
+ * reference or PNG; cropped to what's visible, with its grip in the crop.
+ */
+async function heldImage(project: Project, asset: AssetRecord, spec: { image: string; grip?: Point }, direction: string): Promise<{ image: Rgba; grip: Point }> {
+  let png: Buffer;
+  let flip = false;
+  const id = spec.image.replace(/^asset:/, '');
+  if (project.hasAsset(id)) {
+    const item = project.asset(id);
+    const onDisk = project.framesOnDisk(item.id, 'frames');
+    const anim = item.defaultAnimation && onDisk[item.defaultAnimation] ? item.defaultAnimation : Object.keys(onDisk)[0];
+    if (!anim) throw new Error(`Held item "${id}" has no normalised frames: run normalise_frames on it.`);
+    const source = onDisk[anim][direction] ? direction : item.mirror[direction] && onDisk[anim][item.mirror[direction]] ? ((flip = true), item.mirror[direction]) : Object.keys(onDisk[anim])[0];
+    png = fs.readFileSync(onDisk[anim][source][0]);
+  } else {
+    png = readFrameRef(project, asset, spec.image);
+  }
+  let img = await decode(png);
+  if (flip) img = flipAroundColumn(img, Math.floor(img.width / 2));
+  const box = alphaBBox(img, 0);
+  if (!box) throw new Error(`Held item image ${spec.image} is empty.`);
+  const cropped = blank(box.right - box.left + 1, box.bottom - box.top + 1);
+  for (let y = 0; y < cropped.height; y++) img.data.copy(cropped.data, y * cropped.width * 4, ((y + box.top) * img.width + box.left) * 4, ((y + box.top) * img.width + box.right + 1) * 4);
+  const grip = spec.grip ? { x: spec.grip.x - box.left, y: spec.grip.y - box.top } : { x: cropped.width / 2, y: cropped.height - 0.5 };
+  return { image: cropped, grip };
+}
+
 /** The bone on the other side of the body, by the skeleton's naming */
 function otherSide(skeleton: Skeleton, bone: string): string | undefined {
   const swapped = bone.replace(/_([lr])$/, (_, side) => (side === 'l' ? '_r' : '_l'));
@@ -554,7 +650,7 @@ function borrowHidden(skeleton: Skeleton, parts: Part[], bones: Layout[]): Part[
     if (!donor) continue;
     const data = Buffer.from(donor.image.data);
     for (let i = 0; i < data.length; i += 4) for (let c = 0; c < 3; c++) data[i + c] = Math.round(data[i + c] * 0.72);
-    out.push({ ...donor, bone: b.bone, order: b.order, image: { ...donor.image, data }, borrowed: donor.bone });
+    out.push({ ...donor, bone: b.bone, order: b.order, image: { ...donor.image, data }, ...(donor.normals ? { normals: donor.normals } : {}), borrowed: donor.bone });
   }
   return out.sort((a, b) => a.order - b.order);
 }
@@ -617,8 +713,15 @@ export async function buildCutout(project: Project, asset: AssetRecord, opts: Om
     })
   );
   const packed: { name: string; image: Rgba }[] = [];
+  const packedNormals: { name: string; image: Rgba }[] = [];
   const rows: ContactRow[] = [];
   const atlasName = `${asset.id}-cutout-atlas`;
+  const normalsAtlas = `${asset.id}-cutout-normals-atlas`;
+  // part normals (Phase 19): cut from the still's normal map, when the asset has them (or asked)
+  const withNormals = opts.normals ?? !!asset.normalMap;
+  const boneNames = new Set(skeleton.bones.map(b => b.name));
+  for (const p of [...(opts.points ?? []), ...(opts.held ?? [])]) if (!boneNames.has(p.bone)) throw new Error(`"${p.name}" is on bone "${p.bone}", which skeleton "${skeleton.id}" doesn't have (${[...boneNames].join(', ')}).`);
+  const pointSpecs = (opts.points ?? []).map(p => ({ name: p.name, bone: p.bone, along: p.along ?? 1 }));
 
   for (const direction of drawn) {
     const rest = asset.rig?.rest[direction];
@@ -631,38 +734,81 @@ export async function buildCutout(project: Project, asset: AssetRecord, opts: Om
     const still = await decode(file);
     const joints = onCanvas(project, rest, await decode(stillOf(project, asset, rest.animation, direction)), still);
     const bones = layoutBones(skeleton, joints, direction);
-    const cut = cutParts(still, skeleton, joints, direction, overlap);
+    const normalFile = withNormals ? project.listFrameFiles(asset.id, 'normals', rest.animation, direction)[0] : undefined;
+    if (withNormals && !normalFile) warnings.push(`${direction}: no normal map for ${rest.animation}, so its parts have none. Run normal_map first.`);
+    const cut = cutParts(still, skeleton, joints, direction, overlap, normalFile ? await decode(normalFile) : undefined);
     if (!cut.length) throw new Error(`${direction}: nothing to cut: is the still empty?`);
     const parts = borrowHidden(skeleton, cut, bones);
+    // held items (Phase 19): one more part each, on a point of their bone, just in front of it (or behind)
+    const restEnds = boneEnds(skeleton, joints);
+    for (const h of opts.held ?? []) {
+      const ends = restEnds[h.bone];
+      if (!ends) {
+        warnings.push(`${direction}: ${h.bone} isn't in the rest pose, so ${h.name} isn't held.`);
+        continue;
+      }
+      const along = h.along ?? 1;
+      const { image, grip } = await heldImage(project, asset, h, direction);
+      const at = pointOn(ends, along);
+      const parent = parts.findIndex(p => p.bone === h.bone);
+      const order = (parts[parent]?.order ?? 0) + (h.behind ? -0.001 : 0.001);
+      // right beside its own bone in the draw order (both forearms can share one order, facing the camera)
+      parts.splice(parent < 0 ? parts.length : h.behind ? parent : parent + 1, 0, {
+        bone: `held:${h.name}`,
+        order,
+        ends: { start: at, end: { x: at.x + Math.cos(angleOf(ends.start, ends.end)), y: at.y + Math.sin(angleOf(ends.start, ends.end)) } },
+        radius: 0,
+        image,
+        ...(withNormals && normalFile ? { normals: flatNormals(image) } : {}),
+        left: at.x - grip.x,
+        top: at.y - grip.y,
+        pixels: 0,
+        held: { bone: h.bone, along },
+      });
+    }
 
     const borrowed = parts.filter(p => p.borrowed);
     if (borrowed.length) notes.push(`${direction}: ${borrowed.map(p => `${p.bone} is hidden in the still, so it borrows ${p.borrowed}`).join('; ')}.`);
     const skipped = bones.filter(b => !parts.some(p => p.bone === b.bone));
     if (skipped.length) warnings.push(`${direction}: ${skipped.map(b => b.bone).join(', ')} can't be seen in the still, so no part moves there.`);
-    const off = restMismatch(still, parts);
+    // a held item isn't in the still: the check is on the body's parts
+    const off = restMismatch(still, parts.filter(p => !p.held));
     if (off > 0.02) warnings.push(`${direction}: at rest the parts differ from the still in ${Math.round(off * 100)}% of its pixels.`);
 
+    const points = Object.fromEntries(
+      pointSpecs.flatMap(p => {
+        const ends = restEnds[p.bone];
+        if (!ends) return [];
+        const at = pointOn(ends, p.along);
+        return [[p.name, { x: round(at.x - origin.x), y: round(at.y - origin.y), rotation: round(angleOf(ends.start, ends.end)) }]];
+      })
+    );
     directions[direction] = {
       parts: parts.map(p => {
-        const name = `${direction}_${p.bone}`;
+        const name = `${direction}_${p.bone.replace(':', '_')}`;
         packed.push({ name, image: p.image });
+        if (p.normals) packedNormals.push({ name, image: p.normals });
         return {
           bone: p.bone,
           image: `${atlasName}_${name}`,
-          offset: { x: p.left - origin.x, y: p.top - origin.y },
+          ...(p.normals ? { normals: `${normalsAtlas}_${name}` } : {}),
+          // a held item sits at a fraction of a pixel: the runtime draws at it, as for the bones
+          offset: { x: round(p.left - origin.x), y: round(p.top - origin.y) },
           joint: { x: round(p.ends.start.x - origin.x), y: round(p.ends.start.y - origin.y) },
           angle: round(angleOf(p.ends.start, p.ends.end)),
         };
       }),
+      ...(Object.keys(points).length ? { points } : {}),
     };
     const camera = { pitch, direction };
-    for (const name of names) animations[name].directions[direction] = bakeMotion(skeleton, resolved[name], joints, camera, parts, origin, samples);
+    const live = pointSpecs.filter(p => restEnds[p.bone]);
+    for (const name of names) animations[name].directions[direction] = bakeMotion(skeleton, resolved[name], joints, camera, parts, origin, samples, live);
 
     const first = resolved[names[0]];
     const shown = Array.from({ length: first.frames }, (_, i) => {
       const progress = first.mode === 'repeat' ? i / first.frames : i / Math.max(1, first.frames - 1);
       const ends = boneEnds(skeleton, first.at(joints, camera, progress));
-      return compose(parts, asset.canvas, part => ({ ...ends[part.bone].start, rotation: angleOf(ends[part.bone].start, ends[part.bone].end), scale: length(ends[part.bone].start, ends[part.bone].end) / length(part.ends.start, part.ends.end) }));
+      return compose(parts, asset.canvas, part => moveOf(part, ends));
     });
     rows.push({
       label: direction,
@@ -683,6 +829,7 @@ export async function buildCutout(project: Project, asset: AssetRecord, opts: Om
   const smooth = !project.isPixelArt(asset);
   return {
     sheet: png,
+    ...(packedNormals.length ? { normalsSheet: await packAt(atlas.regions, atlas, packedNormals) } : {}),
     atlas,
     rig: { type: 'atelier-cutout', version: 1, size: { x: asset.canvas.width, y: asset.canvas.height }, origin, directions, animations },
     review: await contactSheet(rows, { title: `${asset.id}: cut-out`, smooth }),
@@ -702,7 +849,8 @@ export function setCutout(project: Project, opts: CutoutOptions & { remove?: boo
     assetId,
     asset => {
       if (remove) delete asset.cutout;
-      else asset.cutout = { ...config, samples: config.samples ?? 2 };
+      // through the schema, so a point or held item without `along` gets its default
+      else asset.cutout = CutoutConfig.parse({ ...config, samples: config.samples ?? 2 });
     },
     'export_cutout'
   ).asset;

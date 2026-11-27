@@ -9,7 +9,7 @@ import { blank, decode, encode } from '../image/raw.js';
 import { previewHtml, tilesetPreviewHtml } from './preview.js';
 import { autotileLookup, tileFrames, tileMapOptions, tilesetSheet } from '../core/tiles.js';
 import { exportKeyframes } from '../core/attachments.js';
-import { collisionForExport } from '../core/effects.js';
+import { collisionItem } from '../core/effects.js';
 import { buildCutout } from '../core/cutout.js';
 import { ATELIER_ROOT } from '../core/env.js';
 
@@ -221,9 +221,11 @@ async function normalsGrid(project: Project, asset: AssetRecord, rows: SheetRow[
   const empty = await encode(blank(asset.canvas.width, asset.canvas.height));
   const normals = project.framesOnDisk(asset.id, 'normals');
   const cells = rows.map(row => {
-    const source = asset.animations[row.animation]?.derived?.from ?? row.animation;
+    const derived = asset.animations[row.animation]?.derived;
+    const source = derived?.from ?? row.animation;
     return row.files.map((_, i) => {
-      const file = normals[source]?.[row.direction]?.[i];
+      // a variant of some frames: each frame's normals are its source frame's
+      const file = normals[source]?.[row.direction]?.[derived?.frames ? derived.frames[i] - 1 : i];
       return file ? fs.readFileSync(file) : empty;
     });
   });
@@ -297,7 +299,15 @@ export async function exportAsset(project: Project, assetId: string): Promise<Ex
     processors: [{ name: p.sprite }],
   });
   // plain JSON (no processor): the shape relative to the sprite's origin, for the game's own collision code
-  if (asset.collision) items.push({ name: n.collision, type: 'json', args: [collisionForExport(asset, asset.collision)] });
+  // held items' layers (Phase 19): animation → item → the layer animation drawn over it
+  const layers: Record<string, Record<string, string>> = {};
+  for (const [name, a] of Object.entries(asset.animations)) if (a.layer) (layers[a.layer.of] ??= {})[a.layer.item] = name;
+  if (Object.keys(layers).length) items.push({ name: `${asset.id}-layers`, type: 'json', args: [layers] });
+  // variants of some frames (Phase 19): which source frame each holds, 0-based, for the game to swap in at
+  const frameMap = Object.fromEntries(Object.entries(asset.animations).flatMap(([name, a]) => (a.derived?.frames ? [[name, { from: a.derived.from, frames: a.derived.frames.map(f => f - 1) }]] : [])));
+  if (Object.keys(frameMap).length) items.push({ name: `${asset.id}-variant-frames`, type: 'json', args: [frameMap] });
+  const collision = collisionItem(asset);
+  if (collision) items.push({ name: n.collision, type: 'json', args: [collision] });
   // a scene's layout (Phase 17): where each prop cut from it stands, for the game to place their sprites
   if (asset.kind === 'scene') {
     const { scenePlacements, writeSceneLayout } = await import('../core/scene.js');
@@ -317,8 +327,20 @@ export async function exportAsset(project: Project, assetId: string): Promise<Ex
     items.push(
       { name: n.cutoutSheet, type: 'image', args: [`${config.export.imageUrlPrefix.replace(/\/?$/, '/')}${asset.id}/${asset.id}-cutout.png`] },
       { name: n.cutoutAtlas, type: 'json', args: [build.atlas], processors: [{ name: p.textureAtlas, args: [n.cutoutSheet] }] },
+      // part normals (Phase 19): the same places in their own sheet, before the rig that names them
+      ...(build.normalsSheet
+        ? [
+            { name: `${asset.id}-cutout-normals-sheet`, type: 'image', args: [`${config.export.imageUrlPrefix.replace(/\/?$/, '/')}${asset.id}/${asset.id}-cutout-normals.png`] },
+            { name: `${asset.id}-cutout-normals-atlas`, type: 'json', args: [build.atlas], processors: [{ name: p.textureAtlas, args: [`${asset.id}-cutout-normals-sheet`] }] },
+          ]
+        : []),
       { name: n.cutout, type: 'json', args: [build.rig] }
     );
+    const normalsFile = path.join(outDir, `${asset.id}-cutout-normals.png`);
+    if (build.normalsSheet) {
+      fs.writeFileSync(normalsFile, build.normalsSheet);
+      outputs.push(normalsFile);
+    } else fs.rmSync(normalsFile, { force: true });
     const runtime = ['cutout-runtime.js', 'cutout-runtime.d.ts'].map(file => path.join(project.exportDir(), file));
     for (const file of runtime) fs.copyFileSync(path.join(ATELIER_ROOT, 'web', path.basename(file)), file);
     outputs.push(cutoutFile, ...runtime);

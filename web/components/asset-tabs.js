@@ -260,7 +260,7 @@ function Finishing({ d, reload, at }) {
       <h2>Normal maps, collision, pixelate</h2>
       <dl class="kv">
         <dt>normal map</dt><dd>${a.normalMap ? effectText(a.normalMap) || 'on' : html`<span class="muted">none (normal_map)</span>`}</dd>
-        <dt>collision</dt><dd>${a.collision ? `${a.collision.type}${a.collision.type === 'box' ? ` ${a.collision.width}×${a.collision.height}` : ''}` : html`<span class="muted">none (collision_shape)</span>`}</dd>
+        <dt>collision</dt><dd>${a.collision ? `${a.collision.type}${a.collision.type === 'rect' ? ` ${a.collision.width}×${a.collision.height}` : ''}` : html`<span class="muted">none (collision_shape)</span>`}${Object.entries(a.collisions ?? {}).map(([anim, c]) => html`<div class="muted">${anim}: ${c.directions ? `per direction (${Object.keys(c.directions).join(' ')})` : c.shape?.type ?? ''}${c.frames ? `, frames ${c.frames.join(', ')}` : ''}</div>`)}</dd>
         <dt>pixelate</dt><dd>${a.pixelate ? effectText(a.pixelate) || 'on' : html`<span class="muted">none (pixelate)</span>`}</dd>
         <dt>cut-out</dt><dd>${a.cutout ? 'set' : html`<span class="muted">none (export_cutout)</span>`}</dd>
       </dl>
