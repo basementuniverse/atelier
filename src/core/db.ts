@@ -71,6 +71,12 @@ export type PendingOp = {
   clip?: { name: string; preset?: string; prompt?: string; loop: boolean };
   /** motion (Phase 8): Meshy library clips to import, and where to */
   meshy?: { actionIds: number[]; into: 'project' | 'library' };
+  /** a still re-posed by name (Ludo /assets/sprite/pose, Phase 18): the pose; its suggested motion prompt goes on the animation */
+  pose?: { name: string };
+  /** keyframes interpolated by PixelLab (Phase 18): one job a pair of keyframes (sources/<id>/keyframe-<n>.png), the in-betweens put between them */
+  interpolation?: { keyframes: number; dropLast?: boolean };
+  /** motion from a video (Phase 18): one SAM 3D Body job per frame (each job's direction is frame-<i>), built into this motion */
+  video?: { id: string; into: 'project' | 'library'; fps: number; frames: number; file: string; name?: string; smooth?: number; tags?: string[] };
   /** body (Phase 8): the still SAM 3D Body measured, and the sizes to scale its keypoints by */
   body?: { direction: string; width: number; stillWidth: number };
   /** edit: the frame it was made from and its mask are in sources/<id>/ (input-frame.png, input-mask.png), so the result is put back on the frame */

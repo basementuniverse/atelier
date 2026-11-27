@@ -47,8 +47,11 @@ For a motion that starts away from the stand pose (a carry, a crouch), **`pose_s
 > Using Atelier, rig `**<wolf>**` as a quadruped, add Ludo's walk preset to it, and render it in 4 directions.
 
 1. **`rig_model { type: 'quadruped' }`** uses Ludo's general rig.
-2. **`model_clip { preset: '<id>' }`** (paid, Ludo) retargets a preset onto it. `motion_presets` lists them. Or describe the motion: `model_clip { prompt: 'trots forward', variants: 3 }` returns three candidates, `trots-forward-1` to `-3`; look at them with `render_model { clip, at }` or on the Model page and use the best.
-3. **`animate_from_model { clip: '<name>' }`** renders it like a motion.
+2. **`model_clip { preset: '<id>' }`** (paid, Ludo) retargets a preset onto it. `motion_presets` lists them. Or describe the motion: `model_clip { prompt: 'trots forward', variants: 3 }` returns three candidates, `trots-forward-1` to `-3`, side by side in one sheet.
+3. **Keep the best candidate:** "keep trots-forward-2". **`model_clip_pick { keep }`** (free) gives it the call's name (`trots-forward`, or `as`), and the other candidates leave the clip list; their files stay in `models/clips/`. Without `keep`, it shows the candidates again. Animations already drawn from the kept clip follow its new name; ones drawn from a dropped candidate keep their frames, and the result names them. On the Model page, the **Rig** card plays each candidate with a **Keep** button under it.
+4. **`animate_from_model { clip: '<name>' }`** renders it like a motion.
+
+For a four-legged character drawn in pixel art, with no 3D model, see [quadrupeds on the 2D route](8-skeletons.md#recipe-a-quadruped).
 
 Humanoids can have clips too: a prompted motion is quick when the library has nothing close.
 
@@ -68,7 +71,7 @@ Rendered frames look 3D. To keep a painted or pixel-art look, the motion can gui
 
 ## The Model page
 
-The **Rig** card shows the rig (who rigged it, how many joints, whether it's a humanoid) and plays any of its clips, or any library motion on a humanoid rig, in the direction you choose. **Rig front** shows the rig's own front, measured or set by hand, and saves a new one.
+The **Rig** card shows the rig (who rigged it, how many joints, whether it's a humanoid) and plays any of its clips, or any library motion on a humanoid rig, in the direction you choose. **Rig front** shows the rig's own front, measured or set by hand, and saves a new one. A prompted clip's candidates play side by side under it, each with **Keep**.
 
 ## Troubleshooting
 

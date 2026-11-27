@@ -63,9 +63,10 @@ import { addDirectionNote, deleteTemplate, editDirectionNote, listTemplates, not
 import { claudePath, listWork, scheduledRunDue, startWork, stopWork } from '../core/work.js';
 import { blenderPath } from '../core/blender.js';
 import { editModelTexture } from '../core/modeltools.js';
-import { MotionExistsError, deleteMotion, editStoredMotion, getMotion, historySummary, motionSeconds, libraryDir, listMotions, describeSeam, seamReport, stepHistory } from '../core/motions.js';
-import { importMotionFile } from '../core/motionImport.js';
-import { renderRigImages } from '../core/rigmodel.js';
+import { exportMotion } from '../core/vrma.js';
+import { MotionExistsError, blendStoredMotions, deleteMotion, editStoredMotion, getMotion, historySummary, motionSeconds, libraryDir, listMotions, describeSeam, seamReport, stepHistory } from '../core/motions.js';
+import { importMotionFile, meshyCatalogue } from '../core/motionImport.js';
+import { pickClip, renderRigImages } from '../core/rigmodel.js';
 import { bodyOf, motionJoints3d } from '../core/motion3d.js';
 import { cameraPitch, resolveMotion, stillOf } from '../core/rig.js';
 import type { Joints } from '../core/skeleton.js';
@@ -130,6 +131,7 @@ const MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.hex': 'text/plain; charset=utf-8',
   '.glb': 'model/gltf-binary',
+  '.vrma': 'model/gltf-binary',
 };
 
 function vendorFile(specifier: string): string {
@@ -941,6 +943,32 @@ export async function startWebServer(
           const r = await importMotionFile(project, { data, filename: b.name, id: b.id, into: b.into, clip: b.clip, inPlace: b.inPlace, overwrite: b.overwrite, tags: b.tags });
           return { ...r, file: undefined };
         }
+        if (method === 'GET' && id === 'meshy') {
+          // Meshy's library (Phase 18): free to list; importing is paid, so the page queues it for Claude
+          return meshyCatalogue(project, { search: query.get('search') ?? undefined, category: query.get('category') || undefined, limit: Number(query.get('limit') ?? 60) || 60 });
+        }
+        if (method === 'POST' && id === 'blend') {
+          const b = z
+            .object({
+              from: z.string(),
+              to: z.string(),
+              frames: z.number().int().min(2).max(120).optional(),
+              at: z.number().int().nonnegative().optional(),
+              toFrame: z.number().int().nonnegative().optional(),
+              include: z.enum(['transition', 'all']).optional(),
+              id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional(),
+              into: z.enum(['project', 'library']).optional(),
+            })
+            .strict()
+            .parse(body);
+          const r = blendStoredMotions(project, b);
+          return { motion: r.motion, where: r.where, notes: r.notes, continueAt: r.continueAt, seam: null, history: historySummary(project, r.motion.id, r.where) };
+        }
+        if (method === 'POST' && id && sub === 'export') {
+          const b = z.object({ rootMotion: z.boolean().optional() }).strict().parse(body ?? {});
+          const r = exportMotion(project, { id, ...b });
+          return { file: project.rel(r.file), url: fileUrl(r.file), bytes: r.bytes, warnings: r.warnings };
+        }
         if (method === 'GET' && id && !sub) {
           const { motion, where } = getMotion(project, id);
           return { motion, where, seam: motion.loop ? describeSeam(seamReport(motion)) : null, history: historySummary(project, id, where) };
@@ -1034,7 +1062,7 @@ export async function startWebServer(
         const mask = req.kind === 'mask' && typeof req.result?.mask === 'string' ? fileUrl(path.join(project.root, req.result.mask)) : undefined;
         if (req.kind === 'pose') {
           const stills = Object.fromEntries(Object.entries(req.payload.poses as Record<string, PoseStart>).map(([d, p]) => [d, fileUrl(path.join(project.root, p.image))]));
-          return { ...req, stills, motions: withMotions3d(Object.keys(project.skeleton(String(req.payload.skeleton)).animations)) };
+          return { ...req, stills, motions: withMotions3d(project.skeleton(String(req.payload.skeleton))) };
         }
         return { ...req, candidates, image, mask };
       }
@@ -1292,6 +1320,12 @@ export async function startWebServer(
             const r = await fitModelView(project, { assetId: id, ...b });
             return { ...(await modelView(id)), warnings: r.warnings };
           }
+          if (method === 'POST' && parts[3] === 'clips') {
+            // keep one of a prompted clip's candidates (Phase 18): free
+            const b = z.object({ keep: z.string(), as: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional(), drop: z.boolean().optional() }).strict().parse(body);
+            const r = pickClip(project, { assetId: id, ...b });
+            return { ...(await modelView(id)), kept: r.kept, dropped: r.dropped };
+          }
           if (method === 'POST' && parts[3] === 'pose') {
             // the rigged model playing a motion or a clip (Phase 9), as frames for the page to play
             const b = z.object({ motion: z.string().optional(), clip: z.string().optional(), direction: z.string(), count: z.number().int().min(1).max(48).optional(), size: z.number().int().min(32).max(512).optional() }).strict().parse(body);
@@ -1371,7 +1405,7 @@ export async function startWebServer(
             return {
               ...starts,
               stills: Object.fromEntries(Object.entries(starts.poses).map(([d, p]) => [d, fileUrl(path.join(project.root, p.image))])),
-              motions: withMotions3d(Object.keys(skeleton.animations)),
+              motions: withMotions3d(skeleton),
               skeletonData: skeleton,
               drawnFrom: drawnFrom(id),
             };
@@ -1441,8 +1475,10 @@ export async function startWebServer(
     return { joints: (rest: Joints, camera: { pitch: number; direction: string }, frames: number) => motionJoints3d(body, motion, rest, camera, frames) };
   }
 
-  /** A skeleton's animations, then the 3D motions (Phase 8) that don't share a name with one */
-  function withMotions3d(names: string[]): string[] {
+  /** A skeleton's animations, then the 3D motions (Phase 8) that don't share a name with one: humanoids only, since 3D motions move humanoid bodies */
+  function withMotions3d(skeleton: { animations: Record<string, unknown>; body?: string }): string[] {
+    const names = Object.keys(skeleton.animations);
+    if (skeleton.body === 'quadruped') return names;
     return [...names, ...listMotions(project).map(m => m.id).filter(id => !names.includes(id))];
   }
 

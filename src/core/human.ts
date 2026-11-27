@@ -8,7 +8,7 @@ import { DEFAULT_STAND_ANIMATION, normaliseAsset } from './ops.js';
 import { directionsToGenerate } from './directions.js';
 import { cameraPitch, resolveMotion, resolveSkeleton, stillOf } from './rig.js';
 import { hasMotion } from './motions.js';
-import { JOINTS, fitRest, motionJoints, type Joints } from './skeleton.js';
+import { JOINTS, fitRest, fitRestQuadruped, jointLabels, motionJoints, type Joints } from './skeleton.js';
 import { Annotation, SkeletonAnimation, Vec2, type AssetRecord, type RestPose } from './schema.js';
 import { alphaBBox, decode, imageSize } from '../image/raw.js';
 import { normaliseMask } from '../image/markup.js';
@@ -172,7 +172,7 @@ export async function poseStarts(
     }
     const box = alphaBBox(await decode(file));
     if (!box) throw new Error(`${project.rel(file)} is empty.`);
-    poses[direction] = { image: project.rel(file), animation, size: await imageSize(file), joints: fitRest(box, direction, pitch), source: 'new' };
+    poses[direction] = { image: project.rel(file), animation, size: await imageSize(file), joints: skeleton.body === 'quadruped' ? fitRestQuadruped(box, direction, pitch) : fitRest(box, direction, pitch), source: 'new' };
   }
   if (!Object.keys(poses).length) throw new Error(`"${asset.id}" has no still to pose in any direction (${missing.join(', ')}): generate its still poses first.`);
   return { skeleton: skeleton.id, poses, missing };
@@ -241,13 +241,15 @@ export function applyPoseEdit(
 ): PoseEdit {
   const r = PoseResult.parse(opts.input);
   const { assetId, starts } = opts;
-  const moved = (a: Joints, b: Record<string, { x: number; y: number }>) => JOINTS.some(j => Math.abs(a[j]?.x - b[j].x) > 0.01 || Math.abs(a[j]?.y - b[j].y) > 0.01);
+  // a quadruped's own joints (Phase 18), else PixelLab's 18
+  const labels = project.hasSkeleton(opts.skeleton) ? jointLabels(project.skeleton(opts.skeleton)) : [...JOINTS];
+  const moved = (a: Joints, b: Record<string, { x: number; y: number }>) => labels.some(j => Math.abs(a[j]?.x - b[j].x) > 0.01 || Math.abs(a[j]?.y - b[j].y) > 0.01);
   const rest: Record<string, RestPose> = {};
   const changed: string[] = [];
   for (const [direction, joints] of Object.entries(r.poses)) {
     const start = starts[direction];
     if (!start) throw new Error(`This pose edit doesn't cover direction "${direction}"`);
-    const missing = JOINTS.filter(j => !joints[j]);
+    const missing = labels.filter(j => !joints[j]);
     if (missing.length) throw new Error(`The ${direction} pose has no ${missing.join(', ')}`);
     const touched = moved(start.joints, joints);
     if (touched) changed.push(direction);
@@ -256,7 +258,7 @@ export function applyPoseEdit(
       animation: start.animation,
       size: start.size,
       // the provider's draw order stays with the joint
-      joints: Object.fromEntries(JOINTS.map(j => [j, { ...start.joints[j], x: joints[j].x, y: joints[j].y }])),
+      joints: Object.fromEntries(labels.map(j => [j, { ...start.joints[j], x: joints[j].x, y: joints[j].y }])),
       source: touched ? 'human' : 'fit',
     };
   }

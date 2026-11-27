@@ -80,6 +80,14 @@ export function fakeLudo(
       }
       return queue(path === '/assets/image' ? 'createImage' : 'editImage', results);
     }
+    if (path === '/assets/sprite/pose') {
+      // the documented result: one entry a variation, each with a motion prompt suggested for it
+      const results = [];
+      for (let i = 0; i < (body.n ?? 1); i++) {
+        results.push({ url: serve(`pose-${n}-${i}.png`, await figurePng({ size: 64, canvas: size, colour: [200, 40 * i, 60] })), pose: body.pose, description: body.description ?? '', motion_prompt: `from ${body.pose}, swing the sword down` });
+      }
+      return queue('generatePose', results, 0.5 * (body.n ?? 1));
+    }
     if (path === '/assets/image/remove-background') {
       return queue('removeBackground', { url: serve(`bg-${n}.png`, await figurePng({ size: 32 })) });
     }
@@ -448,6 +456,18 @@ export function fakePixelLabSkeleton(
       });
       // the cost isn't known yet: it arrives on the finished job
       return json(200, { usage: null, background_job_id: id, status: 'processing' });
+    }
+    if (url.endsWith('/interpolation-v2')) {
+      // the in-betweens only: 14 for keyframes up to 64 px, 2 above, at the larger keyframe's size per axis
+      const a = body.start_image.size;
+      const b = body.end_image.size;
+      const size = { width: Math.max(a.width, b.width), height: Math.max(a.height, b.height) };
+      const count = Math.max(size.width, size.height) <= 64 ? 14 : 2;
+      const frames: Buffer[] = [];
+      for (let i = 0; i < count; i++) frames.push(await figurePng({ size: size.width, canvas: size.width, phase: ((i + 1) / (count + 1)) * Math.PI }));
+      const id = `interp-${++n}`;
+      jobs.set(id, { polls: 0, usage: { type: 'usd', usd: 0.08 }, result: { images: frames.map(f => ({ ...image(f), ...size })) } });
+      return json(202, { usage: null, background_job_id: id, status: 'processing' });
     }
     const m = url.match(/\/background-jobs\/(.+)$/);
     if (m) {

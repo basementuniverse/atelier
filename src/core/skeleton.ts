@@ -442,4 +442,225 @@ export type MotionTemplate = keyof typeof MOTION_TEMPLATES;
 export const MOTION_TEMPLATE_NAMES = Object.keys(MOTION_TEMPLATES) as MotionTemplate[];
 
 /** The animation name a template is stored under: walk-8 → walk */
-export const templateAnimation = (t: MotionTemplate) => t.replace(/-\d+$/, '');
+export const templateAnimation = (t: MotionTemplate | QuadrupedTemplate) => t.replace(/^quad-/, '').replace(/-\d+$/, '');
+
+// -----------------------------------------------------------------------------
+// Quadrupeds for the 2D route (Phase 18 step 10)
+// -----------------------------------------------------------------------------
+
+/** The quadruped skeleton's joints: PixelLab's custom-rig names, by side (the character's own) */
+export const QUADRUPED_JOINTS = [
+  'HIPS',
+  'WITHERS',
+  'HEAD',
+  'NOSE',
+  'TAIL TIP',
+  ...(['LEFT', 'RIGHT'] as const).flatMap(s => [`FRONT ${s} SHOULDER`, `FRONT ${s} KNEE`, `FRONT ${s} PAW`, `HIND ${s} HIP`, `HIND ${s} KNEE`, `HIND ${s} PAW`]),
+];
+
+/** The labels a skeleton's rest poses and keypoints carry: PixelLab's 18 for a humanoid, its own rig's otherwise */
+export function jointLabels(skeleton: Skeleton): string[] {
+  const map = skeleton.keypointMap.pixellab ?? {};
+  if (skeleton.body !== 'quadruped' && JOINTS.every(j => j in map)) return [...JOINTS];
+  return Object.keys(map);
+}
+
+export const isCustomRig = (skeleton: Skeleton) => skeleton.body === 'quadruped' || !JOINTS.every(j => j in (skeleton.keypointMap.pixellab ?? {}));
+
+/**
+ * A four-legged body in the side view of one facing +x: the spine runs
+ * forward from the hips to the withers, the neck and head rise from there,
+ * the tail goes back from the hips, and each leg hangs in two parts (upper
+ * and lower; the paw is the lower part's end). Left and right are its own.
+ */
+export function quadruped(id: string): Skeleton {
+  const legs = (end: 'f' | 'h', parent: string) =>
+    (['l', 'r'] as const).flatMap(s => [
+      { name: `upper_${end}${s}`, parent, angle: parent === 'spine' ? 90 : 90, length: 8 },
+      { name: `lower_${end}${s}`, parent: `upper_${end}${s}`, angle: 0, length: 8 },
+    ]);
+  const side = (s: 'l' | 'r', name: 'LEFT' | 'RIGHT') => ({
+    [`FRONT ${name} SHOULDER`]: `upper_f${s}@start`,
+    [`FRONT ${name} KNEE`]: `upper_f${s}@end`,
+    [`FRONT ${name} PAW`]: `lower_f${s}@end`,
+    [`HIND ${name} HIP`]: `upper_h${s}@start`,
+    [`HIND ${name} KNEE`]: `upper_h${s}@end`,
+    [`HIND ${name} PAW`]: `lower_h${s}@end`,
+  });
+  return Skeleton.parse({
+    id,
+    body: 'quadruped',
+    template: 'dog',
+    bones: [
+      { name: 'root', angle: 0, length: 0 },
+      { name: 'spine', parent: 'root', angle: 0, length: 16 },
+      { name: 'neck', parent: 'spine', angle: -50, length: 7 },
+      { name: 'head', parent: 'neck', angle: 60, length: 6 },
+      { name: 'tail', parent: 'root', angle: 200, length: 8 },
+      ...legs('f', 'spine'),
+      ...legs('h', 'root'),
+    ],
+    feet: ['lower_fl', 'lower_fr', 'lower_hl', 'lower_hr'],
+    keypointMap: { pixellab: { HIPS: 'spine@start', WITHERS: 'spine@end', HEAD: 'neck@end', NOSE: 'head@end', 'TAIL TIP': 'tail@end', ...side('l', 'LEFT'), ...side('r', 'RIGHT') } },
+  });
+}
+
+/**
+ * Track values for four legs: each leg's [forward of straight down, knee bend]
+ * per phase, and when in the cycle each leg starts (a share of it: a walk's
+ * legs go a quarter apart, a trot's diagonal pairs together).
+ */
+function quadGait(leg: [number, number][], starts: Record<'fl' | 'fr' | 'hl' | 'hr', number>): Record<string, BoneTrack> {
+  const n = leg.length;
+  const out: Record<string, BoneTrack> = {};
+  for (const [which, at] of Object.entries(starts)) {
+    const values = shift(leg, Math.round(at * n) % n);
+    // a front leg hangs from the spine (0° continues it), a hind one from the root: both point down at 90
+    out[`upper_${which}`] = loop(values.map(([forward]) => 90 - forward));
+    out[`lower_${which}`] = loop(values.map(([, knee]) => knee));
+  }
+  return out;
+}
+
+export const QUADRUPED_TEMPLATES = {
+  /** A four-beat walk: left hind, left fore, right hind, right fore, a quarter of the cycle apart. */
+  'quad-walk-8': (): SkeletonAnimation =>
+    ({
+      duration: 1,
+      frames: 8,
+      mode: 'repeat',
+      groundLock: true,
+      tracks: {
+        ...quadGait([[22, 0], [11, 0], [0, 0], [-11, 0], [-22, 6], [-12, 45], [8, 50], [20, 15]], { hl: 0, fl: 0.25, hr: 0.5, fr: 0.75 }),
+        tail: loop([200, 196, 200, 204], 'ease-in-out-sine'),
+        neck: loop([-50, -48], 'ease-in-out-sine'),
+      },
+    }),
+  /** A trot: diagonal pairs together (left hind with right fore), the back rising between. */
+  'quad-trot-6': (): SkeletonAnimation =>
+    ({
+      duration: 0.6,
+      frames: 6,
+      mode: 'repeat',
+      groundLock: true,
+      tracks: {
+        ...quadGait([[20, 0], [0, 0], [-20, 6], [-10, 55], [12, 50], [22, 10]], { hl: 0, fr: 0, hr: 0.5, fl: 0.5 }),
+        tail: loop([205, 195]),
+        'root.y': loop([0, -0.04, 0, 0, -0.04, 0]),
+      },
+    }),
+  /** Standing: the tail wags and the head nods a little. */
+  'quad-idle': (): SkeletonAnimation =>
+    ({
+      duration: 1.6,
+      frames: 4,
+      mode: 'repeat',
+      groundLock: true,
+      tracks: {
+        tail: loop([200, 188, 200, 212], 'ease-in-out-sine'),
+        neck: loop([-50, -44], 'ease-in-out-sine'),
+        head: loop([60, 66], 'ease-in-out-sine'),
+      },
+    }),
+} as const;
+
+export type QuadrupedTemplate = keyof typeof QUADRUPED_TEMPLATES;
+export const QUADRUPED_TEMPLATE_NAMES = Object.keys(QUADRUPED_TEMPLATES) as QuadrupedTemplate[];
+
+/** Which side of a body faces the camera in a direction: its right when it faces east, its left facing west, neither head-on */
+export function nearSide(direction: string): 'LEFT' | 'RIGHT' | undefined {
+  const face = facingOf(direction);
+  // the character's right, on screen (y down, towards the camera): the facing turned clockwise
+  const right = { x: -face.y, y: face.x };
+  return right.y > 0.3 ? 'RIGHT' : right.y < -0.3 ? 'LEFT' : undefined;
+}
+
+const sideOf = (label: string): 'LEFT' | 'RIGHT' | undefined => (/\bLEFT\b/.test(label) ? 'LEFT' : /\bRIGHT\b/.test(label) ? 'RIGHT' : undefined);
+
+/** A typical four-legged body fitted inside the sprite's bounds, as fitRest does for a humanoid (free, rough) */
+export function fitRestQuadruped(box: BBox, direction: string, pitch: number): Joints {
+  const height = box.bottom - box.top + 1;
+  const width = box.right - box.left + 1;
+  const centre = (box.left + box.right + 1) / 2;
+  const face = facingOf(direction);
+  const left = { x: face.y, y: -face.x };
+  const sin = Math.sin(radians(pitch));
+  // the body's length along its facing, as seen: side-on it fills the width, head-on it stands in the height
+  const seen = Math.hypot(face.x, face.y * sin);
+  const length = Math.max(4, Math.min((width * 0.82) / Math.max(seen, 0.25), height * 1.6));
+  const half = Math.min(width, height) * 0.12;
+  const near = nearSide(direction);
+  const at = (share: number, ahead: number, side = 0, label = ''): RigJoint => {
+    const s = sideOf(label);
+    return {
+      x: Math.round((centre + ahead * length * face.x + side * left.x) * 10) / 10,
+      y: Math.round((box.top + share * height + (ahead * length * face.y + side * left.y) * sin) * 10) / 10,
+      z: !s || !near ? 1 : s === near ? 2 : 0,
+    };
+  };
+  const out: Joints = {
+    HIPS: at(0.36, -0.32),
+    WITHERS: at(0.32, 0.28),
+    HEAD: at(0.14, 0.42),
+    NOSE: at(0.2, 0.56),
+    'TAIL TIP': at(0.18, -0.58),
+  };
+  for (const [s, sign] of [['LEFT', 1], ['RIGHT', -1]] as const) {
+    out[`FRONT ${s} SHOULDER`] = at(0.4, 0.28, sign * half, s);
+    out[`FRONT ${s} KNEE`] = at(0.7, 0.28, sign * half, s);
+    out[`FRONT ${s} PAW`] = at(0.97, 0.28, sign * half, s);
+    out[`HIND ${s} HIP`] = at(0.4, -0.32, sign * half, s);
+    out[`HIND ${s} KNEE`] = at(0.7, -0.34, sign * half, s);
+    out[`HIND ${s} PAW`] = at(0.97, -0.32, sign * half, s);
+  }
+  return out;
+}
+
+export type PixelLabRigJoint = { name: string; parent: string | null; side: 'near' | 'mid' | 'far'; estimate: null };
+
+/**
+ * A custom skeleton as PixelLab's rig for one direction: each label's parent
+ * is the label nearest up its bone chain (its bone's start, else up through
+ * its parents), one root, parents first; near and far by which side faces
+ * the camera.
+ */
+export function pixellabRig(skeleton: Skeleton, direction: string): PixelLabRigJoint[] {
+  const map = jointMap(skeleton);
+  const labels = jointLabels(skeleton);
+  const at = new Map<string, string>();
+  for (const [label, ref] of map) at.set(`${ref.bone}@${ref.end}`, label);
+  const parentBone = new Map(skeleton.bones.map(b => [b.name, b.parent]));
+  const up = (bone: string, end: 'start' | 'end'): string | null => {
+    let b: string | null | undefined = bone;
+    let e = end;
+    for (;;) {
+      if (e === 'end') {
+        const found = at.get(`${b}@start`);
+        if (found) return found;
+      }
+      b = parentBone.get(b!) ?? null;
+      if (!b) return null;
+      const found = at.get(`${b}@end`);
+      if (found) return found;
+      e = 'end';
+    }
+  };
+  const parents = new Map(labels.map(l => [l, up(map.get(l)!.bone, map.get(l)!.end)]));
+  const roots = labels.filter(l => !parents.get(l));
+  for (const extra of roots.slice(1)) parents.set(extra, roots[0]);
+  const near = nearSide(direction);
+  const sideFor = (label: string): PixelLabRigJoint['side'] => {
+    const s = sideOf(label);
+    return !s || !near ? 'mid' : s === near ? 'near' : 'far';
+  };
+  // parents first
+  const ordered: string[] = [];
+  const visit = (l: string) => {
+    if (ordered.includes(l)) return;
+    const p = parents.get(l);
+    if (p) visit(p);
+    ordered.push(l);
+  };
+  labels.forEach(visit);
+  return ordered.map(name => ({ name, parent: parents.get(name) ?? null, side: sideFor(name), estimate: null }));
+}

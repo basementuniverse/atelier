@@ -16,9 +16,17 @@ import {
   JOINTS,
   MOTION_TEMPLATES,
   MOTION_TEMPLATE_NAMES,
+  QUADRUPED_TEMPLATES,
+  QUADRUPED_TEMPLATE_NAMES,
   completeJoints,
   fitRest,
+  fitRestQuadruped,
   humanoid,
+  isCustomRig,
+  jointLabels,
+  pixellabRig,
+  quadruped,
+  type QuadrupedTemplate,
   motionJoints,
   poseAt,
   posedJoints,
@@ -47,15 +55,20 @@ export function cameraPitch(project: Project, asset: ViewSubject | undefined): n
 // -----------------------------------------------------------------------------
 
 /** Make a skeleton, or add templates to one that exists (a motion already there is kept) */
-export function createSkeleton(project: Project, opts: { id?: string; templates?: MotionTemplate[] } = {}) {
+export function createSkeleton(project: Project, opts: { id?: string; body?: 'humanoid' | 'quadruped'; templates?: (MotionTemplate | QuadrupedTemplate)[] } = {}) {
   project.assertInitialised();
-  const id = opts.id ?? 'humanoid';
-  const skeleton = project.hasSkeleton(id) ? project.skeleton(id) : humanoid(id);
+  const four = opts.body === 'quadruped' || (!!opts.id && project.hasSkeleton(opts.id) && project.skeleton(opts.id).body === 'quadruped');
+  const id = opts.id ?? (four ? 'quadruped' : 'humanoid');
+  const skeleton = project.hasSkeleton(id) ? project.skeleton(id) : four ? quadruped(id) : humanoid(id);
+  if (opts.body && (skeleton.body ?? 'humanoid') !== opts.body) throw new Error(`Skeleton "${id}" is a ${skeleton.body ?? 'humanoid'}, not a ${opts.body}: pick another id.`);
+  const own = (skeleton.body === 'quadruped' ? QUADRUPED_TEMPLATE_NAMES : MOTION_TEMPLATE_NAMES) as string[];
+  const wrong = (opts.templates ?? []).filter(t => !own.includes(t));
+  if (wrong.length) throw new Error(`${wrong.join(', ')} ${wrong.length > 1 ? "aren't" : "isn't"} for a ${skeleton.body ?? 'humanoid'}: its templates are ${own.join(', ')}.`);
   const added: string[] = [];
-  for (const template of opts.templates ?? MOTION_TEMPLATE_NAMES) {
-    const name = templateAnimation(template);
+  for (const template of opts.templates ?? own) {
+    const name = templateAnimation(template as MotionTemplate);
     if (name in skeleton.animations) continue;
-    skeleton.animations[name] = MOTION_TEMPLATES[template]();
+    skeleton.animations[name] = skeleton.body === 'quadruped' ? QUADRUPED_TEMPLATES[template as QuadrupedTemplate]() : MOTION_TEMPLATES[template as MotionTemplate]();
     added.push(name);
   }
   return { skeleton: project.saveSkeleton(skeleton), added };
@@ -192,7 +205,7 @@ export type MotionKey = {
 export type MotionOptions = {
   skeletonId?: string;
   animation: string;
-  template?: MotionTemplate;
+  template?: MotionTemplate | QuadrupedTemplate;
   keys?: MotionKey[];
   tracks?: Record<string, BoneTrack>;
   easing?: Easing;
@@ -229,7 +242,9 @@ function keysToTracks(skeleton: Skeleton, keys: MotionKey[], easing: Easing | un
 export function setMotion(project: Project, opts: MotionOptions) {
   const skeleton = resolveSkeleton(project, undefined, opts.skeletonId);
   Object.assign(skeleton.poses, opts.poses);
-  const base = opts.template ? MOTION_TEMPLATES[opts.template]() : skeleton.animations[opts.animation];
+  const quad = skeleton.body === 'quadruped';
+  if (opts.template && quad !== opts.template.startsWith('quad-')) throw new Error(`${opts.template} is for a ${quad ? 'humanoid' : 'quadruped'}; "${skeleton.id}" is a ${quad ? 'quadruped' : 'humanoid'} (its templates: ${(quad ? QUADRUPED_TEMPLATE_NAMES : MOTION_TEMPLATE_NAMES).join(', ')}).`);
+  const base = opts.template ? (quad ? QUADRUPED_TEMPLATES[opts.template as QuadrupedTemplate]() : MOTION_TEMPLATES[opts.template as MotionTemplate]()) : skeleton.animations[opts.animation];
   const frames = opts.frames ?? base?.frames ?? 8;
   const mode = opts.mode ?? base?.mode ?? 'repeat';
   const keyed = opts.keys?.length ? keysToTracks(skeleton, opts.keys, opts.easing, mode === 'repeat') : {};
@@ -286,7 +301,10 @@ export async function estimateRest(project: Project, providers: Providers, opts:
   const directions = directionsToGenerate(asset, opts.directions);
   if (!directions.length) throw new Error(`None of those directions belong to "${asset.id}" (${asset.directions.join(', ')}).`);
   const stills = directions.map(direction => ({ direction, file: stillOf(project, asset, animation, direction) }));
-  const method = opts.method ?? (providers.has('pixellab') ? 'pixellab' : 'fit');
+  const four = skeleton.body === 'quadruped';
+  // PixelLab's estimate reads the 18 humanoid joints: a four-legged body is fitted (free), then adjusted in the skeleton editor
+  if (four && opts.method === 'pixellab') throw new Error(`"${skeleton.id}" is a quadruped: PixelLab's estimate finds humanoid joints only. Use method 'fit', then adjust the joints with human_pose.`);
+  const method = four ? 'fit' : (opts.method ?? (providers.has('pixellab') ? 'pixellab' : 'fit'));
 
   const warnings: string[] = [];
   const results: OpResult[] = [];
@@ -295,10 +313,10 @@ export async function estimateRest(project: Project, providers: Providers, opts:
     for (const { direction, file } of stills) {
       const box = alphaBBox(await decode(file));
       if (!box) throw new Error(`${project.rel(file)} is empty.`);
-      const rest: RestPose = { animation, size: await imageSize(file), joints: fitRest(box, direction, pitch), source: 'fit' };
+      const rest: RestPose = { animation, size: await imageSize(file), joints: four ? fitRestQuadruped(box, direction, pitch) : fitRest(box, direction, pitch), source: 'fit' };
       project.editAsset(asset.id, { rig: { rest: { [direction]: rest } } }, 'skeleton_estimate');
     }
-    warnings.push('These joints are a typical body fitted to the sprite, not read from it: check them on the sheet.');
+    warnings.push(`These joints are a typical ${four ? 'four-legged ' : ''}body fitted to the sprite, not read from it: check them on the sheet${four ? ', and drag them onto the legs, hips, withers, head and tail with human_pose' : ''}.`);
   } else {
     const client = providers.pixellab(project);
     for (const s of stills) await assertSize(s.file, project);
@@ -435,7 +453,7 @@ export async function renderGuides(project: Project, opts: GuideOptions): Promis
     const rest = asset?.rig?.rest[direction];
     if (asset && !rest) warnings.push(`${direction}: no rest pose yet; drawn on a typical body. Run skeleton_estimate.`);
     const size = rest?.size ?? { width: STAND_IN.width, height: STAND_IN.height };
-    const joints = rest?.joints ?? fitRest(STAND_IN.box, direction, pitch);
+    const joints = rest?.joints ?? (motion.skeleton.body === 'quadruped' ? fitRestQuadruped(STAND_IN.box, direction, pitch) : fitRest(STAND_IN.box, direction, pitch));
     const poses = motion.joints(joints, { pitch, direction }, frames);
     const scale = guideScale(size.height);
     // room for limbs that leave the frame, as animate_from_skeleton gives them
@@ -503,9 +521,9 @@ function overflow(poses: Joints[], size: { width: number; height: number }): num
   return Math.ceil(over);
 }
 
-function toKeypoints(joints: Joints, size: { width: number; height: number }, pad: number): SkeletonKeypoint[] {
+function toKeypoints(joints: Joints, size: { width: number; height: number }, pad: number, labels: readonly string[] = JOINTS): SkeletonKeypoint[] {
   const fraction = (v: number, whole: number) => Math.round(Math.min(1, Math.max(0, (v + pad) / whole)) * 10000) / 10000;
-  return JOINTS.map(label => ({
+  return labels.map(label => ({
     label,
     x: fraction(joints[label].x, size.width + pad * 2),
     y: fraction(joints[label].y, size.height + pad * 2),
@@ -532,6 +550,10 @@ export async function animateFromSkeleton(project: Project, providers: Providers
   if (!opts.animation === !opts.motion) throw new Error('Give a skeleton animation (animation) or a 3D motion (motion), not both.');
   const motion = resolveMotion(project, asset, { skeletonId: opts.skeletonId, animation: opts.animation, motion: opts.motion });
   const skeleton = motion.skeleton;
+  // a custom rig (a quadruped, Phase 18): its own joints, sent as PixelLab's rig with an animal's depth
+  const custom = isCustomRig(skeleton);
+  if (custom && motion.kind === '3d') throw new Error(`"${skeleton.id}" isn't a humanoid: 3D motions move humanoid bodies. Use one of its own animations (${Object.keys(skeleton.animations).join(', ') || 'skeleton_create adds walk, trot and idle'}).`);
+  const labels = jointLabels(skeleton);
   const provider = providers.choose(project, 'skeleton', opts.provider ?? 'pixellab');
   const client = provider as PixelLabClient;
   // before anything is paid for: a 3D loop that jumps at its seam
@@ -554,7 +576,7 @@ export async function animateFromSkeleton(project: Project, providers: Providers
       const providerDir = toProviderDirection(direction) ?? nearestCompass(direction);
       if (!providerDir) throw new Error(`Direction "${direction}" has no PixelLab equivalent; use compass names (s, sw, w …), yNNN or left/right/up/down.`);
       const rest = asset.rig!.rest[direction];
-      const incomplete = JOINTS.filter(j => !rest.joints[j]);
+      const incomplete = labels.filter(j => !rest.joints[j]);
       if (incomplete.length) throw new Error(`The ${direction} rest pose has no ${incomplete.join(', ')}. Run skeleton_estimate again.`);
       const file = stillOf(project, asset, rest.animation, direction);
       await assertSize(file, project);
@@ -612,10 +634,11 @@ export async function animateFromSkeleton(project: Project, providers: Providers
         action: opts.action ?? motion.motion?.name ?? motion.id,
         direction: plan.providerDir,
         firstFrame: first,
-        firstFrameKeypoints: toKeypoints(plan.rest.joints, plan.rest.size, pad),
-        keypoints: plan.poses.map(pose => toKeypoints(pose, plan.rest.size, pad)),
+        firstFrameKeypoints: toKeypoints(plan.rest.joints, plan.rest.size, pad, labels),
+        keypoints: plan.poses.map(pose => toKeypoints(pose, plan.rest.size, pad, labels)),
         view: style.providerStyle.pixellab.view,
-        templateId: opts.templateId,
+        ...(custom ? { rig: pixellabRig(skeleton, plan.direction) } : {}),
+        templateId: opts.templateId ?? skeleton.template,
         seed: opts.seed,
       });
     try {

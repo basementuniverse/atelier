@@ -3,7 +3,7 @@ import { html, api } from './core.js';
 
 /** Left is blue and right orange, as on Atelier's skeleton sheets */
 export const SIDES = { LEFT: '#2f8fff', RIGHT: '#ff7a2f', CENTRE: '#2fbf71' };
-export const jointColour = label => SIDES[label.split(' ')[0]] ?? SIDES.CENTRE;
+export const jointColour = label => (/\bLEFT\b/.test(label) ? SIDES.LEFT : /\bRIGHT\b/.test(label) ? SIDES.RIGHT : SIDES.CENTRE);
 
 export function poseSegments(joints) {
   const out = [];
@@ -22,12 +22,25 @@ export function poseSegments(joints) {
     add(l, r, SIDES.CENTRE);
   }
   add(joints.NECK, joints.NOSE, SIDES.CENTRE);
+  // a quadruped's (Phase 18): back, neck, head, tail and four legs
+  add(joints.HIPS, joints.WITHERS, SIDES.CENTRE);
+  add(joints.WITHERS, joints.HEAD, SIDES.CENTRE);
+  add(joints.HEAD, joints.NOSE, SIDES.CENTRE);
+  add(joints.HIPS, joints['TAIL TIP'], SIDES.CENTRE);
+  for (const side of ['LEFT', 'RIGHT']) {
+    add(joints.WITHERS, joints[`FRONT ${side} SHOULDER`], SIDES[side]);
+    add(joints[`FRONT ${side} SHOULDER`], joints[`FRONT ${side} KNEE`], SIDES[side]);
+    add(joints[`FRONT ${side} KNEE`], joints[`FRONT ${side} PAW`], SIDES[side]);
+    add(joints.HIPS, joints[`HIND ${side} HIP`], SIDES[side]);
+    add(joints[`HIND ${side} HIP`], joints[`HIND ${side} KNEE`], SIDES[side]);
+    add(joints[`HIND ${side} KNEE`], joints[`HIND ${side} PAW`], SIDES[side]);
+  }
   return out;
 }
 
 /** Every left joint moved to where its right joint is, and back: the mistake an estimate of a turned figure can make */
 export function swapSides(joints) {
-  const other = label => label.replace(/^(LEFT|RIGHT)/, s => (s === 'LEFT' ? 'RIGHT' : 'LEFT'));
+  const other = label => label.replace(/\b(LEFT|RIGHT)\b/, s => (s === 'LEFT' ? 'RIGHT' : 'LEFT'));
   return Object.fromEntries(Object.entries(joints).map(([label, j]) => [label, joints[other(label)] ?? j]));
 }
 

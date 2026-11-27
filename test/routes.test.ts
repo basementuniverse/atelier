@@ -15,6 +15,8 @@ import { addDirectionNote, saveTemplate } from '../src/core/direction.js';
 import { importTileSheet } from '../src/core/tiles.js';
 import { ensureSceneAsset, extractObjects } from '../src/core/layers.js';
 import { startWebServer, type WebServer } from '../src/web/server.js';
+import { deleteMotion, motionFrom2D, saveMotion } from '../src/core/motions.js';
+import { MOTION_TEMPLATES, humanoid } from '../src/core/skeleton.js';
 import { tempDir, walkFrames } from './helpers.js';
 
 let web: WebServer;
@@ -191,6 +193,33 @@ describe('every route renders', () => {
     expect(tiles.text).toMatch(/Tiles \(2\)[\s\S]*grass[\s\S]*walkable/);
     const room = await visit('#/asset/room');
     expect(room.text).toMatch(/Objects in this scene[\s\S]*Find the objects[\s\S]*Layout[\s\S]*room-fox/);
+  }, 60_000);
+
+  it('blends, writes VRMA and lists Meshy\'s library on the Motions page (Phase 18)', async () => {
+    // with no motion picked, so the mannequin's animation loop doesn't keep happy-dom from settling
+    const page = await visit('#/studio/motions');
+    expect(page.errors).toEqual([]);
+    expect(page.text).toMatch(/Meshy's library[\s\S]*677 humanoid clips/);
+    saveMotion(project, motionFrom2D(humanoid('h'), 'walk', MOTION_TEMPLATES['walk-8']()), 'project');
+    saveMotion(project, motionFrom2D(humanoid('h'), 'run', MOTION_TEMPLATES['run-6']()), 'project');
+    const get = async (p: string, init?: RequestInit) => {
+      const res = await fetch(`${web.url}/api/${p}`, init);
+      return { status: res.status, body: await res.json() };
+    };
+    const post = (p: string, body: unknown) => get(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const meshy = await get('motions/meshy?search=walk%20carry');
+    expect(meshy.status).toBe(200);
+    expect(meshy.body.total).toBeGreaterThan(0);
+    expect(meshy.body.clips[0]).toMatchObject({ category: expect.any(String), preview: expect.stringMatching(/^https:\/\/cdn\.meshy\.ai\//) });
+    const blend = await post('motions/blend', { from: 'walk', to: 'run', frames: 6 });
+    expect(blend.status).toBe(200);
+    expect(blend.body.motion).toMatchObject({ id: 'walk-to-run', frames: 6 });
+    const vrma = await post('motions/walk/export', {});
+    expect(vrma.status).toBe(200);
+    const file = await fetch(`${web.url}${vrma.body.url}`);
+    expect(file.status).toBe(200);
+    expect(new TextDecoder().decode((await file.arrayBuffer()).slice(0, 4))).toBe('glTF');
+    for (const id of ['walk', 'run', 'walk-to-run']) deleteMotion(project, id, 'project');
   }, 60_000);
 
   it('opens the assistant panel beside any page (Phase 15)', async () => {

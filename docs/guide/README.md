@@ -15,11 +15,11 @@ These pages teach you to use Atelier, from your first character to a finished, e
 | 5 | [Finishing touches](5-finishing.md) | Add outlines, shadows, hit flashes, silhouettes, recolours, collision shapes and normal maps, and turn painted art into pixel art |
 | 6 | [Review and export](6-review-export.md) | Normalise, QA, review in the web app, export and load the art in a game |
 | 7 | [Jobs, costs and fixing things](7-jobs-costs.md) | Handle slow jobs, budgets, balances and failures, and go back to an earlier generation |
-| 8 | [Skeletons](8-skeletons.md) | Share one walk between characters, write your own motions, fix joints by hand, and animate characters at runtime as cut-outs |
+| 8 | [Skeletons](8-skeletons.md) | Share one walk between characters, write your own motions, fix joints by hand, animate four-legged characters, and animate characters at runtime as cut-outs |
 | 9 | [The task queue](9-tasks.md) | Write tasks in the web app while no conversation is running, mark up frames, paint over them, change joints and motions, brief new assets, reuse instructions as templates, then have Claude do them all with one prompt and a budget |
 | 10 | [Reference images](10-references.md) | Cut props or a character out of a mockup by pointing at them, draw variations, a turnaround or poses from it, and draw sprites from those |
 | 11 | [3D models](11-models.md) | Set the game's camera, make a 3D model of an asset (or several, scored against every still), audit where each still was drawn, fit it, render it in 16 or 32 directions with one scale (built in or Blender) with its own shadow, and paint its texture or build models from boxes on the Model page |
-| 12 | [3D motions](12-motions.md) | Import walks, attacks and dances from motion capture (BVH, FBX, GLB, VRMA, SMPL) or Meshy's library into a library every game shares, edit them, and draw them on characters in any direction |
+| 12 | [3D motions](12-motions.md) | Import walks, attacks and dances from motion capture (BVH, FBX, GLB, VRMA, SMPL), Meshy's library or a video into a library every game shares, edit and blend them, write them out as VRMA, and draw them on characters in any direction |
 | 13 | [Animated 3D characters](13-animated-models.md) | Rig a character's model, play library motions or Ludo's clips on it (animals too), and render walks, runs and attacks in any direction with normals |
 | 14 | [Widgets in the conversation](14-widgets.md) | Pick variations, review assets, plan a queue run and play exports inline in Claude Desktop's chat, with no browser; try any widget on the web app's preview page |
 | 15 | [Stages, next steps and recipes](15-workflow.md) | See where every asset is and what it needs next, run the proven pipelines from buttons or slash commands, and find your way round the web app's sections |
@@ -113,10 +113,10 @@ The prompts in these pages use `<angle brackets>` for the parts you fill in.
 
 ## What's coming
 
-Phases 0–17 are built. Phases 18–21 are a backlog of smaller ideas ([SPEC.md](../SPEC.md) §12). Still to come, so don't expect these to work:
+Phases 0–18 are built. Phases 19–21 are a backlog of smaller ideas ([SPEC.md](../SPEC.md) §12). Still to come, so don't expect these to work:
 
 - **Painting and posing in the conversation:** the mask painter, skeleton editor and markup tools as side-panel widgets. For now they're in the web app.
-- **Smaller gaps:** chained tilesets that share a terrain; editing per-frame attachment points by dragging on the asset page (they're set through Claude for now); writing motions out as VRMA files; a picker for Meshy's motion catalogue.
-- **Waiting on live runs:** several provider routes are built but haven't been tried with real credit (fal's multi-view models and Tripo, Meshy, SAM 3D Body, Ludo's clips and `rig: true` models, Qwen-Image-Edit on Replicate, PixelLab's `/image-to-pixelart`, and the web app's assistant on the Anthropic API). [SPEC.md](../SPEC.md) §9 and §12 list them; they may need small fixes once run. TRELLIS.2 and Hunyuan3D on fal, Ludo's hero model and rig, and Ludo's transfer motion guided by the character's own rigged model have been run live.
+- **Smaller gaps:** editing per-frame attachment points by dragging on the asset page (they're set through Claude for now); collision shapes per animation and direction; held items and normals on cut-out parts.
+- **Waiting on live runs:** several provider routes are built but haven't been tried with real credit (fal's multi-view models and Tripo, Meshy, SAM 3D Body, Ludo's clips and `rig: true` models, Qwen-Image-Edit on Replicate, PixelLab's `/image-to-pixelart`, tiles pro and interpolation, quadruped rigs, Ludo's re-posing, motion from video, and the web app's assistant on the Anthropic API). [SPEC.md](../SPEC.md) §9 and §12 list them; they may need small fixes once run. TRELLIS.2 and Hunyuan3D on fal, Ludo's hero model and rig, and Ludo's transfer motion guided by the character's own rigged model have been run live.
 
 [SPEC.md](../SPEC.md) §10 and §12 have the full plan.

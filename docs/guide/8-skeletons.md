@@ -130,10 +130,22 @@ Claude uses `skeleton_animate` with key poses, and shows them with `skeleton_ren
 - **Named poses** (`poses`) let keys reuse a pose, such as `guard` at the start and end of an attack.
 - **Several skeletons:** give a game a second one with `skeleton_create { id: "knight" }` when a group of characters needs its own motions.
 
+## Recipe: a quadruped
+
+> Using Atelier, give `**<wolf>**` a four-legged skeleton and draw its trot in 4 directions.
+
+PixelLab now takes skeletons of any shape (a custom rig), so four-legged characters animate in 2D without a 3D model.
+
+1. **`skeleton_create { body: 'quadruped' }`** (free) makes `art/skeletons/quadruped.json`: a spine from the hips to the withers, a neck, head and tail, and four two-part legs, 17 joints in all. It comes with a four-beat walk (`walk`: left hind, left fore, right hind, right fore, a quarter of the cycle apart), a trot (`trot`: diagonal pairs together) and an idle with a wagging tail. `skeleton_animate` writes others the same way, by its bones (`upper_fl`, `lower_hr`, `tail`, `neck`…).
+2. **`skeleton_estimate`** fits a typical four-legged body inside each direction's sprite (free; PixelLab's estimate only finds humanoid joints). Check the sheet, then drag the joints onto the legs, hips, withers, head and tail with **`human_pose`**: the fit is rough, and the motion moves the joints from where they are.
+3. **`skeleton_render_guides { animation: 'trot' }`** (free) previews it, then **`animate_from_skeleton { animation: 'trot' }`** draws it. PixelLab gets the skeleton as its rig (each joint with its parent, and whether it's on the near or far side for that direction) and takes depth from a dog's body. Set `template` in the skeleton file to `cat`, `horse`, `lion` or `bear` for other animals, or pass `templateId`.
+
+3D motions stay humanoid: for a quadruped, use its skeleton's motions, or rig its model and add clips ([page 13](13-animated-models.md#recipe-animals-and-other-bodies)). Cut-outs are still humanoid only. This hasn't been run live yet.
+
 ## Limits
 
 - **PixelLab only, 3 to 15 frames, images up to 256×256.** Longer clips are cheap: 15 frames cost 4 generations, against 3 for 8 frames.
-- **Humanoids.** For animals, pass `templateId` (`dog`, `horse`, `cat`, `bear`, `lion`) so depth comes from the right body, but the motion templates are still two-legged.
+- **Humanoids and quadrupeds.** The `humanoid` skeleton has PixelLab's 18 joints; a `quadruped` one has its own 17 ([above](#recipe-a-quadruped)). Other bodies (wings, a lid) aren't built in yet.
 - **Side-view motions.** A skeleton's motions move limbs forwards and back only. For a slash across the body, a turn or anything from motion capture, use a 3D motion: [3D motions](12-motions.md).
 - **Mirrored directions** follow their source: `e` is a flip of `w`.
 - **The frame can grow.** If a limb would leave the image, Atelier adds a transparent margin before sending it. `normalise_frames` removes it, and the asset's canvas doesn't change.

@@ -139,7 +139,19 @@ export type AnimateRequest = {
 /** One joint as /animate-with-skeleton-v3 takes it: x and y are fractions (0–1) of the image */
 export type SkeletonKeypoint = { x: number; y: number; label: string; z_index?: number };
 
+/** /interpolation-v2 (Phase 18): the frames between two keyframes */
+export type InterpolationRequest = {
+  start: Buffer;
+  end: Buffer;
+  /** the transition in words: 'walking forward', 'powering up' */
+  action: string;
+  seed?: number;
+  palette?: string[];
+};
+
 export type SkeletonAnimateRequest = {
+  /** a custom skeleton (a quadruped, Phase 18): its joints by name, parents first; keypoints then name these */
+  rig?: { name: string; parent: string | null; side: 'near' | 'mid' | 'far'; estimate: string | null }[];
   /** the character: what it looks like, not the pose, motion or style */
   description: string;
   /** the motion's short label: 'walk', 'attack' */
@@ -359,6 +371,7 @@ export class PixelLabClient implements Provider {
     'rotate',
     'character',
     'animate-character',
+    'animate-keyframes',
     'tileset',
     'skeleton',
     'pixelart',
@@ -544,10 +557,34 @@ export class PixelLabClient implements Provider {
       first_frame: b64(req.firstFrame),
       first_frame_keypoints: req.firstFrameKeypoints,
       keypoints: req.keypoints,
+      rig: req.rig,
       template_id: req.templateId,
       seed: req.seed,
       no_background: true,
     });
+  }
+
+  /**
+   * POST /interpolation-v2: the in-between frames only (14 when the keyframes'
+   * longer side is 64 px or less, 2 above), at the larger keyframe's size. A
+   * background job; 10 generations up to 128 px keyframes.
+   */
+  static async interpolationBody(req: InterpolationRequest): Promise<Record<string, unknown>> {
+    const [a, b] = await Promise.all([imageSize(req.start), imageSize(req.end)]);
+    const clamp = (v: number) => Math.max(16, Math.min(128, v));
+    return stripUndefined({
+      start_image: { image: b64(req.start), size: a },
+      end_image: { image: b64(req.end), size: b },
+      action: req.action.slice(0, 500),
+      image_size: { width: clamp(Math.max(a.width, b.width)), height: clamp(Math.max(a.height, b.height)) },
+      seed: req.seed,
+      no_background: true,
+      target_palette: req.palette?.length ? { colors: req.palette.slice(0, 256) } : undefined,
+    });
+  }
+
+  async interpolate(req: InterpolationRequest): Promise<Submitted> {
+    return this.post('/interpolation-v2', await PixelLabClient.interpolationBody(req));
   }
 
   async animateWithSkeleton(req: SkeletonAnimateRequest): Promise<Submitted> {

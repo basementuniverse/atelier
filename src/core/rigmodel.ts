@@ -744,8 +744,68 @@ export async function importClips(project: Project, provider: Provider, assetId:
   const asset = project.asset(assetId);
   const record = modelOf(project, asset)!;
   project.saveAsset({ ...asset, model: { ...record, rig: { ...record.rig!, clips: [...record.rig!.clips, ...added] } } });
-  if (list.length > 1) warnings.push(`${list.length} candidates came back (${added.map(c => c.name).join(', ')}): look at them with render_model { clip } and keep the best (the others can stay).`);
+  if (list.length > 1) warnings.push(`${list.length} candidates came back (${added.map(c => c.name).join(', ')}): compare them (the sheet, or the Model page's Rig card) and keep one with model_clip_pick { keep }.`);
   return warnings;
+}
+
+/** A clip's candidates: the clips made by the same call (a prompted motion returns several) */
+export function clipCandidates(project: Project, assetId: string, name: string): string[] {
+  const clips = modelOf(project, project.asset(assetId))?.rig?.clips ?? [];
+  const clip = clips.find(c => c.name === name);
+  if (!clip) throw new Error(`"${assetId}"'s model has no clip "${name}" (it has: ${clips.map(c => c.name).join(', ') || 'none'}).`);
+  return clip.genId ? clips.filter(c => c.genId === clip.genId).map(c => c.name) : [clip.name];
+}
+
+/**
+ * Keep one of a prompted clip's candidates (Phase 18 step 6): it takes the
+ * name the call was given (wave-2 becomes wave, or `as`), and the others
+ * leave the clip list (their GLBs stay in models/clips/). Free.
+ */
+export function pickClip(project: Project, opts: { assetId: string; keep: string; as?: string; drop?: boolean }): { kept: string; dropped: string[]; orphaned: string[] } {
+  const asset = project.asset(opts.assetId);
+  const record = modelOf(project, asset);
+  const clips = record?.rig?.clips ?? [];
+  const group = clipCandidates(project, asset.id, opts.keep);
+  const others = group.filter(n => n !== opts.keep);
+  const base = opts.as ?? (others.length ? opts.keep.replace(/-\d+$/, '') : opts.keep);
+  if (!/^[a-z0-9][a-z0-9-_]*$/.test(base)) throw new Error(`"${base}" isn't a clip name: lowercase letters, digits, - and _.`);
+  const drop = opts.drop ?? true;
+  const taken = clips.find(c => c.name === base && c.name !== opts.keep && !(drop && others.includes(c.name)));
+  if (taken) throw new Error(`The model already has a clip "${base}". Pass another name (as).`);
+  const used = Object.entries(asset.animations).filter(([, a]) => a.rendered?.clip && (a.rendered.clip === opts.keep || (drop && others.includes(a.rendered.clip)))).map(([n]) => n);
+  project.replaceAsset(
+    asset.id,
+    a => {
+      const rig = a.model!.rig!;
+      rig.clips = rig.clips.filter(c => !(drop && others.includes(c.name))).map(c => (c.name === opts.keep ? { ...c, name: base } : c));
+      for (const n of used) if (a.animations[n].rendered?.clip === opts.keep) a.animations[n].rendered!.clip = base;
+    },
+    'model_clip_pick'
+  );
+  // animations drawn from a dropped candidate keep their frames, but can't be drawn again from it
+  const orphaned = drop ? Object.entries(asset.animations).filter(([, a]) => a.rendered?.clip && others.includes(a.rendered.clip)).map(([n]) => n) : [];
+  return { kept: base, dropped: drop ? others : [], orphaned };
+}
+
+/** Every candidate of a clip side by side: one row each, from one direction */
+export async function candidatesSheet(project: Project, assetId: string, name: string, opts: { direction?: string; count?: number } = {}): Promise<Buffer> {
+  const names = clipCandidates(project, assetId, name);
+  const asset = project.asset(assetId);
+  const { loaded: L, front, gamma } = await assetRig(project, asset);
+  const { contactSheet } = await import('../image/sheet.js');
+  const direction = opts.direction ?? (asset.directions.includes('se') ? 'se' : 's');
+  const count = opts.count ?? 8;
+  const rows = [];
+  for (const clip of names) {
+    const perf = performanceOf(project, asset, { clip, copy: false });
+    const frames = [];
+    for (let i = 0; i < count; i++) {
+      const f = frameAt(perf, perf.loop ? i / count : i / Math.max(1, count - 1));
+      frames.push(await passPng(renderPosed(L, perf.pose(L, f), directionView(project, asset, direction), restFrame(L, 128), { passes: ['lit'], frontYaw: front, gamma, supersample: 2, light: lightVector(project.styleGuide().light.direction) }).lit!));
+    }
+    rows.push({ label: clip, frames, captions: frames.map((_, i) => `${i + 1}`) });
+  }
+  return contactSheet(rows, { smooth: true, title: `${assetId}: ${names.length} candidate(s), from ${direction}` });
 }
 
 // -----------------------------------------------------------------------------

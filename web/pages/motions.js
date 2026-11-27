@@ -63,11 +63,16 @@ function paint(canvas, img) {
   canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
 }
 
-function Mannequin({ motion, pitch }) {
+/** The nearest of the eight named directions to a yaw, for its button */
+const nearestDirection = yaw => DIRECTIONS.reduce((best, d) => (Math.abs(((YAW[d] - yaw + 540) % 360) - 180) < Math.abs(((YAW[best] - yaw + 540) % 360) - 180) ? d : best), 's');
+
+/** The mannequin playing the motion: drag across it to orbit (left and right turn it, up and down tilt the camera), or pick a direction */
+function Mannequin({ motion, pitch, onPitch }) {
   const canvas = useRef();
-  const [dir, setDir] = useState('se');
+  const [yaw, setYaw] = useState(YAW.se);
   const [playing, setPlaying] = useState(true);
   const [frame, setFrame] = useState(0);
+  const drag = useRef();
   useEffect(() => {
     setFrame(0);
   }, [motion.id]);
@@ -87,16 +92,31 @@ function Mannequin({ motion, pitch }) {
     return () => cancelAnimationFrame(raf);
   }, [playing, motion]);
   useEffect(() => {
-    paint(canvas.current, mannequinAt(motion, frame, { yaw: YAW[dir], pitch, size: 240 }));
-  }, [motion, frame, dir, pitch]);
+    paint(canvas.current, mannequinAt(motion, frame, { yaw, pitch, size: 240 }));
+  }, [motion, frame, yaw, pitch]);
+  const down = e => {
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    drag.current = { x: e.clientX, y: e.clientY, yaw, pitch };
+  };
+  const move = e => {
+    const d = drag.current;
+    if (!d) return;
+    // dragging right brings the character's right side round towards you
+    setYaw(Math.round((((d.yaw - (e.clientX - d.x) * 0.75) % 360) + 540) % 360) - 180);
+    onPitch?.(Math.max(0, Math.min(80, Math.round(d.pitch + (e.clientY - d.y) * 0.4))));
+  };
+  const up = () => (drag.current = undefined);
+  const named = nearestDirection(yaw);
+  const exact = Math.abs(((YAW[named] - yaw + 540) % 360) - 180) < 1;
   return html`<div class="stack">
-    <canvas class="checker" ref=${canvas} width="240" height="240"></canvas>
+    <canvas class="checker orbit" ref=${canvas} width="240" height="240" title="Drag to orbit" onPointerDown=${down} onPointerMove=${move} onPointerUp=${up} onPointerCancel=${up}></canvas>
     <div class="row">
       <button onClick=${() => setPlaying(!playing)}>${playing ? 'Pause' : 'Play'}</button>
       <input type="range" min="0" max=${motion.frames - 1} step="1" value=${Math.floor(frame)} onInput=${e => (setPlaying(false), setFrame(Number(e.target.value)))} />
       <span class="muted mono">${Math.floor(frame)}/${motion.frames - 1}</span>
     </div>
-    <div class="seg">${DIRECTIONS.map(d => html`<button class=${d === dir ? 'on' : ''} onClick=${() => setDir(d)}>${d}</button>`)}</div>
+    <div class="seg">${DIRECTIONS.map(d => html`<button class=${exact && d === named ? 'on' : ''} onClick=${() => setYaw(YAW[d])}>${d}</button>`)}</div>
+    <span class="muted mono">yaw ${yaw}° · pitch ${pitch}°${exact ? '' : ` · near ${named}`}</span>
   </div>`;
 }
 
@@ -226,6 +246,125 @@ function History({ m, where, history, onSaved, onDeleted, setError, inBoth }) {
     ${steps.length
       ? html`<ol class="muted motion-history">${steps.map(s => html`<li>${s}</li>`)}</ol>`
       : html`<span class="muted">No edits since it was imported${undone.length ? ` (${undone.length} undone)` : ''}.</span>`}
+  </div>`;
+}
+
+/** Blend into another motion, and write it out as a VRMA file */
+function BlendExport({ m, others, onSaved, setError, setMessage }) {
+  const [to, setTo] = useState('');
+  const [frames, setFrames] = useState(Math.max(2, Math.round(m.fps / 3)));
+  const [rootMotion, setRootMotion] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const blend = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const r = await api('motions/blend', { method: 'POST', body: { from: m.id, to, frames } });
+      onSaved(r, `Blended into ${to}: ${r.notes.join('; ')}.`);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const vrma = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const r = await api(`motions/${encodeURIComponent(m.id)}/export`, { method: 'POST', body: { rootMotion } });
+      const a = document.createElement('a');
+      a.href = r.url;
+      a.download = `${m.id}.vrma`;
+      a.click();
+      setMessage(html`Wrote <a href=${r.url} download=${`${m.id}.vrma`}>${r.file}</a> (${Math.round(r.bytes / 102.4) / 10} KB).${r.warnings.length ? ` ${r.warnings.join(' ')}` : ''}`);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return html`<div class="stack">
+    <div class="row">
+      Blend into
+      <select value=${to} onChange=${e => setTo(e.target.value)}>
+        <option value="">(another motion)</option>
+        ${others.filter(id => id !== m.id).map(id => html`<option value=${id}>${id}</option>`)}
+      </select>
+      over <input type="number" style="width:60px" min="2" max="120" value=${frames} onInput=${e => setFrames(Number(e.target.value))} /> frames
+      <button disabled=${busy || !to} onClick=${blend} title="A transition motion of its own, landing on the phase of the next motion closest to this one's">Blend</button>
+    </div>
+    <div class="row">
+      <button disabled=${busy} onClick=${vrma} title="A VRM Animation file (three-vrm, UniVRM, VRoid, Blender's VRM add-on)">Download VRMA</button>
+      <label class="row"><input type="checkbox" checked=${rootMotion} onChange=${e => setRootMotion(e.target.checked)} /> with its travel</label>
+    </div>
+  </div>`;
+}
+
+/** Meshy's library: search it, pick up to ten, and queue their import for Claude (paid) */
+function MeshyPicker({ setError, setMessage }) {
+  const [search, setSearch] = useState('');
+  const [category, setCategory] = useState('');
+  const [found, setFound] = useState();
+  const [picked, setPicked] = useState([]);
+  const [shown, setShown] = useState();
+  const [into, setInto] = useState('library');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const q = new URLSearchParams({ search, category, limit: '80' });
+      api(`motions/meshy?${q}`).then(setFound, e => setError(e.message));
+    }, 200);
+    return () => clearTimeout(t);
+  }, [search, category]);
+  const toggle = c => setPicked(p => (p.some(x => x.id === c.id) ? p.filter(x => x.id !== c.id) : p.length >= 10 ? p : [...p, c]));
+  const cost = picked.length ? 0.2 + 0.12 * picked.length : 0;
+  const queue = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const ids = picked.map(c => c.id);
+      const t = await api('tasks', {
+        method: 'POST',
+        body: {
+          kind: 'note',
+          title: `Import ${picked.length} Meshy motion${picked.length > 1 ? 's' : ''}: ${picked.map(c => c.name).join(', ')}`.slice(0, 120),
+          instructions: `Import these clips from Meshy's library into the ${into}: motion_import { meshy: [${ids.join(', ')}]${into === 'project' ? ", into: 'project'" : ''} } (about $${cost.toFixed(2)} through fal). Then motion_get each meshy-<id> and say whether it loops cleanly (motion_edit { cycle: true } if it doesn't).`,
+          status: 'queued',
+        },
+      });
+      setPicked([]);
+      setMessage(html`Queued for Claude: <a href=${`#/task/${t.id}`}>${t.title}</a>.`);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return html`<div class="card stack">
+    <strong>Meshy's library</strong>
+    <span class="muted">${found ? `${found.total} humanoid clips` : 'Loading…'}, free to look through. Importing is paid through fal: $0.20 a call plus $0.12 a clip, up to 10 a call.</span>
+    <div class="row">
+      <input placeholder="Search: walk carry, sword…" value=${search} onInput=${e => setSearch(e.target.value)} />
+      <select value=${category} onChange=${e => setCategory(e.target.value)}>
+        <option value="">All</option>
+        ${(found?.categories ?? []).map(c => html`<option value=${c}>${c}</option>`)}
+      </select>
+    </div>
+    <div class="stack motion-list meshy-list">
+      ${(found?.clips ?? []).map(
+        c => html`<label class="row meshy-clip" onMouseEnter=${() => setShown(c)}>
+          <input type="checkbox" checked=${picked.some(x => x.id === c.id)} disabled=${!picked.some(x => x.id === c.id) && picked.length >= 10} onChange=${() => toggle(c)} />
+          <span><strong>${c.name.replace(/_/g, ' ')}</strong> <span class="muted">${c.subcategory} · ${c.id}${c.imported ? ` · have it (${c.imported})` : ''}</span></span>
+        </label>`
+      )}
+      ${found && found.total > found.clips.length && html`<span class="muted">${found.total - found.clips.length} more: search to narrow it.</span>`}
+    </div>
+    ${shown?.preview && html`<img class="meshy-preview" src=${shown.preview} alt=${shown.name} loading="lazy" />`}
+    ${picked.length > 0 &&
+    html`<div class="row">
+      <label class="row">Into <select value=${into} onChange=${e => setInto(e.target.value)}><option value="library">the library</option><option value="project">this game</option></select></label>
+      <button class="primary" disabled=${busy} onClick=${queue}>Queue ${picked.length} for Claude (about $${cost.toFixed(2)})</button>
+    </div>`}
   </div>`;
 }
 
@@ -413,6 +552,7 @@ export function MotionsPage() {
           ${!shown.length && html`<span class="muted">No motions yet: import some below, or ask Claude (motion_import).</span>`}
         </div>
         <${Importer} setError=${setError} onImported=${msg => (setMessage(msg), load())} />
+        <${MeshyPicker} setError=${setError} setMessage=${setMessage} />
       </div>
       ${m &&
       html`<div class="card stack">
@@ -422,11 +562,12 @@ export function MotionsPage() {
         </div>
         <span class="muted">From ${m.source.kind}${m.source.file ? ` ${m.source.file}` : ''}${m.source.license ? `: ${m.source.license}` : ''}</span>
         <div class="row" style="align-items:flex-start;gap:16px;flex-wrap:wrap">
-          <${Mannequin} motion=${m} pitch=${pitch} />
+          <${Mannequin} motion=${m} pitch=${pitch} onPitch=${setPitch} />
           <div class="stack" style="min-width:300px">
             <label class="row">Camera pitch <input type="range" min="0" max="80" value=${pitch} onInput=${e => setPitch(Number(e.target.value))} /> ${pitch}°</label>
             <span class="muted">Contacts: left ${JSON.stringify(m.contacts.leftFoot)}, right ${JSON.stringify(m.contacts.rightFoot)}</span>
             <${Editor} m=${m} where=${where} setError=${setError} onSaved=${saved} />
+            <${BlendExport} m=${m} others=${list.motions.map(x => x.id)} setError=${setError} setMessage=${setMessage} onSaved=${saved} />
             <${History}
               m=${m}
               where=${where}

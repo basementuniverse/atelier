@@ -41,11 +41,12 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `generate_rotation` | Turns one still into the other directions. `method: 'proxy'` renders them from a 3D model (Ludo). `method: 'model'` renders the asset's own model at the game's camera, in any number of directions, free unless redrawn | `from`, `animation`, `directions`, `method`, `proxy` (`model`, `style`, `styleParams`, `perspective`, `image`, `backImage`, `redraw`, `rebuild`, `preview`), `directionPreset` (`compass-16`, `yaw-32`), `model` (`output`: `direct` \| `pixel` \| `redraw`, `scale`, `supersample`, `styleImage`, `perImage` (redraws to a call), `pixel` (`local` \| `pixellab`), `engine` (`builtin` \| `blender`); `rig`, `motion` or `clip` and `at` render the rigged model, at rest or posed). Each model render also writes its shadow, for `drop_shadow { shape: 'model' }` |
 | `generate_model` | A 3D model (GLB) of an asset from its still: fal (TRELLIS.2, Hunyuan3D, SAM 3D, Tripo, or multi-view Hunyuan3D and TRELLIS) or Ludo (`prop`, `hero`, rigged with `rig`). Warns when a character comes back flat from the side. `candidates` runs a tournament: a model per entrant, scored against every still, the best kept | `from`, `animation`, `image`, `backImage`, `sideImage`, `views: 'auto'` (the asset's own n and w stills), `sheet` (`ref:` a model sheet), `acceptSheet`, `seed`, `provider`, `model`, `rig`, `candidates` (`'default'` or `[{ provider, model, seed?, views?, sheet?, rig? }]`) |
 | `animate_from_prompt` | Animates a character or still | `animation`, `action` or `template`, `frames`, `fps`, `mode`, `directions` |
-| `animate_from_keyframes` | Interpolates between up to 3 key poses (Ludo) | `animation`, `direction`, `initial`, `middle`, `final` |
+| `animate_from_keyframes` | Interpolates between up to 3 key poses: Ludo (default), or PixelLab's `/interpolation-v2` (14 in-betweens a pair up to 64 px, 2 above; the keyframes put back around them) | `animation`, `direction`, `initial`, `middle`, `final`, `prompt`, `provider` (`ludo` \| `pixellab`) |
+| `generate_pose` | Each direction's still redrawn in a named pose, the character kept (Ludo, 0.5 credits a result), as a one-frame animation to start from; Ludo's suggested motion prompt is kept as its action | `pose` (Attack Ready, Defending / Blocking, Jump Preparation, Crouching, … or Other), `description`, `animation`, `directions`, `fromAnimation`, `variations` (2–4, one direction: candidates) |
 | `animate_transfer_motion` | Puts a named motion, a video's, or a 3D motion on a character (Ludo). A 3D motion is played by the character's own rigged model if it has one, else a mannequin; Ludo is told the guide's length, checked against what its model takes (hydra 3–5 s) before sending; `qa` redraws small heads and jumpy seams with a prompt saying what to keep | `animation`, `preset`, `video` or `motion`, `videoFormat`, `directions`, `frames`, `duration`, `fps`, `mode`, `prompt`, `model`, `fitDuration`, `confirmTypicalBody`, `acceptSeam`, `qa` (`minHeadRatio`, `maxSeam`, `retries`), `sheet` |
 | `motion_presets` | Lists Ludo's named motions, free | `search`, `limit` |
 | `animate_from_skeleton` | Draws a skeleton's motion, or a 3D motion, on a character (PixelLab) | `animation` or `motion`, `as`, `skeletonId`, `directions`, `frames`, `fps`, `mode`, `templateId`, `acceptSeam`, `sheet` |
-| `skeleton_estimate` | Finds a character's joints (0.1 generations a direction with `method: pixellab`; `method: fit` is free) | `skeletonId`, `animation`, `directions`, `method` |
+| `skeleton_estimate` | Finds a character's joints (0.1 generations a direction with `method: pixellab`; `method: fit` is free, and the only one for a quadruped) | `skeletonId`, `animation`, `directions`, `method` |
 | `edit_image` | Edits one frame from an instruction. With a mask, only the masked area is taken from the result; an edit that moved or rescaled the figure is kept as a candidate instead. With `paintover`, redraws rough paint laid over the frame cleanly in its style | `animation`, `direction`, `frame`, `prompt`, `mask`, `paintover`, `grow`, `reference`, `n` |
 | `remove_background` | Makes backgrounds transparent | `animation`, `direction` |
 | `decompose_layers` | Splits a mockup into layers (Replicate). List the objects in `description` | `image`, `layers`, `description`, `seed` |
@@ -63,7 +64,7 @@ Every paid tool takes `provider` (to override routing) and `timeoutSec`.
 
 | Tool | Does | Key parameters |
 | --- | --- | --- |
-| `skeleton_create` | Makes a skeleton with motion templates, or adds templates to one | `id`, `templates`: `walk-8`, `run-6`, `idle` |
+| `skeleton_create` | Makes a skeleton with motion templates, or adds templates to one; `body: 'quadruped'` a four-legged one, drawn by PixelLab from its own joints (a custom rig) | `id`, `body` (`humanoid` \| `quadruped`), `templates`: `walk-8`, `run-6`, `idle`; a quadruped's `quad-walk-8`, `quad-trot-6`, `quad-idle` |
 | `skeleton_animate` | Adds or changes a motion | `animation`, `template`, `keys`, `tracks`, `poses`, `easing`, `frames`, `duration`, `mode`, `contacts`, `groundLock` |
 | `skeleton_render_guides` | Draws a motion frame by frame, or lays it on the frames that came back | `animation` or `motion`, `assetId`, `directions`, `frames`, `over`: `rest`, `raw`, `none` |
 
@@ -73,10 +74,14 @@ See [Skeletons](8-skeletons.md). `skeleton_estimate` and `animate_from_skeleton`
 
 | Tool | Does | Key parameters |
 | --- | --- | --- |
-| `motion_list` | The game's and the library's motions, with length, loop seam (in typical steps; JUMPS above 1.5), tags, notes, what each was made from and licence (free) | `where`, `tag`, `search` |
-| `motion_get` | One motion's details (seam, the cycle it repeats on, hip drift per cycle, a repeated end frame) and a mannequin playing it from four directions (free) | `id`, `assetId` (that character's body), `directions`, `frames`, `sheet` |
+| `motion_list` | The game's and the library's motions, with length, loop seam (in typical steps; JUMPS above 1.5), loops that skip part of a stride (SKIPS), tags, notes, what each was made from and licence (free) | `where`, `tag`, `search` |
+| `motion_get` | One motion's details (seam, the cycle it repeats on, hip drift per cycle, a repeated end frame, whole strides) and a mannequin playing it from four directions (free) | `id`, `assetId` (that character's body), `directions`, `frames`, `sheet` |
+| `motion_catalogue` | Searches Meshy's 677 humanoid animations, saying which are already here (free; import them with `motion_import { meshy }`) | `search`, `category`, `limit` |
+| `motion_from_video` | Motion capture from a video: ffmpeg's frames, each through SAM 3D Body (fal, about $0.02 a frame), built into a motion | `video`, `id`, `into`, `fps`, `start`, `duration`, `maxFrames`, `smooth`, `tags`, `overwrite` |
 | `motion_import` | A file (free: BVH, FBX, GLB, VRMA, SMPL), Meshy's library (paid, through fal) or a skeleton's motion, as a 3D motion | `file`, `meshy`, `fromSkeleton`, `id`, `into` (`library` \| `project`), `clip`, `boneMap`, `inPlace`, `tags`, `license`, `redistributable`, `up`, `overwrite` |
 | `motion_edit` | Trims, keeps one whole cycle, loops, mirrors, turns, takes out constant bone turns, retimes or resamples a motion (free); every edit is kept, to undo, redo or revert to the motion as imported | `id`, `trim`, `cycle` (`true` or `{ start, period }`), `loop`, `mirror`, `turn`, `neutralise` (`{ bone: keep }`), `speed`, `duration`, `frames`, `fps`, `inPlace`, `newId`, `saveAs`, `name`, `notes`, `tags`, `history` (`undo` \| `redo` \| `revert`), `sheet` |
+| `motion_blend` | A transition from one motion into the next, saved as its own motion: a smooth fade over `frames`, landing on the second loop's closest phase; says which frame of the second to play on from (free) | `from`, `to`, `frames`, `at`, `toFrame`, `include` (`transition` \| `all`), `id`, `into` |
+| `motion_export` | Writes a motion as a VRM Animation file (free; default `exports/motions/<id>.vrma`) | `id`, `file`, `rootMotion` |
 | `motion_delete` | Removes a motion and its edit history: the game's copy first, else the library's (free; can't be undone) | `id`, `where` |
 | `body_estimate` | A character's 3D body, which 3D motions move: from its rest poses (free) or SAM 3D Body (paid) | `assetId`, `method` |
 
@@ -87,7 +92,8 @@ See [3D motions](12-motions.md).
 | Tool | Does | Key parameters |
 | --- | --- | --- |
 | `rig_model` | Rigs the asset's model (paid: Ludo 1 credit, or Meshy on fal about $0.20), and measures the rig's own front | `type` (`humanoid`, `quadruped`, `other`), `provider` (`ludo` \| `fal`) |
-| `model_clip` | Adds a motion made for the rig (paid, Ludo): a preset, or candidates from a prompt | `preset` or `prompt`, `name`, `mirror`, `inPlace`, `variants`, `loop` |
+| `model_clip` | Adds a motion made for the rig (paid, Ludo): a preset, or candidates from a prompt, shown side by side | `preset` or `prompt`, `name`, `mirror`, `inPlace`, `variants`, `loop` |
+| `model_clip_pick` | Keeps one of a prompted clip's candidates under the call's name; the others leave the list (free). Without `keep`, shows them | `keep`, `clip`, `as`, `drop`, `direction` |
 | `animate_from_model` | Plays a library motion or a clip on the rig, per direction; `frames: 1` renders a still (rest pose, or posed `at`) | `motion` or `clip`, `animation`, `directions` (a list or a preset), `output` (`direct`, `pixel`, `video`, `keypoints`), `frames`, `at`, `fps`; video: `prompt`, `fromAnimation`, `duration`, `fitDuration`, `model`, `qa` (`minHeadRatio`, `maxSeam`, `retries`); `acceptSeam`, `sheet` |
 | `model_texture_edit` | Recolours part of the model's texture, in the model and its rig, by colour range (free) | `select` (`hue`, `saturation`, `value`), `to` or `sample`, `grow`, `dryRun`. On the Model page's Texture tab: painted areas, a colour picked on the model, or the still's own colours |
 | `model_share` | Gives an asset another asset's model, rig and clips, front and fit included (free) | `from`, `to` |

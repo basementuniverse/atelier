@@ -780,7 +780,7 @@ export function ModelPage({ assetId, request, onSubmitted }) {
         <${DirectionRing} model=${model} d=${dyn} frontYaw=${front} directions=${ringDirections} selected=${selected} onSelect=${setSelected} drawn=${drawnMarks} />
       </div>
       <div class="card"><${LitPreview} model=${model} d=${dyn} frontYaw=${front} direction=${selected} /></div>
-      ${rec.rig && html`<${RigCard} d=${d} key=${rec.rig.file} />`}
+      ${rec.rig && html`<${RigCard} d=${d} key=${rec.rig.file} onChange=${r => (setD(r), setMessage(`Kept ${r.kept}${r.dropped.length ? `; ${r.dropped.join(", ")} left the list` : ""}.`))} />`}
     </div>`}
     <div class="seg" style="margin:16px 0 8px">
       ${rec && html`<button class=${tab === 'fit' ? 'on' : ''} onClick=${() => setTab('fit')}>Fit</button>`}
@@ -853,8 +853,74 @@ export function ModelPage({ assetId, request, onSubmitted }) {
   `;
 }
 
+/** One candidate clip playing, small, with a Keep button */
+function Candidate({ assetId, clip, dir, onKeep, busy }) {
+  const [imgs, setImgs] = useState();
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let live = true;
+    api(`assets/${encodeURIComponent(assetId)}/model/pose`, { method: 'POST', body: { clip: clip.name, direction: dir, count: 10, size: 120 } }).then(
+      async r => {
+        const list = await Promise.all(r.frames.map(src => new Promise(res => { const i = new Image(); i.onload = () => res(i); i.src = src; })));
+        if (live) setImgs(list);
+      },
+      () => {}
+    );
+    return () => {
+      live = false;
+    };
+  }, [clip.name, dir]);
+  useEffect(() => {
+    const t = setInterval(() => setTick(x => x + 1), 100);
+    return () => clearInterval(t);
+  }, []);
+  return html`<div class="stack candidate-clip">
+    <canvas class="checker" width="120" height="120" ref=${c => {
+      if (!c || !imgs?.length) return;
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, 120, 120);
+      ctx.drawImage(imgs[tick % imgs.length], 0, 0);
+    }}></canvas>
+    <span class="mono">${clip.name}</span>
+    <button disabled=${busy} onClick=${() => onKeep(clip.name)}>Keep</button>
+  </div>`;
+}
+
+/** A prompted clip's candidates side by side (Phase 18): keep one, and it takes the call's name */
+function Candidates({ d, dir, onKept }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState();
+  const groups = Object.values(
+    d.model.rig.clips.reduce((acc, c) => {
+      if (c.genId) (acc[c.genId] ??= []).push(c);
+      return acc;
+    }, {})
+  ).filter(g => g.length > 1);
+  if (!groups.length) return null;
+  const keep = async name => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const r = await api(`assets/${encodeURIComponent(d.asset.id)}/model/clips`, { method: 'POST', body: { keep: name } });
+      onKept(r);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return html`<div class="stack">
+    ${groups.map(g => html`<div class="stack">
+      <strong>${g.length} candidates${g[0].prompt ? `: "${g[0].prompt}"` : ''}</strong>
+      <div class="row" style="flex-wrap:wrap;gap:10px">${g.map(c => html`<${Candidate} assetId=${d.asset.id} clip=${c} dir=${dir} busy=${busy} onKeep=${keep} />`)}</div>
+    </div>`)}
+    ${error && html`<span class="error-box">${error}</span>`}
+    <span class="muted">Keep one: it takes the name Claude gave the clip, and the others leave the list (their files stay).</span>
+  </div>`;
+}
+
 /** The rigged model (Phase 9): its rig, and any library motion or clip playing on it */
-function RigCard({ d }) {
+function RigCard({ d, onChange }) {
   const rig = d.model.rig;
   const [motions, setMotions] = useState([]);
   const [what, setWhat] = useState(rig.clips[0] ? `clip:${rig.clips[0].name}` : '');
@@ -930,6 +996,7 @@ function RigCard({ d }) {
     }}></canvas>
     ${busy && html`<span class="muted">Rendering…</span>`}
     ${error && html`<span class="error-box">${error}</span>`}
+    <${Candidates} d=${d} dir=${dir} onKept=${r => (setWhat(`clip:${r.kept}`), onChange?.(r))} />
     ${!rig.clips.length && !rig.humanoid && html`<span class="muted">No clips yet: ask Claude for some (model_clip, Ludo's presets or a prompt).</span>`}
     <span class="muted">animate_from_model renders these into frames (free), or hands them to Ludo or PixelLab.</span>
   </div>`;

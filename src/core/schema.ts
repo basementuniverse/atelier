@@ -600,6 +600,12 @@ export const Skeleton = z
     animations: z.record(z.string(), SkeletonAnimation).default({}),
     /** provider → provider joint label → "<bone>@start" or "<bone>@end" */
     keypointMap: z.record(z.string(), z.record(z.string(), z.string().regex(/^[a-z0-9_]+@(start|end)$/))).default({}),
+    /**
+     * Phase 18: a body that isn't PixelLab's 18 humanoid joints. Its keypointMap labels go to
+     * PixelLab as a custom rig (their parents from the bones), with an animal's depth (template).
+     */
+    body: z.enum(['humanoid', 'quadruped']).optional(),
+    template: z.enum(['mannequin', 'bear', 'cat', 'dog', 'horse', 'lion']).optional(),
   })
   .superRefine((s, ctx) => {
     const seen = new Set<string>();
@@ -1176,7 +1182,7 @@ const Quat = z.tuple([z.number(), z.number(), z.number(), z.number()]);
 /** [first, last] frames, inclusive */
 const FrameRange = z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]);
 
-export const MotionSourceKind = z.enum(['bvh', 'fbx', 'gltf', 'vrma', 'smpl', 'meshy', 'skeleton', 'other']);
+export const MotionSourceKind = z.enum(['bvh', 'fbx', 'gltf', 'vrma', 'smpl', 'meshy', 'skeleton', 'blend', 'video', 'other']);
 
 /**
  * Bone rotations over time for any humanoid (SPEC §6.8): local quaternions per

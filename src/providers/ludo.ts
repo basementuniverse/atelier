@@ -34,6 +34,34 @@ import type { Usage } from '../core/costs.js';
 
 export const LUDO_BASE_URL = 'https://api.ludo.ai/api';
 
+/** /assets/sprite/pose's named poses (read from Ludo's OpenAPI spec, 27 Nov 2026); "Other" takes a description */
+export const LUDO_POSES = [
+  'Idle (Front)',
+  'Idle (Back)',
+  'Idle (Left Facing)',
+  'Idle (Right Facing)',
+  'Walk (Left)',
+  'Walk (Right)',
+  'Walk (Towards the camera)',
+  'Walk (Away from the camera)',
+  'Run (Left)',
+  'Run (Right)',
+  'Run (Towards the camera)',
+  'Run (Away from the camera)',
+  'Crouching',
+  'Crawling',
+  'Sitting',
+  'Defending / Blocking',
+  'Attack Ready',
+  'Jump Preparation',
+  'Sleeping',
+  'Flying',
+  'Other',
+] as const;
+export type LudoPose = (typeof LUDO_POSES)[number];
+/** credits a result */
+export const LUDO_POSE_CREDITS = 0.5;
+
 const HINTS: Record<number, string> = {
   401: 'invalid API key (check LUDO_API_KEY in .env)',
   402: 'not enough Ludo credits',
@@ -559,6 +587,15 @@ export class LudoClient implements Provider {
       duration: style.animateDuration,
       image_type: 'sprite',
     });
+  }
+
+  /**
+   * POST /assets/sprite/pose (Phase 18): the sprite redrawn in a named pose,
+   * the character kept; 0.5 credits a result. Each result carries a
+   * motion_prompt suggested for animating from it.
+   */
+  pose(req: { image: Buffer; pose: LudoPose; description?: string; n?: number }, direction?: string): Promise<Submitted> {
+    return this.post('/assets/sprite/pose', stripUndefined({ image: dataUrl(req.image), pose: req.pose, description: req.description, n: req.n }), direction);
   }
 
   async animateImage(req: AnimateImageRequest): Promise<Submitted> {

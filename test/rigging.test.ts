@@ -12,6 +12,9 @@ import { normaliseAsset, animateTransferMotion } from '../src/core/ops.js';
 import { setNormalMap } from '../src/core/normals.js';
 import {
   addModelClip,
+  candidatesSheet,
+  clipCandidates,
+  pickClip,
   animateFromModel,
   loadRigFile,
   performanceSheet,
@@ -317,6 +320,15 @@ describe('rig_model and model_clip (paid, on fakes)', () => {
     const images = await renderRigImages(p, { assetId: 'knight', clip: 'kneel-1', at: 1, direction: 'w', passes: ['colour', 'normals'] });
     expect(images.map(i => i.pass)).toEqual(['colour', 'normals']);
     await expect(addModelClip(p, providers, { assetId: 'knight', preset: 'x', name: 'kneel' })).rejects.toThrow(/already has a clip/);
+    // the candidates side by side, then one kept (Phase 18)
+    expect(clipCandidates(p, 'knight', 'kneel-2')).toEqual(['kneel-1', 'kneel-2']);
+    const sheet = await candidatesSheet(p, 'knight', 'kneel-1', { count: 3 });
+    expect(sheet.subarray(1, 4).toString()).toBe('PNG');
+    expect(() => pickClip(p, { assetId: 'knight', keep: 'kneel-2', as: 'idle-breathe' })).toThrow(/already has a clip/);
+    const kept = pickClip(p, { assetId: 'knight', keep: 'kneel-2' });
+    expect(kept).toMatchObject({ kept: 'kneel', dropped: ['kneel-1'], orphaned: ['kneel-1'] });
+    expect(p.asset('knight').model!.rig!.clips.map(c => c.name)).toEqual(['idle-breathe', 'kneel']);
+    expect(clipCandidates(p, 'knight', 'kneel')).toEqual(['kneel']);
   });
 
   it('keeps the motion contract: a converted walk records its contacts', async () => {

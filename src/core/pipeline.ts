@@ -31,6 +31,7 @@ import { importDepth } from './normals.js';
 import { importReferenceOp } from './refsheets.js';
 import { importModel, importRedraw } from './models.js';
 import { importBodyOp, importMeshyOp } from './motionImport.js';
+import { importVideoOp } from './videoMotion.js';
 import { importClips, importRig } from './rigmodel.js';
 import { promptNotes } from './direction.js';
 
@@ -401,6 +402,9 @@ async function importOp(
   if (provider instanceof PixelLabClient && op.kind === 'character') {
     return [...warnings, ...(await importCharacterImages(project, provider, assetId, op, ok))];
   }
+  if (provider instanceof PixelLabClient && op.kind === 'animation' && op.interpolation) {
+    return [...warnings, ...(await importInterpolation(project, provider, assetId, op, ok))];
+  }
   if (provider instanceof PixelLabClient && op.kind === 'animation') {
     return [...warnings, ...(await importPixelLabAnimation(project, provider, assetId, op, ok))];
   }
@@ -437,11 +441,23 @@ async function importOp(
   if (op.kind === 'clip') {
     return [...warnings, ...(await importClips(project, provider, assetId, op, ok))];
   }
+  if (op.kind === 'motion' && op.video) {
+    return [...warnings, ...(await importVideoOp(project, provider, assetId, op, ok))];
+  }
   if (op.kind === 'motion') {
     return [...warnings, ...(await importMeshyOp(project, provider, assetId, op, ok))];
   }
   if (op.kind === 'body') {
     return [...warnings, ...(await importBodyOp(project, provider, assetId, op, ok))];
+  }
+  if (op.pose) {
+    // a named pose (Phase 18): its still, and Ludo's suggested motion prompt kept as the animation's action
+    const placed = await importImages(project, provider, assetId, op, ok);
+    const payload = provider.jobPayload(ok[0]);
+    const prompt = Array.isArray(payload) ? (payload[0] as { motion_prompt?: unknown })?.motion_prompt : undefined;
+    const anim = op.target?.animation;
+    if (typeof prompt === 'string' && prompt && anim && op.target?.stage === 'raw' && project.asset(assetId).animations[anim]) project.updateAsset(assetId, { animations: { [anim]: { ...project.asset(assetId).animations[anim], action: prompt } } });
+    return [...warnings, ...placed, ...(typeof prompt === 'string' && prompt ? [`Ludo's motion prompt for it: "${prompt}"`] : [])];
   }
   return [...warnings, ...(await importImages(project, provider, assetId, op, ok))];
 }
@@ -818,6 +834,42 @@ function directionKeyInPath(p: string): string | undefined {
   // only trust a direction in the JSON path if it's a key, e.g. "images.south[2]"
   const m = p.match(/(?:^|\.)(north-east|north-west|south-east|south-west|north|south|east|west)(?:\[|\.|$)/);
   return m?.[1];
+}
+
+/**
+ * PixelLab's in-betweens (Phase 18): each job holds one pair of keyframes'
+ * frames, without the keyframes, so they're put back: k1, in-betweens, k2,
+ * in-betweens, k3 (a loop's last keyframe dropped when it repeats the first).
+ * Frames come back at the larger keyframe's size, so each is fitted to the first's.
+ */
+async function importInterpolation(project: Project, client: PixelLabClient, assetId: string, op: PendingOp, jobs: JobState[]): Promise<string[]> {
+  const warnings: string[] = [];
+  const asset = project.asset(assetId);
+  const dir = project.sourcesDir(assetId, op.id);
+  const keys = Array.from({ length: op.interpolation!.keyframes }, (_, i) => path.join(dir, `keyframe-${i + 1}.png`)).map(f => (fs.existsSync(f) ? fs.readFileSync(f) : undefined));
+  if (keys.some(k => !k)) return [`${op.id}: the keyframes it was sent are missing from sources/${op.id}/`];
+  const size = await sharp(keys[0]!).metadata();
+  const fit = async (b: Buffer) => {
+    const m = await sharp(b).metadata();
+    if (m.width === size.width && m.height === size.height) return b;
+    // the smaller keyframe is centred in the larger frame: centre-crop back
+    return sharp(b).extract({ left: Math.max(0, Math.floor(((m.width ?? 0) - size.width!) / 2)), top: Math.max(0, Math.floor(((m.height ?? 0) - size.height!) / 2)), width: Math.min(m.width!, size.width!), height: Math.min(m.height!, size.height!) }).png().toBuffer();
+  };
+  const order = op.jobs.map(j => jobs.find(x => x.id === j.jobId));
+  const frames: Buffer[] = [keys[0]!];
+  for (const [i, job] of order.entries()) {
+    const list = job ? animationImages(client.jobPayload(job)) : [];
+    if (!list.length) warnings.push(`keyframes ${i + 1}–${i + 2}: no in-betweens came back`);
+    for (const img of list) frames.push(await fit(await client.materialise(img)));
+    frames.push(keys[i + 1]!);
+  }
+  if (op.interpolation!.dropLast) frames.pop();
+  const direction = op.target?.direction ?? asset.directions[0];
+  project.writeFrames(assetId, 'raw', op.animation!, direction, frames);
+  frames.forEach((b, i) => saveSource(project, assetId, op.id, `${direction}-${String(i + 1).padStart(3, '0')}.png`, b));
+  const spec = asset.animations[op.animation!];
+  if (spec && spec.frames !== frames.length) project.updateAsset(assetId, { animations: { [op.animation!]: { ...spec, frames: frames.length } } });
+  return warnings;
 }
 
 async function importPixelLabAnimation(

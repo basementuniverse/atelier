@@ -147,6 +147,13 @@ describe('MCP server', () => {
         'body_estimate',
         // after Phase 10
         'motion_delete',
+        // Phase 18
+        'motion_blend',
+        'motion_export',
+        'motion_catalogue',
+        'motion_from_video',
+        'model_clip_pick',
+        'generate_pose',
         // Phase 9
         'rig_model',
         'model_clip',

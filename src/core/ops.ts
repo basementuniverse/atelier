@@ -10,7 +10,7 @@ import { encodeVideo, mannequinFrames } from './mannequin.js';
 import { cameraPitch } from './rig.js';
 import { log, type ProviderName } from './env.js';
 import { ROUTES, type Providers } from '../providers/registry.js';
-import { LUDO_VIEW, nearestDuration, type LudoViewPerspective } from '../providers/ludo.js';
+import { LUDO_POSE_CREDITS, LUDO_VIEW, LudoClient, nearestDuration, type LudoPose, type LudoViewPerspective } from '../providers/ludo.js';
 import type { MotionPreset } from '../providers/provider.js';
 import { largestSource, perspectiveFor } from './proxy.js';
 import { directionsToGenerate, fromProviderDirection, generatedDirections, toProviderDirection, yawOf } from './directions.js';
@@ -28,9 +28,9 @@ import {
 import { generateCharacterFromImage } from './generate.js';
 import { frontReference, readFrameRef, readStyleReferences } from './references.js';
 import { applyAssetEffects } from './effects.js';
-import { PixelLabError, characterEndpoint, extractCharacterId, isBusy, whileBusy } from '../providers/pixellab.js';
+import { PixelLabClient, PixelLabError, characterEndpoint, extractCharacterId, isBusy, whileBusy } from '../providers/pixellab.js';
 import { normaliseFrames, type NormaliseReport } from '../image/normalise.js';
-import { decode, encode } from '../image/raw.js';
+import { decode, encode, imageSize } from '../image/raw.js';
 import { findStrays, removeComponents } from '../image/strays.js';
 import { contactSheet, sliceGrid, type ContactRow } from '../image/sheet.js';
 import { extractPalette, offPaletteRatio, paletteStrip, quantise, readPaletteFile, writePaletteFile, hex, type RGB } from '../image/palette.js';
@@ -771,8 +771,9 @@ export async function animateFromKeyframes(
 ): Promise<OpResult> {
   const asset = project.asset(opts.assetId);
   if (!asset.directions.includes(opts.direction)) throw new Error(`"${opts.direction}" is not one of this asset's directions`);
-  const provider = providers.choose(project, 'animate-keyframes', opts.provider);
   const [initial, middle, final] = [opts.initial, opts.middle, opts.final].map(r => (r ? readFrameRef(project, asset, r) : undefined));
+  // Ludo stays the default; PixelLab's interpolation (Phase 18) when asked for, or when it's the only one and there are two keyframes
+  const provider = providers.choose(project, 'animate-keyframes', opts.provider, n => n !== 'pixellab' || (!providers.has('ludo') && !!final && !!(initial ?? middle)));
   if (!initial && !middle) throw new Error('Give at least an initial or a middle keyframe.');
   const mode = opts.mode ?? asset.animations[opts.animation]?.mode ?? 'repeat';
   project.updateAsset(asset.id, {
@@ -786,6 +787,42 @@ export async function animateFromKeyframes(
     },
   });
   const providerDir = toProviderDirection(opts.direction) ?? opts.direction;
+  if (provider instanceof PixelLabClient) {
+    // /interpolation-v2 (Phase 18): one job a pair of keyframes, the keyframes put back around its in-betweens
+    const keys = [initial, middle, final].filter((k): k is Buffer => !!k);
+    if (keys.length < 2 || !final || (!initial && !middle)) throw new Error('PixelLab interpolates between keyframes: give initial and final (and middle, for two halves).');
+    const size = await imageSize(keys[0]);
+    if ((await Promise.all(keys.map(imageSize))).some(k => k.width !== size.width || k.height !== size.height)) throw new Error('The keyframes must be the same size (frames of one animation are).');
+    if (Math.max(size.width, size.height) > 128) throw new Error(`PixelLab interpolates frames up to 128 px; these keyframes are ${size.width}×${size.height}.`);
+    const warnings: string[] = [];
+    if (opts.frames) warnings.push(`PixelLab picks the count itself (${Math.max(size.width, size.height) <= 64 ? 14 : 2} in-betweens for ${size.width}×${size.height}): frames was ignored.`);
+    if (Math.max(size.width, size.height) > 64) warnings.push(`Keyframes over 64 px get only 2 in-betweens from PixelLab; up to 64 px get 14.`);
+    const dropLast = !!opts.final && opts.final === (opts.initial ?? opts.middle) && mode === 'repeat';
+    const pairs = keys.slice(0, -1).map((k, i) => [k, keys[i + 1]] as const);
+    const r = await runOp(project, providers, {
+      asset,
+      provider,
+      op: 'animate_from_keyframes',
+      kind: 'animation',
+      timeoutSec: opts.timeoutSec ?? 300,
+      estimate: { amount: 10 * pairs.length, unit: 'generations' },
+      note: `${opts.animation}/${opts.direction}: ${[opts.initial, opts.middle, opts.final].filter(Boolean).join(' → ')} (PixelLab interpolation)`,
+      target: { stage: 'raw', animation: opts.animation, direction: opts.direction },
+      extra: { animation: opts.animation, interpolation: { keyframes: keys.length, ...(dropLast ? { dropLast } : {}) } },
+      onSubmitted: (_sub, genId) => keys.forEach((k, i) => void saveSource(project, asset.id, genId, `keyframe-${i + 1}.png`, k)),
+      submit: () =>
+        submitEach(
+          pairs.map(([a, b], i) => ({ a, b, i })),
+          async ({ a, b }) => {
+            // the style guide's palette is enforced by normalise_frames, as for every provider
+            const sub = await provider.interpolate({ start: a, end: b, action: opts.prompt ?? 'smooth motion between the two poses' });
+            return { ...sub, jobs: sub.jobs.map(j => ({ ...j, direction: providerDir })) };
+          },
+          ({ i }) => `keyframes ${i + 1}–${i + 2}`
+        ),
+    });
+    return { ...r, warnings: [...warnings, ...r.warnings] };
+  }
   return runOp(project, providers, {
     asset,
     provider,
@@ -1234,4 +1271,62 @@ export async function retimeAnimation(
   });
   project.record({ assetId: asset.id, op: 'animate_retime', note: `${opts.animation}: ${JSON.stringify({ fps: opts.fps, mode: opts.mode, frames: opts.frames })}` });
   return next.animations[opts.animation];
+}
+
+// -----------------------------------------------------------------------------
+// generate_pose: a still in a named pose (Ludo /assets/sprite/pose, Phase 18)
+// -----------------------------------------------------------------------------
+
+export type PoseOptions = {
+  assetId: string;
+  /** one of Ludo's named poses (LUDO_POSES), or 'Other' with a description */
+  pose: LudoPose;
+  description?: string;
+  /** the still's animation name (default from the pose: attack-ready) */
+  animation?: string;
+  directions?: string[];
+  /** the still each direction starts from (default stand) */
+  fromAnimation?: string;
+  /** 2–4: that many candidates for one direction, to pick from */
+  variations?: number;
+  timeoutSec?: number;
+};
+
+/**
+ * Each direction's still redrawn in a named pose, the character kept, as a
+ * one-frame animation: a start for animate_transfer_motion or
+ * animate_from_prompt { fromAnimation }. Ludo's suggested motion prompt for
+ * it is kept as the animation's action. Paid: 0.5 credits a result.
+ */
+export async function generatePose(project: Project, providers: Providers, opts: PoseOptions): Promise<OpResult & { animation: string }> {
+  const asset = project.asset(opts.assetId);
+  const ludo = providers.get('ludo');
+  if (!(ludo instanceof LudoClient)) throw new Error('Re-posing by name is Ludo\'s: set LUDO_API_KEY.');
+  providers.configure(project, ludo);
+  if (opts.pose === 'Other' && !opts.description?.trim()) throw new Error("pose 'Other' needs a description of the pose.");
+  const name = opts.animation ?? ((opts.pose === 'Other' ? opts.description! : opts.pose).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'pose');
+  const from = opts.fromAnimation ?? DEFAULT_STAND_ANIMATION;
+  const directions = directionsToGenerate(asset, opts.directions);
+  if (!directions.length) throw new Error(`None of those directions belong to "${asset.id}" (${asset.directions.join(', ')}).`);
+  const n = opts.variations ?? 1;
+  if (n > 1 && directions.length > 1) throw new Error('variations are for one direction at a time (they become candidates to pick from): pass one direction.');
+  const results: OpResult[] = [];
+  for (const direction of directions) {
+    const image = readFrameRef(project, asset, `raw:${from}/${direction}`);
+    results.push(
+      await runOp(project, providers, {
+        asset,
+        provider: ludo,
+        op: 'generate_pose',
+        kind: 'image',
+        estimate: { amount: LUDO_POSE_CREDITS * n, unit: 'credits' },
+        timeoutSec: opts.timeoutSec ?? 300,
+        note: `${name}/${direction}: ${opts.pose}${opts.description ? ` (${opts.description})` : ''}, from ${from}`,
+        target: n > 1 ? { stage: 'candidates', animation: name, direction } : { stage: 'raw', animation: name, direction },
+        extra: { pose: { name: opts.pose } },
+        submit: () => ludo.pose({ image, pose: opts.pose, description: opts.description, n: n > 1 ? n : undefined }, toProviderDirection(direction) ?? direction),
+      })
+    );
+  }
+  return { ...mergeResults(asset.id, results), animation: name };
 }

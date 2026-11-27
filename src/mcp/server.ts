@@ -10,6 +10,7 @@ import { PRESETS } from '../core/directions.js';
 import { AssetKind, BoneTrack, CollisionShape, Easing, Hex, PixelLabProportions, Projection, RenderStyle, SpriteMode, type Effect } from '../core/schema.js';
 import {
   animateFromKeyframes,
+  generatePose,
   depthWarning,
   animateFromPrompt,
   animateTransferMotion,
@@ -48,13 +49,16 @@ import { createReference, extractReference, generateReference, referenceSheet, s
 import { isReferenceKind, referenceImages, resolveRef } from '../core/references.js';
 import { generateTileset, importTileSheet } from '../core/tiles.js';
 import { animateFromSkeleton, cameraPitch, createSkeleton, estimateRest, renderGuides, resolveSkeleton, restSheet, setMotion } from '../core/rig.js';
-import { SEAM_WARN_STEPS, claimMotionId, deleteMotion, describeSeam, editStoredMotion, forgetHistory, getMotion, historySummary, libraryDir, listMotions, motionFacts, motionFrom2D, saveMotion, stepHistory, summarise, type MotionSummary } from '../core/motions.js';
-import { estimateBodyFromRest, estimateBodySam3d, importMeshy, importMotionFile } from '../core/motionImport.js';
+import { exportMotion } from '../core/vrma.js';
+import { LUDO_POSES } from '../providers/ludo.js';
+import { motionFromVideo } from '../core/videoMotion.js';
+import { SEAM_WARN_STEPS, blendStoredMotions, claimMotionId, deleteMotion, describeSeam, editStoredMotion, forgetHistory, getMotion, historySummary, libraryDir, listMotions, motionFacts, motionFrom2D, saveMotion, stepHistory, summarise, type MotionSummary } from '../core/motions.js';
+import { estimateBodyFromRest, estimateBodySam3d, importMeshy, importMotionFile, meshyCatalogue } from '../core/motionImport.js';
 import { bodyOf } from '../core/motion3d.js';
 import { motionSheet } from '../core/mannequin.js';
-import { addModelClip, animateFromModel, performanceSheet, renderRigImages, rigModel } from '../core/rigmodel.js';
+import { addModelClip, animateFromModel, candidatesSheet, clipCandidates, performanceSheet, pickClip, renderRigImages, rigModel } from '../core/rigmodel.js';
 import { editModelTexture, shareModel } from '../core/modeltools.js';
-import { MOTION_TEMPLATE_NAMES, humanoid, type MotionTemplate } from '../core/skeleton.js';
+import { MOTION_TEMPLATE_NAMES, QUADRUPED_TEMPLATE_NAMES, humanoid, type MotionTemplate, type QuadrupedTemplate } from '../core/skeleton.js';
 import { collisionForExport, collisionPreview, computeCollision, paletteSwapAsset, setEffect } from '../core/effects.js';
 import { setCutout } from '../core/cutout.js';
 import { attachmentSheet, setAttachmentKeyframes } from '../core/attachments.js';
@@ -176,7 +180,7 @@ const fitDurationArg = z
   .boolean()
   .optional()
   .describe("play the guide video slowed to the nearest length Ludo's model takes (hydra 3–5 s, forge 1–5 s, in half seconds), for this call only; without it, a guide whose length the model refuses is stopped before anything is sent");
-const motionTemplateArg = z.enum(MOTION_TEMPLATE_NAMES as [MotionTemplate, ...MotionTemplate[]]);
+const motionTemplateArg = z.enum([...MOTION_TEMPLATE_NAMES, ...QUADRUPED_TEMPLATE_NAMES] as [MotionTemplate | QuadrupedTemplate, ...(MotionTemplate | QuadrupedTemplate)[]]);
 const skeletonIdArg = z.string().optional().describe("Default: the asset's skeleton, or the project's only one");
 
 export type ServerOptions = {
@@ -1309,11 +1313,37 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   );
 
   server.registerTool(
+    'generate_pose',
+    {
+      title: 'Re-pose a character by name (Ludo)',
+      description:
+        "Paid (Ludo /assets/sprite/pose, 0.5 credits a result). Each direction's still (raw/<fromAnimation>, default stand) redrawn in a named pose with the character kept, as a one-frame animation: a start for a transfer or an animation that begins from it (animate_transfer_motion or animate_from_prompt { fromAnimation: <animation> }). Poses: Attack Ready, Defending / Blocking, Jump Preparation, Crouching, Crawling, Sitting, Sleeping, Flying, the idles, walks and runs (these name a facing, so suit one direction), or Other with a description. Ludo's suggested motion prompt for it is kept as the animation's action (and in the result). variations (2–4, one direction) come back as candidates to pick from.",
+      inputSchema: {
+        assetId: z.string(),
+        pose: z.enum(LUDO_POSES),
+        description: z.string().optional().describe("extra direction, or the pose itself for Other: 'sword raised over the right shoulder'"),
+        animation: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional().describe('default from the pose, e.g. attack-ready'),
+        directions: z.array(z.string()).optional(),
+        fromAnimation: z.string().optional(),
+        variations: z.number().int().min(1).max(4).optional(),
+        sheet: sheetArg,
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const { sheet, ...rest } = args;
+        const r = await generatePose(project, providers, rest);
+        return [text(`${r.animation}: ${opSummary(r)}`), ...(r.done.length && (rest.variations ?? 1) === 1 ? await sheetChoice(sheet, args.assetId, 'raw', r.animation, args.directions) : [])];
+      })
+  );
+
+  server.registerTool(
     'animate_from_keyframes',
     {
       title: 'Animate from keyframes (Ludo)',
       description:
-        'Interpolate one direction through up to three keyframes (initial, middle, final). Each keyframe is a frame reference like "raw:stand/s", "frames:attack/w/3" (1-based frame) or a PNG path relative to the project root.',
+        'Interpolate one direction through up to three keyframes (initial, middle, final). Each keyframe is a frame reference like "raw:stand/s", "frames:attack/w/3" (1-based frame) or a PNG path relative to the project root. Ludo (default) draws frames frames from them. provider pixellab (its /interpolation-v2, about $0.08 a pair of keyframes up to 128 px) needs initial and final (and middle for two halves): it draws 14 in-betweens a pair for keyframes up to 64 px, 2 above, whatever frames says, and the keyframes are put back around them (a loop whose final is its initial drops the copy); prompt is the transition in words ("swings the sword overhead").',
       inputSchema: {
         assetId: z.string(),
         animation: z.string(),
@@ -1345,9 +1375,10 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Create a skeleton',
       description:
-        'A skeleton shared by every humanoid in the game, in art/skeletons/<id>.json, with motion templates: walk (walk-8), run (run-6) and idle. Local and free. Running it again adds missing templates and keeps the motions already there. Characters share a skeleton: each has its own bone lengths (skeleton_estimate), and the motion adapts to them.',
+        "A skeleton shared by every humanoid in the game, in art/skeletons/<id>.json, with motion templates: walk (walk-8), run (run-6) and idle. Local and free. Running it again adds missing templates and keeps the motions already there. Characters share a skeleton: each has its own bone lengths (skeleton_estimate), and the motion adapts to them. body 'quadruped' makes a four-legged one instead (default id quadruped): a spine from the hips to the withers, neck, head, tail and four two-part legs, with a four-beat walk (quad-walk-8), a trot (quad-trot-6) and an idle (quad-idle); PixelLab draws it from its own joints (a custom rig) with dog depth (skeleton.template: cat, horse, lion or bear for others), so quadrupeds animate in 2D without a 3D model. Its rest poses are fitted (skeleton_estimate) and adjusted by hand (human_pose).",
       inputSchema: {
-        id: z.string().optional().describe('default: humanoid'),
+        id: z.string().optional().describe('default: humanoid (quadruped for body quadruped)'),
+        body: z.enum(['humanoid', 'quadruped']).optional(),
         templates: z.array(motionTemplateArg).optional().describe('default: all of them'),
       },
     },
@@ -1484,7 +1515,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   // ---------------------------------------------------------------------------
 
   const motionText = (m: MotionSummary) =>
-    `${m.id}${m.name && m.name !== m.id ? ` (${m.name})` : ''}: ${m.seconds} s, ${m.frames} frames at ${m.fps} fps${m.loop ? `, loops${m.seamSteps !== undefined ? ` (seam ${m.seamSteps} steps${m.seamSteps > SEAM_WARN_STEPS ? ': JUMPS, motion_edit { cycle: true }' : ''})` : ''}` : ''}${m.tags.length ? `, tags ${m.tags.join(' ')}` : ''}, ${m.where}; from ${m.source.kind}${m.source.file ? ` ${m.source.file}` : ''}${m.from ? `, made from ${m.from}` : ''}${m.source.license ? ` (${m.source.license})` : ''}${m.source.redistributable ? '' : ', NOT redistributable'}${m.notes ? `. Notes: ${m.notes}` : ''}`;
+    `${m.id}${m.name && m.name !== m.id ? ` (${m.name})` : ''}: ${m.seconds} s, ${m.frames} frames at ${m.fps} fps${m.loop ? `, loops${m.seamSteps !== undefined ? ` (seam ${m.seamSteps} steps${m.seamSteps > SEAM_WARN_STEPS ? ': JUMPS, motion_edit { cycle: true }' : ''})` : ''}` : ''}${m.tags.length ? `, tags ${m.tags.join(' ')}` : ''}, ${m.where}; from ${m.source.kind}${m.source.file ? ` ${m.source.file}` : ''}${m.from ? `, made from ${m.from}` : ''}${m.strideSkips ? `, SKIPS part of a stride (${m.strideSkips})` : ''}${m.source.license ? ` (${m.source.license})` : ''}${m.source.redistributable ? '' : ', NOT redistributable'}${m.notes ? `. Notes: ${m.notes}` : ''}`;
 
   server.registerTool(
     'motion_list',
@@ -1530,6 +1561,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
           facts.cycle
             ? `Repeats every ${facts.cycle.period} frames (from frame ${facts.cycle.start}, within ${facts.cycle.score} steps)${facts.drift ? `; each cycle the hips drift ${facts.drift.height >= 0 ? '+' : ''}${facts.drift.height} hip heights${facts.drift.bone ? `, and ${facts.drift.bone.name} by ${facts.drift.bone.degrees}°` : ''}` : ''}${motion.loop && Math.abs(motion.frames - facts.cycle.period) > 1 && !facts.seam?.duplicate ? ` (the loop is ${motion.frames} frames)` : ''}`
             : 'No repeating cycle found',
+          ...(facts.stride ? [facts.stride.skips ? `Stride: SKIPS part of one: ${facts.stride.why}. motion_edit { cycle: true } keeps one whole cycle` : `Stride: whole${facts.stride.cycles ? ` (${facts.stride.cycles} cycles)` : ''}`] : []),
           motion.root.travel ? `Travel taken out: ${motion.root.travel.map(v => Math.round(v * 100) / 100).join(', ')} hip heights` : 'Not in place',
           `Bones: ${Object.keys(motion.rotations).join(', ')}`,
         ];
@@ -1544,11 +1576,31 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   );
 
   server.registerTool(
+    'motion_catalogue',
+    {
+      title: "Search Meshy's motion library",
+      description:
+        "Free. Meshy's library of 677 humanoid animations (walks, runs, idles, fights, dances, everyday actions) by id, from a snapshot of Meshy's own list: every search word must match the name, category or subcategory (\"walk carry\", \"sword\", \"sit\"). Each line says if it's already here as meshy-<id>. Import up to 10 at a time with motion_import { meshy: [ids] } (paid through fal: $0.20 plus $0.12 a clip). The Motions page has the same list with previews.",
+      inputSchema: {
+        search: z.string().optional(),
+        category: z.string().optional().describe('DailyActions, WalkAndRun, BodyMovements, Fighting or Dancing'),
+        limit: z.number().int().positive().max(200).optional().describe('default 40'),
+      },
+    },
+    args =>
+      run(() => {
+        const r = meshyCatalogue(project.isInitialised() ? project : undefined, { ...args, limit: args.limit ?? 40 });
+        const lines = r.clips.map(c => `${c.id}: ${c.name} (${c.category}/${c.subcategory})${c.imported ? `, already in the ${c.imported} as meshy-${c.id}` : ''}`);
+        return [text([`${r.total} clip(s)${r.total > lines.length ? `, showing ${lines.length}` : ''}${r.total ? '' : `. Categories: ${r.categories.join(', ')}`}:`, ...lines].join('\n'))];
+      })
+  );
+
+  server.registerTool(
     'motion_import',
     {
       title: 'Import 3D motions',
       description:
-        "Bring a motion in as VRM humanoid rotations, into the library (shared by every game; default) or this game's art/motions/. Free from a file: BVH (any channel order; CMU, Rokoko…), FBX (Mixamo, Unity…), GLB/glTF, VRMA, or SMPL/SMPL-H parameters (.npz like AMASS's, or HY-Motion's). Rigs are recognised by their bone names (Mixamo, CMU, Unreal, SMPL, Unity/VRM), else by keywords; pass boneMap for others. On the way in it's turned to face +Z, its travel is taken out (inPlace) and its foot contacts are found. Mixamo files are marked not redistributable. Or meshy: up to 10 of Meshy's library ids (0–696), paid through fal ($0.20 to rig the stock mannequin plus $0.12 a clip), each saved as meshy-<id>. Or fromSkeleton: a skeleton's side-view motion made 3D (free), so it joins the library. Returns the motion and its sheet.",
+        "Bring a motion in as VRM humanoid rotations, into the library (shared by every game; default) or this game's art/motions/. Free from a file: BVH (any channel order; CMU, Rokoko…), FBX (Mixamo, Unity…), GLB/glTF, VRMA, or SMPL/SMPL-H parameters (.npz like AMASS's, or HY-Motion's). Rigs are recognised by their bone names (Mixamo, CMU, Unreal, SMPL, Unity/VRM), else by keywords; pass boneMap for others. On the way in it's turned to face +Z, its travel is taken out (inPlace) and its foot contacts are found. Mixamo files are marked not redistributable. Or meshy: up to 10 of Meshy's library ids (0–696; motion_catalogue searches them), paid through fal ($0.20 to rig the stock mannequin plus $0.12 a clip), each saved as meshy-<id>. Or fromSkeleton: a skeleton's side-view motion made 3D (free), so it joins the library. Returns the motion and its sheet.",
       inputSchema: {
         file: z.string().optional().describe('relative to the project root, or absolute'),
         meshy: z.array(z.number().int().min(0).max(696)).max(10).optional(),
@@ -1601,6 +1653,34 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   );
 
   server.registerTool(
+    'motion_from_video',
+    {
+      title: 'A 3D motion from a video',
+      description:
+        "Paid (fal, SAM 3D Body: about $0.02 a frame). Motion capture from a video of a person (a phone clip, or a generated one): ffmpeg takes fps frames a second (default 15) from start for duration, up to maxFrames (default 60), and each goes to SAM 3D Body; when every frame is back, their 3D keypoints become a motion (each bone swung to where its joints point, the body's own up and left setting the axes, frames with nobody filled from their neighbours, smooth frames either side averaged), faced +Z with travel taken out and contacts found, saved like an import. Film the whole body, side-on or three-quarter, with a still camera. A tracker's own output (GVHMR's or WHAM's SMPL .npz) comes in free through motion_import { file }. Untested live: check the result with motion_get, then motion_edit { cycle: true } for a loop.",
+      inputSchema: {
+        video: z.string().describe('a video file, relative to the project root, or absolute (needs ffmpeg)'),
+        id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional().describe("default from the file's name"),
+        name: z.string().optional(),
+        into: z.enum(['library', 'project']).optional(),
+        fps: z.number().positive().max(30).optional(),
+        start: z.number().nonnegative().optional().describe('seconds'),
+        duration: z.number().positive().optional().describe('seconds'),
+        maxFrames: z.number().int().min(2).max(150).optional(),
+        smooth: z.number().int().min(0).max(5).optional().describe('frames either side averaged (default 1)'),
+        tags: z.array(z.string()).optional(),
+        overwrite: z.boolean().optional(),
+        timeoutSec: timeoutArg,
+      },
+    },
+    args =>
+      run(async () => {
+        const r = await motionFromVideo(project, providers, args);
+        return [text(opSummary(r))];
+      })
+  );
+
+  server.registerTool(
     'motion_edit',
     {
       title: 'Edit a 3D motion',
@@ -1641,6 +1721,57 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         if (wantSheet === false) return [text(lines.join('\n'))];
         const sheet = await motionSheet(r.motion, { pitch: project.isInitialised() ? cameraPitch(project, undefined) : 30 });
         return [text(lines.join('\n')), image(sheet)];
+      })
+  );
+
+  server.registerTool(
+    'motion_blend',
+    {
+      title: 'Blend one 3D motion into another',
+      description:
+        "Free. A transition from one motion into the next (walk into carry-walk, idle into run), saved as a motion of its own (tag transition) to play between them: over `frames` frames each bone fades from the first motion's pose to the second's with a smooth weight, both still playing (a one-shot is held at its end or start). Into a loop it lands on the phase closest to the first motion's, so the stride carries on; the result says which frame of the second motion to play on from (also in its notes). include 'all' saves the first motion up to the fade, the fade and the second to its end as one clip instead. Use the result like any motion (animate_from_model, export_cutout, animate_from_skeleton). Returns its sheet.",
+      inputSchema: {
+        from: z.string(),
+        to: z.string(),
+        frames: z.number().int().min(2).max(120).optional().describe("the fade's length, at the first motion's fps (default a third of a second)"),
+        at: z.number().int().nonnegative().optional().describe("the first motion's frame where the fade starts (a one-shot: its last frames; a loop: 0)"),
+        toFrame: z.number().int().nonnegative().optional().describe("the second motion's frame to fade into (default: a loop's closest phase, a one-shot's first)"),
+        include: z.enum(['transition', 'all']).optional(),
+        id: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional().describe('default <from>-to-<to>'),
+        name: z.string().optional(),
+        into: z.enum(['library', 'project']).optional().describe("default: this game's when either motion is the game's, else the library"),
+        overwrite: z.boolean().optional(),
+        sheet: z.boolean().optional().describe('default true'),
+      },
+    },
+    args =>
+      run(async () => {
+        const { sheet: wantSheet, ...opts } = args;
+        const r = blendStoredMotions(project.isInitialised() ? project : undefined, opts);
+        const lines = [`${r.motion.id} (${r.where}): ${r.motion.frames} frames at ${Math.round(r.motion.fps * 100) / 100} fps; ${r.notes.join('; ')}.`];
+        if (wantSheet === false) return [text(lines.join('\n'))];
+        const sheet = await motionSheet(r.motion, { pitch: project.isInitialised() ? cameraPitch(project, undefined) : 30 });
+        return [text(lines.join('\n')), image(sheet)];
+      })
+  );
+
+  server.registerTool(
+    'motion_export',
+    {
+      title: 'Write a 3D motion out as a file',
+      description:
+        "Free. A motion as a VRM Animation file (.vrma, a GLB with the VRMC_vrm_animation extension), so it can leave Atelier: three-vrm, UniVRM, VRoid and Blender's VRM add-on read it. Its bones stand in VRM's T-pose at about 1.7 m, so each track is the motion's own rotation, with the hips' height and sway on a translation track; a loop's first frame is written again at its end. rootMotion puts back the travel taken out on import. Default file exports/motions/<id>.vrma. Motions not marked redistributable (Mixamo's) are written, with a warning to keep the file private.",
+      inputSchema: {
+        id: z.string(),
+        format: z.enum(['vrma']).optional(),
+        file: z.string().optional().describe('relative to the project root, or absolute'),
+        rootMotion: z.boolean().optional(),
+      },
+    },
+    args =>
+      run(() => {
+        const r = exportMotion(project.isInitialised() ? project : undefined, args);
+        return [text([`Wrote ${project.isInitialised() ? project.rel(r.file) : r.file} (${Math.round(r.bytes / 102.4) / 10} KB, from the ${r.where}).`, ...r.warnings].join('\n'))];
       })
   );
 
@@ -2538,7 +2669,38 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         const clips = project.asset(args.assetId).model?.rig?.clips ?? [];
         const lines = [opSummary(r), `Clips: ${clips.map(c => `${c.name} (${Math.round((c.frames / c.fps) * 100) / 100} s)`).join(', ') || 'none yet'}.`];
         const newest = clips.at(-1);
-        return [text(lines.join('\n')), ...(newest && r.done.length ? [image(await performanceSheet(project, args.assetId, { clip: newest.name, count: 6 }))] : [])];
+        if (!newest || !r.done.length) return [text(lines.join('\n'))];
+        // several candidates: side by side, to pick one with model_clip_pick
+        const group = clipCandidates(project, args.assetId, newest.name);
+        return [text(lines.join('\n')), image(group.length > 1 ? await candidatesSheet(project, args.assetId, newest.name) : await performanceSheet(project, args.assetId, { clip: newest.name, count: 6 }))];
+      })
+  );
+
+  server.registerTool(
+    'model_clip_pick',
+    {
+      title: "Keep one of a prompted clip's candidates",
+      description:
+        "Free. A prompted model_clip returns several candidates (wave-1, wave-2…). Keep one: it takes the name the call was given (wave), or as, and the other candidates leave the clip list (their GLBs stay in models/clips/; drop: false keeps them listed). Animations already rendered from the kept clip follow its new name. Without keep, returns the candidates side by side (sheet) to choose from. The Model page's Rig card does the same with a Keep button under each.",
+      inputSchema: {
+        assetId: z.string(),
+        keep: z.string().optional().describe('the clip to keep, e.g. wave-2'),
+        clip: z.string().optional().describe('without keep: any candidate of the group to compare'),
+        as: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/).optional(),
+        drop: z.boolean().optional().describe('default true'),
+        direction: z.string().optional().describe("the sheet's direction (default se)"),
+      },
+    },
+    args =>
+      run(async () => {
+        if (!args.keep) {
+          const any = args.clip ?? project.asset(args.assetId).model?.rig?.clips.at(-1)?.name;
+          if (!any) throw new Error(`"${args.assetId}"'s model has no clips. Add some with model_clip.`);
+          const group = clipCandidates(project, args.assetId, any);
+          return [text(`Candidates: ${group.join(', ')}. Keep one with model_clip_pick { keep }.`), image(await candidatesSheet(project, args.assetId, any, { direction: args.direction }))];
+        }
+        const r = pickClip(project, { assetId: args.assetId, keep: args.keep, as: args.as, drop: args.drop });
+        return [text(`Kept ${args.keep} as ${r.kept}${r.dropped.length ? `; ${r.dropped.join(', ')} left the clip list (their files stay)` : ''}.${r.orphaned.length ? ` Drawn from a dropped one: ${r.orphaned.join(', ')} (their frames stay; animate_from_model { clip: '${r.kept}' } redraws them from the kept one).` : ''}`)];
       })
   );
 

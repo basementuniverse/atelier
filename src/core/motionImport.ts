@@ -7,7 +7,8 @@ import type { JobState, Provider } from '../providers/provider.js';
 import type { PendingOp } from './db.js';
 import type { ProviderName } from './env.js';
 import type { Body, Motion } from './schema.js';
-import { claimMotionId, forgetHistory, saveMotion, summarise, type MotionSummary, type Where } from './motions.js';
+import { claimMotionId, forgetHistory, hasMotion, saveMotion, summarise, type MotionSummary, type Where } from './motions.js';
+import { MESHY_CATALOGUE, PREVIEW_BASE } from './meshyCatalogue.js';
 import { parseBvh, retarget, type SourceClip } from './retarget.js';
 import { readFbxClip, readGltfClip, readSmplParams, smplClip, type ClipInfo } from './importers.js';
 import { mannequinGlb } from './mannequin.js';
@@ -125,10 +126,32 @@ export async function importMotionFile(project: Project | undefined, opts: Impor
 export const MESHY_ENDPOINT = 'fal-ai/meshy/rigging/multi-animation';
 /** fal's list prices (16 Nov 2026): rigging, then each clip */
 export const MESHY_PRICE = { rig: 0.2, clip: 0.12 };
+export type MeshyClip = { id: number; name: string; category: string; subcategory: string; preview?: string; /** this game or the library already has meshy-<id> */ imported?: 'project' | 'library' };
+
+/**
+ * Meshy's animation library (free to list): a snapshot of its humanoid clips,
+ * the ids fal takes (scripts/meshy-catalogue.py regenerates it). Every search
+ * word must match the id, name, category or subcategory.
+ */
+export function meshyCatalogue(project: Project | undefined, opts: { search?: string; category?: string; limit?: number } = {}): { clips: MeshyClip[]; total: number; categories: string[] } {
+  const words = (opts.search ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  const all = MESHY_CATALOGUE.map(([id, name, category, subcategory, preview]) => ({ id, name, category, subcategory, ...(preview ? { preview: `${PREVIEW_BASE}${preview}.gif` } : {}) }));
+  const found = all.filter(c => {
+    if (opts.category && c.category !== opts.category) return false;
+    const hay = `${c.id} ${c.name} ${c.category} ${c.subcategory}`.toLowerCase().replace(/_/g, ' ');
+    return words.every(w => hay.includes(w));
+  });
+  const clips = found.slice(0, opts.limit ?? 60).map(c => {
+    const where = hasMotion(project, `meshy-${c.id}`);
+    return where ? { ...c, imported: where } : c;
+  });
+  return { clips, total: found.length, categories: [...new Set(all.map(c => c.category))] };
+}
+
 /** The asset Meshy's calls are kept on: a reference holding the stock mannequin */
 export const MANNEQUIN_ASSET = 'mannequin';
 
-function ensureMannequin(project: Project) {
+export function ensureMannequin(project: Project) {
   if (project.hasAsset(MANNEQUIN_ASSET)) return project.asset(MANNEQUIN_ASSET);
   return project.createAsset({
     id: MANNEQUIN_ASSET,

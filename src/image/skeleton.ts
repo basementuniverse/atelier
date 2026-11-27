@@ -14,7 +14,23 @@ const limbs = (side: 'LEFT' | 'RIGHT'): [string, string][] => [
   [`${side} KNEE`, `${side} LEG`],
 ];
 
-const colourOf = (label: string) => (label.startsWith('LEFT') ? LEFT : label.startsWith('RIGHT') ? RIGHT : CENTRE);
+const colourOf = (label: string) => (/\bLEFT\b/.test(label) ? LEFT : /\bRIGHT\b/.test(label) ? RIGHT : CENTRE);
+
+/** A quadruped's lines (Phase 18): its back, neck and head, tail, and four legs */
+const QUADRUPED_LINES: [string, string][] = [
+  ['HIPS', 'WITHERS'],
+  ['WITHERS', 'HEAD'],
+  ['HEAD', 'NOSE'],
+  ['HIPS', 'TAIL TIP'],
+  ...(['LEFT', 'RIGHT'] as const).flatMap(s => [
+    ['WITHERS', `FRONT ${s} SHOULDER`],
+    [`FRONT ${s} SHOULDER`, `FRONT ${s} KNEE`],
+    [`FRONT ${s} KNEE`, `FRONT ${s} PAW`],
+    ['HIPS', `HIND ${s} HIP`],
+    [`HIND ${s} HIP`, `HIND ${s} KNEE`],
+    [`HIND ${s} KNEE`, `HIND ${s} PAW`],
+  ] as [string, string][]),
+];
 
 function skeletonSvg(joints: Record<string, RigJoint>, width: number, height: number, scale: number, offset: number): string {
   const px = (v: number) => (v + offset) * scale;
@@ -35,6 +51,9 @@ function skeletonSvg(joints: Record<string, RigJoint>, width: number, height: nu
     body += segment(joints.NECK, middle, CENTRE) + segment(hips[0], hips[1], CENTRE);
   }
   if (joints.NECK && joints.NOSE) body += segment(joints.NECK, joints.NOSE, CENTRE);
+  // far lines first, so the near legs are drawn over them
+  const lines = QUADRUPED_LINES.filter(([a, b]) => joints[a] && joints[b]).sort(([a1, b1], [a2, b2]) => (joints[a1].z ?? 1) + (joints[b1].z ?? 1) - ((joints[a2].z ?? 1) + (joints[b2].z ?? 1)));
+  for (const [a, b] of lines) body += segment(joints[a], joints[b], colourOf(`${a} ${b}`.includes('LEFT') ? 'LEFT' : `${a} ${b}`.includes('RIGHT') ? 'RIGHT' : ''));
   for (const [label, j] of Object.entries(joints)) {
     body += `<circle cx="${px(j.x)}" cy="${px(j.y)}" r="${dot}" fill="${colourOf(label)}"/>`;
   }

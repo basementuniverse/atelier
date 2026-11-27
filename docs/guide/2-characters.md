@@ -143,6 +143,8 @@ Ask for each one by name, with its beats:
 - **`fps`** sets the speed; change it any time with `animate_retime` at no cost.
 - **Only some directions:** "animate `attack` facing `s` and `w` only" (`directions`).
 - **Between known poses** (Ludo): "animate `jump` facing `w` from `raw:stand/w` through `<middle pose PNG>` to `<landing PNG>`" (`animate_from_keyframes`, up to 3 keyframes).
+- **Between known poses, pixel art** (PixelLab): add "with PixelLab" (`provider: 'pixellab'`, about $0.08 a pair of keyframes). It needs a first and a last keyframe (and a middle one for two halves), up to 128 px. It draws 14 in-betweens a pair when the keyframes are 64 px or smaller and only 2 above, whatever frame count you ask for, and Atelier puts your keyframes back at the ends. A loop whose last keyframe is its first drops the copy. Describe the transition ("swings the sword overhead").
+- **A still in a named pose** (Ludo): "pose `knight` Attack Ready" redraws each direction's still in the pose, keeping the character (**`generate_pose`**, 0.5 credits a direction). Poses include Attack Ready, Defending / Blocking, Jump Preparation, Crouching, Sitting, Sleeping and Flying, or Other with a description ("sword raised over the right shoulder"). The still is a one-frame animation (`attack-ready`) to start an animation from: `animate_transfer_motion { fromAnimation: 'attack-ready' }` or `animate_from_prompt { fromAnimation }`. Ludo suggests a motion prompt for animating from it, which is kept as the animation's action and shown in the result. `variations: 3` for one direction gives candidates to pick from.
 - **Exact poses, or the same motion on several characters** (PixelLab): see [Skeletons](8-skeletons.md).
 
 ## Mirroring

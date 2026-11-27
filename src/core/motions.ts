@@ -148,6 +148,8 @@ export type MotionSummary = {
   from?: string;
   /** a loop's seam, in typical steps (above 1.5 it visibly jumps) */
   seamSteps?: number;
+  /** a loop that holds part of a stride too many or too few (strideReport) */
+  strideSkips?: string;
 };
 
 export function summarise(motion: Motion, where: MotionSummary['where']): MotionSummary {
@@ -163,6 +165,10 @@ export function summarise(motion: Motion, where: MotionSummary['where']): Motion
     source: motion.source,
     ...(motion.notes ? { notes: motion.notes } : {}),
     ...(motion.loop && motion.frames > 2 ? { seamSteps: round2(seamReport(motion).steps) } : {}),
+    ...(() => {
+      const stride = strideReport(motion);
+      return stride?.skips ? { strideSkips: stride.why } : {};
+    })(),
   };
 }
 
@@ -544,8 +550,12 @@ export function seamReport(motion: Motion): SeamReport {
 export function checkSeam(motion: Motion, opts: { paid: boolean; accept?: boolean }): string | undefined {
   if (!motion.loop || motion.frames < 4) return undefined;
   const r = seamReport(motion);
-  if (r.steps <= SEAM_WARN_STEPS) return undefined;
-  const message = `"${motion.id}" jumps at its loop seam: ${describeSeam(r)}. motion_edit { cycle: true } keeps one whole cycle and spreads what's left of the seam across it.`;
+  const stride = strideReport(motion);
+  if (r.steps <= SEAM_WARN_STEPS && !stride?.skips) return undefined;
+  const message =
+    r.steps > SEAM_WARN_STEPS
+      ? `"${motion.id}" jumps at its loop seam: ${describeSeam(r)}. motion_edit { cycle: true } keeps one whole cycle and spreads what's left of the seam across it.`
+      : `"${motion.id}" loops cleanly but skips part of a stride: ${stride!.why}. motion_edit { cycle: true } keeps one whole cycle.`;
   if (opts.paid && !opts.accept) throw new Error(`${message} Nothing was sent; pass acceptSeam: true to use it as it is.`);
   return message;
 }
@@ -610,12 +620,16 @@ export type MotionFacts = {
   cycle?: Cycle;
   /** per cycle: how far the hips' height drifts (hip heights), and the bone whose pose drifts most (degrees) */
   drift?: { height: number; bone?: { name: string; degrees: number } };
+  /** a loop: whether it holds whole strides */
+  stride?: StrideReport;
 };
 
 /** What motion_get and motion_list say about a motion's timing: its seam, its cycle and its drift */
 export function motionFacts(motion: Motion): MotionFacts {
   const out: MotionFacts = {};
   if (motion.loop && motion.frames > 2) out.seam = seamReport(motion);
+  const stride = strideReport(motion);
+  if (stride) out.stride = stride;
   const cycle = findCycles(motion, { limit: 1 })[0];
   if (cycle && cycle.score < 1) {
     out.cycle = cycle;
@@ -634,6 +648,180 @@ export function motionFacts(motion: Motion): MotionFacts {
     out.drift = { height: round3(height / pairs), ...(worst ? { bone: worst } : {}) };
   }
   return out;
+}
+
+// -----------------------------------------------------------------------------
+// Loops that skip part of a stride (Phase 18 step 7)
+// -----------------------------------------------------------------------------
+
+export type StrideReport = {
+  /** the cycles the loop holds, when it repeats inside itself (a whole number is right) */
+  cycles?: number;
+  period?: number;
+  /** part of a stride is missing or doubled: the seam can be clean and the walk still limp */
+  skips: boolean;
+  why?: string;
+};
+
+/**
+ * Whether a loop holds a whole number of strides. A cross-faded loop can have
+ * a clean seam and still drop part of a cycle (QA, 22 Nov 2026: cw-a held 1.4
+ * steps). Two checks: the loop's length against the period it repeats on
+ * inside itself, and its foot-downs, which in a whole stride alternate left
+ * and right at an even beat, the one across the seam included.
+ */
+export function strideReport(motion: Motion): StrideReport | undefined {
+  if (!motion.loop || motion.frames < 8) return undefined;
+  const n = loopSpan(motion);
+  const inner = findCycles(motion, { limit: 5 }).find(c => c.period < n - 1 && c.score < 1);
+  if (inner && inner.period <= n * 0.8) {
+    const cycles = round2(n / inner.period);
+    const off = Math.abs(cycles - Math.round(cycles));
+    if (off > 0.15) {
+      return { cycles, period: inner.period, skips: true, why: `it repeats every ${inner.period} frames and the loop is ${n}: ${cycles} cycles, so ${Math.round(off * 100)}% of a cycle is ${cycles % 1 < 0.5 ? 'doubled' : 'missing'}` };
+    }
+  }
+  // foot-downs, a plant running through the seam counted once
+  const events: { foot: 'L' | 'R'; at: number }[] = [];
+  for (const [foot, ranges] of [['L', motion.contacts.leftFoot], ['R', motion.contacts.rightFoot]] as const) {
+    const ends = ranges.map(r => r[1]);
+    for (const [a] of ranges) {
+      if (a === 0 && ends.some(e => e >= n - 1)) continue;
+      // a plant running through the seam starts in the tail: its head at frame 0 is skipped
+      events.push({ foot, at: a });
+    }
+  }
+  events.sort((x, y) => x.at - y.at);
+  const feet = new Set(events.map(e => e.foot));
+  const base = inner && inner.period <= n * 0.8 ? { cycles: round2(n / inner.period), period: inner.period } : {};
+  if (feet.size < 2 || events.length < 3) return { ...base, skips: false };
+  for (let i = 0; i < events.length; i++) {
+    const a = events[i];
+    const b = events[(i + 1) % events.length];
+    if (a.foot === b.foot) {
+      const where = i === events.length - 1 ? 'across the seam' : `at frames ${a.at} and ${b.at}`;
+      return { ...base, skips: true, why: `the ${a.foot === 'L' ? 'left' : 'right'} foot comes down twice in a row ${where}` };
+    }
+  }
+  const gaps = events.map((e, i) => (i + 1 < events.length ? events[i + 1].at - e.at : events[0].at + n - e.at));
+  const seam = gaps[gaps.length - 1];
+  const typical = median(gaps.slice(0, -1));
+  if (typical > 0 && (seam < typical * 0.6 || seam > typical * 1.6)) {
+    return { ...base, skips: true, why: `the step across the seam is ${seam} frames and the others about ${Math.round(typical)}` };
+  }
+  return { ...base, skips: false };
+}
+
+// -----------------------------------------------------------------------------
+// Blending one motion into the next (Phase 18 step 1)
+// -----------------------------------------------------------------------------
+
+/** How unlike two sampled poses are: every bone's turn between them, radians, summed */
+function poseGap(a: MotionPose, b: MotionPose): number {
+  let d = 0;
+  for (const bone of new Set([...Object.keys(a.rotations), ...Object.keys(b.rotations)])) d += angleBetween((a.rotations[bone] ?? IDENTITY) as Quat, (b.rotations[bone] ?? IDENTITY) as Quat);
+  return d;
+}
+
+export type BlendOptions = {
+  /** frames the cross-fade lasts, at the first motion's fps (default about a third of a second) */
+  frames?: number;
+  /** the first motion's frame where the fade starts (a one-shot's default: its last `frames` frames; a loop's: 0, a cycle on) */
+  at?: number;
+  /** the second motion's frame the fade runs into; default: a loop's frame whose pose is closest to the first's (so the feet agree), a one-shot's first */
+  toFrame?: number;
+  /** 'transition' (default): the fade alone; 'all': the first motion up to the fade, the fade, then the second to its end */
+  include?: 'transition' | 'all';
+  id: string;
+  name?: string;
+};
+
+export type BlendResult = { motion: Motion; notes: string[]; /** the second motion's frame the game plays on from */ continueAt: number };
+
+/**
+ * A transition from one motion into another (walk into carry-walk): over n
+ * frames, each bone slerps from the first motion's pose to the second's with a
+ * smooth weight, both still playing (a one-shot is held at its end or start).
+ * Into a loop, it lands on the phase closest to the first motion's, so the
+ * stride carries on; the result says which frame of the second to go on from.
+ */
+export function blendMotions(from: Motion, to: Motion, opts: BlendOptions): BlendResult {
+  const k = Math.max(2, Math.round(opts.frames ?? from.fps / 3));
+  const ratio = to.fps / from.fps;
+  const spanA = loopSpan(from);
+  if (!from.loop && k > from.frames) throw new Error(`A ${k}-frame blend is longer than "${from.id}" (${from.frames} frames).`);
+  const a0 = opts.at ?? (from.loop ? 0 : from.frames - k);
+  if (a0 < 0 || (!from.loop && a0 > from.frames - 1)) throw new Error(`at: ${a0} is outside "${from.id}"'s frames 0–${from.frames - 1}`);
+  const sampleA = (i: number) => poseAtFrame(from, from.loop ? (a0 + i) % spanA : Math.min(from.frames - 1, a0 + i));
+  const spanB = loopSpan(to);
+  const notes: string[] = [];
+  let b0: number;
+  if (opts.toFrame !== undefined) {
+    if (opts.toFrame < 0 || opts.toFrame > to.frames - 1) throw new Error(`toFrame: ${opts.toFrame} is outside "${to.id}"'s frames 0–${to.frames - 1}`);
+    b0 = opts.toFrame;
+  } else if (to.loop) {
+    // the phase whose pose at the fade's end is closest to where the first motion is heading
+    const end = sampleA(k - 1);
+    let best = 0;
+    let bestGap = Infinity;
+    for (let b = 0; b < spanB; b++) {
+      const gap = poseGap(end, poseAtFrame(to, b));
+      if (gap < bestGap) (bestGap = gap), (best = b);
+    }
+    // land there at the fade's end: start that much earlier
+    b0 = (((best - (k - 1) * ratio) % spanB) + spanB) % spanB;
+    notes.push(`lands on ${to.id}'s frame ${best}, the pose closest to ${from.id}'s`);
+  } else b0 = 0;
+  // into a one-shot, its first pose is held through the fade
+  const sampleB = (i: number) => poseAtFrame(to, to.loop ? (b0 + i * ratio) % spanB : b0);
+  const smooth = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
+  const bones = [...new Set([...Object.keys(from.rotations), ...Object.keys(to.rotations)])];
+  const fade = Array.from({ length: k }, (_, i) => {
+    const w = smooth((i + 1) / (k + 1));
+    const A = sampleA(i);
+    const B = sampleB(i);
+    const rotations: Record<string, [number, number, number, number]> = {};
+    for (const bone of bones) rotations[bone] = normalize(slerp((A.rotations[bone] ?? IDENTITY) as Quat, (B.rotations[bone] ?? IDENTITY) as Quat, w)) as [number, number, number, number];
+    const translation = A.translation.map((v, c) => v + (B.translation[c] - v) * w) as [number, number, number];
+    return { rotations, translation };
+  });
+  const continueAt = to.loop ? Math.round((b0 + k * ratio) % spanB) : b0;
+  let frames = fade;
+  if (opts.include === 'all') {
+    const head = Array.from({ length: from.loop ? Math.round(a0) : a0 }, (_, i) => poseAtFrame(from, i));
+    const tailEnd = to.loop ? continueAt + spanB : to.frames;
+    const tail: MotionPose[] = [];
+    for (let t = continueAt; t < tailEnd; t += ratio) tail.push(poseAtFrame(to, to.loop ? t % spanB : t));
+    frames = [...head, ...fade, ...tail].map(p => ({ rotations: Object.fromEntries(bones.map(b => [b, (p.rotations[b] ?? IDENTITY) as [number, number, number, number]])), translation: p.translation as [number, number, number] }));
+    notes.push(`${from.id} frames 0–${Math.max(0, head.length - 1)}, a ${k}-frame fade, then ${to.id} from frame ${continueAt}`);
+  } else notes.push(`a ${k}-frame fade from ${from.id}${from.loop ? '' : `'s last ${k} frames`} into ${to.id}; then play ${to.id} from frame ${continueAt}`);
+  const motion: Motion = Motion.parse({
+    id: opts.id,
+    name: opts.name ?? `${from.name || from.id} into ${to.name || to.id}`,
+    fps: from.fps,
+    frames: frames.length,
+    loop: false,
+    root: { inPlace: true, translation: frames.map(f => f.translation) },
+    rotations: Object.fromEntries(bones.map(b => [b, frames.map(f => f.rotations[b])])),
+    source: { kind: 'blend', note: `${from.id} into ${to.id}: continue ${to.id} at frame ${continueAt}`, redistributable: from.source.redistributable && to.source.redistributable, ...(from.source.license || to.source.license ? { license: [from.source.license, to.source.license].filter(Boolean).join('; ') } : {}) },
+    tags: ['transition'],
+    notes: `From ${from.id} into ${to.id}: play ${to.id} on from its frame ${continueAt}.`,
+  });
+  return { motion: { ...motion, contacts: detectContacts(motion) }, notes, continueAt };
+}
+
+/** motion_blend: blend two stored motions and save the result where the first one is (or `into`) */
+export function blendStoredMotions(project: Project | undefined, opts: Omit<BlendOptions, 'id'> & { from: string; to: string; id?: string; into?: Where; overwrite?: boolean }): BlendResult & { where: Where } {
+  const a = getMotion(project, opts.from);
+  const b = getMotion(project, opts.to);
+  const id = opts.id ?? `${opts.from}-to-${opts.to}`.slice(0, 80);
+  const into = opts.into ?? (project && (a.where === 'project' || b.where === 'project') ? 'project' : 'library');
+  claimMotionId(project, id, into, opts.overwrite);
+  const r = blendMotions(a.motion, b.motion, { ...opts, id });
+  saveMotion(project, r.motion, into);
+  forgetHistory(project, id, into);
+  if (project) project.record({ op: 'motion_blend', note: `${id}: ${r.notes.join('; ')}`, affectsExport: false });
+  return { ...r, motion: getMotion(project, id).motion, where: into };
 }
 
 /**
