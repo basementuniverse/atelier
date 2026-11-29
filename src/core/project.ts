@@ -222,9 +222,9 @@ export class Project {
   get dbFile() {
     return path.join(this.internalDir, 'atelier.db');
   }
-  /** Path relative to the project root, for display */
+  /** Path relative to the project root, for display and for records: with / on every system, as records travel with the repo */
   rel(p: string) {
-    return path.relative(this.root, p) || '.';
+    return path.relative(this.root, p).split(path.sep).join('/') || '.';
   }
 
   // ---------------------------------------------------------------------------

@@ -162,7 +162,7 @@ The web app's **Ask Claude** panel (Phase 15) calls the Anthropic API directly. 
 
 The assistant uses Claude Opus 5.5 by default, at medium effort. Its spend goes in the ledger as `anthropic`, capped at $5 a day (`assistant.perDayUsd`) as well as by the budgets; change the model, effort and cap on the web app's Settings page. Provider calls it makes count against the budgets as usual, and each paid one waits for your Approve in the panel.
 
-**Unattended queue runs** (`atelier work`, and Run the queue now on Work → Queue) use Claude Code instead: install it (<https://docs.claude.com/claude-code>) and sign in once with `claude` (`ATELIER_CLAUDE=/path/to/claude` in `.env` if it isn't on the PATH). A run loads your own Claude Code settings but not the game's (`.mcp.json`, `.claude/settings.json`), and a daily run is turned on per machine, so a cloned game can't start programs or runs by itself. They're billed to your Claude account or API key the way Claude Code is; Atelier caps only the provider spend.
+**Unattended queue runs** (`atelier work`, and Run the queue now on Work → Queue) use Claude Code instead: install it (<https://docs.claude.com/claude-code>) and sign in once with `claude` (`ATELIER_CLAUDE=/path/to/claude` in `.env` if it isn't on the PATH; on Windows, give the path to `claude.exe`, as a `claude.cmd` can't be started). A run loads your own Claude Code settings but not the game's (`.mcp.json`, `.claude/settings.json`), and a daily run is turned on per machine, so a cloned game can't start programs or runs by itself. They're billed to your Claude account or API key the way Claude Code is; Atelier caps only the provider spend.
 
 ## 5. Prepare a game project
 

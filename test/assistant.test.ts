@@ -215,7 +215,7 @@ describe('runs of the queue: atelier work (Phase 15)', () => {
     return file;
   }
 
-  it('runs headless Claude Code with only Atelier tools and the queue protocol, and keeps its progress', async () => {
+  it.skipIf(process.platform === 'win32')('runs headless Claude Code with only Atelier tools and the queue protocol, and keeps its progress', async () => {
     const { root, project } = setup();
     const claude = fakeClaude(root);
     vi.stubEnv('ATELIER_CLAUDE', claude);
@@ -235,7 +235,7 @@ describe('runs of the queue: atelier work (Phase 15)', () => {
     expect(listWork(project)[0].log.length).toBeGreaterThan(3);
   });
 
-  it("never runs what the game's .mcp.json names, and reports a failed run", async () => {
+  it.skipIf(process.platform === 'win32')("never runs what the game's .mcp.json names, and reports a failed run", async () => {
     const { root, project } = setup();
     fs.writeFileSync(path.join(root, '.mcp.json'), JSON.stringify({ mcpServers: { art: { command: 'npx', args: ['atelier', 'mcp'] } } }));
     const mcp = mcpFor(project);

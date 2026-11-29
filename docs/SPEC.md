@@ -1206,6 +1206,8 @@ So: keep `redraw` for painted art, and reach for `proxy` for `prerendered-3d` ga
 
 ## 10. MCP tools
 
+Every tool carries MCP annotations (`src/mcp/annotations.ts`): `readOnlyHint` (writes nothing; checked by running them in `test/annotations.test.ts`), `destructiveHint` (may overwrite or remove raw frames, records or settings; false for new things and derived ones made again for free), `idempotentHint`, and `openWorldHint` (talks to a provider). What a call costs has no MCP hint, so it's `_meta['atelier/cost']` (`free`, `sometimes`, `paid`) and leads the description.
+
 ### Implemented
 
 | Tool | Notes |

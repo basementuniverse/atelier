@@ -153,6 +153,8 @@ atelier mcp | web | env | init | status | normalise <asset> | sheet <asset> | qa
 ```bash
 npm test            # vitest: normalisation, PixelLab/Ludo/OpenAI/Replicate pipelines against fake APIs, budgets, QA, palette, objects, effects, web app, export, MCP tools
 npm run typecheck
+npm run build && npm run check:package   # what npm would publish is complete
+npm run smoke       # install the packed package in a temp folder and use it
 npm run dev -- status --project ../some-game
 ```
 
