@@ -4,7 +4,7 @@ A character is an asset with directions (which way it faces) and animations (sta
 
 ## Recipe: a pixel-art character (PixelLab)
 
-> Using Atelier, create a character `**<id>**` (**<64×64>**, **<8 | 4>** directions) described as "**<appearance: build, clothing, colours, what's held in which hand>**". Generate it and show me the sheet. Then animate a walk (**<8>** frames: **<pose beats>**), normalise, run QA and ask me to review it.
+> Using Atelier, create a character `<id>` (**\<64×64\>**, **\<8 | 4\>** directions) described as "**\<appearance: build, clothing, colours, what's held in which hand\>**". Generate it and show me the sheet. Then animate a walk (**\<8\>** frames: **\<pose beats\>**), normalise, run QA and ask me to review it.
 
 Example description: "a stocky dwarf miner with a ginger beard, a yellow hard hat with a lamp, blue overalls, a pickaxe in his right hand".
 Example pose beats: "walking, left foot forward then right, arms swinging opposite, a slight up-down bob".
@@ -26,10 +26,10 @@ What happens:
 
 Once one character looks right, draw the rest in its style:
 
-> Using Atelier, create `**<goblin>**` (same canvas as `hero`) described as "**<a goblin tinkerer in a patched leather coat with a big brass wrench>**", in `hero`'s style.
+> Using Atelier, create `<goblin>` (same canvas as `hero`) described as "**\<a goblin tinkerer in a patched leather coat with a big brass wrench\>**", in `hero`'s style.
 
-- **`generate_character { styleFrom: 'hero' }`** sends `hero`'s PixelLab character as the style character: every direction of the new one is guided by the same direction of `hero`'s, so the palette, outline, shading and pixel size carry over. Seen live: a goblin in a dwarf's style kept its browns, brass and outline in all 8 directions.
-- **It's a pro character:** 10 generations in the live run (10–25 documented), about 2 minutes. The new character is a real PixelLab character, so `animate_from_prompt` animates it like any other.
+- **`generate_character { styleFrom: 'hero' }`** sends `hero`'s PixelLab character as the style character: every direction of the new one is guided by the same direction of `hero`'s, so the palette, outline, shading and pixel size carry over. In testing, a goblin in a dwarf's style kept its browns, brass and outline in all 8 directions.
+- **It's a pro character:** 10–25 generations (10 in testing), about 2 minutes. The new character is a real PixelLab character, so `animate_from_prompt` animates it like any other.
 - **The style source needs a PixelLab character with 8 directions.** One drawn on Ludo or OpenAI, or a 4-direction one, can't be: pass its stills as `styleReferences` instead.
 - **Size:** the new character must be drawn at least as big as the style character's figure, so Atelier asks for a little more when it has to and says so. That's how a character the same height comes out.
 - **Kits:** this is the natural way to make a kit's bodies look alike ([page 16](16-character-kits.md)).
@@ -48,7 +48,7 @@ The same prompt works in a `painted` or `prerendered-3d` game. The differences:
 
 The default rotation redraws each direction, which keeps a painted look but can change details from view to view. For a character whose details and scale must hold in every direction, Ludo can build a 3D model from the front view and render the directions from it:
 
-> Rotate `**<id>**` with a 3D proxy, and show me the sheet.
+> Rotate `<id>` with a 3D proxy, and show me the sheet.
 
 `generate_rotation { method: 'proxy' }` builds the model, then renders each direction not flipped on the mirror map, into `raw/stand/<dir>` like any rotation.
 
@@ -65,7 +65,7 @@ So for painted art, try the default first. The proxy suits `prerendered-3d` game
 
 **Try a style for free** once a model exists:
 
-> Preview `**<id>**`'s model in `cel_soft` with a thin outline, at an `isometric` camera.
+> Preview `<id>`'s model in `cel_soft` with a thin outline, at an `isometric` camera.
 
 `proxy: { preview: true, style, styleParams, perspective }` shows a sheet, writes nothing and costs nothing. Set favourites for the game in the style guide: `providerStyle.ludo.proxy`.
 
@@ -85,9 +85,9 @@ Ludo has 641 named motions: walks, runs, idles, sword combos, spells, zombie gai
 
 `motion_presets` is free. Ask with words ("sword idle", "run"), because the full list is long.
 
-> Animate `**<hero>**` with the preset `**<walk_heavy>**` as `walk`, then normalise it, run QA and show me the sheet.
+> Animate `<hero>` with the preset `<walk_heavy>` as `walk`, then normalise it, run QA and show me the sheet.
 
-- **Cost:** about 1.5 credits a second on `ignis` (the default for presets; `ignis-pixel` for pixel art), per direction that isn't flipped: 4.5 credits for a 3 s walk. It takes a minute or two per direction. Ludo has renamed its cheap models (`forge` and `forge-pixel` are now legacy, being removed); Atelier uses the new names.
+- **Cost:** about 1.5 credits a second on `ignis` (the default for presets; `ignis-pixel` for pixel art), per direction that isn't flipped: 4.5 credits for a 3 s walk. It takes a minute or two per direction.
 - **Frames and length are Ludo's call.** Keep what comes back. Atelier sets `fps` from the length Ludo returns, which can be well under what you asked for, so pass `fps` if you have a pace in mind.
 - **Start from clean stills.** The motion is drawn from each direction's still. A blurry or blocky still has come back as a solid black silhouette, and Atelier warns when that happens: redo the still, then run that direction again with `directions`.
 - **`prompt`** adds a note: "keep the cape still".
@@ -98,7 +98,7 @@ Ludo has 641 named motions: walks, runs, idles, sword combos, spells, zombie gai
 
 Ludo keeps each sheet it draws for 7 days and can change it, so a near miss doesn't have to be drawn again from scratch:
 
-> Using Atelier, `**<hero>**`'s `**<wave>**` should be **<9>** frames, and draw it facing **<w>** too.
+> Using Atelier, `<hero>`'s `<wave>` should be **\<9\>** frames, and draw it facing **\<w\>** too.
 
 **`animate_edit`** takes a `mode`:
 
@@ -113,14 +113,14 @@ Ludo keeps each sheet it draws for 7 days and can change it, so a near miss does
 
 - Each direction's new sheet replaces its frames, fitted as the original was, and the frame count follows the animation's, so directions match.
 - **Edits start from the original sheet,** not an earlier edit: Ludo says colours and detail drift with each pass. `fix_loop` and `adjust` work on the latest.
-- **Seen live:** a 16-frame wave re-cut to 9 frames for nothing, and turned from `s` to `w` for 9.1 credits: the same wave, drawn side-on.
+- **In testing:** a 16-frame wave was re-cut to 9 frames for nothing, and turned from `s` to `w` for 9.1 credits: the same wave, drawn side-on. The other modes are [experimental](README.md#what-has-been-tested).
 - After 7 days Ludo refuses the sheet, and so does Atelier, before anything is sent: animate it again.
 
 ## Recipe: choose the look first
 
 Rather than accepting the first design, compare several:
 
-> Generate **<4>** variations of `**<id>**`'s front view and let me pick in the web app. Then turn the one I choose into all its directions.
+> Generate **\<4\>** variations of `<id>`'s front view and let me pick in the web app. Then turn the one I choose into all its directions.
 
 1. **`generate_variations`** writes 2–8 candidates to `candidates/` and shows them as one sheet.
 2. **`human_pick`** opens the gallery. Press 1–n or click to choose, add a note, and submit. Claude waits with `job_wait`. Or let Claude choose: "pick the one with the clearest silhouette" (`candidate_select`).
@@ -128,17 +128,17 @@ Rather than accepting the first design, compare several:
 
 **Pixel art:** PixelLab animates only its own characters, and a design picked from variations isn't one yet. Make it one from the picked frame instead of rotating it:
 
-> Make `**<id>**` a PixelLab character from the front view I picked.
+> Make `<id>` a PixelLab character from the front view I picked.
 
 This runs `generate_character { references: ["raw:stand/s"] }`, which rotates your pick into every direction (see below). Each run replaces the asset's PixelLab character.
 
 ## Recipe: from your own concept art
 
-Start from a design made elsewhere: ChatGPT, an artist or a sketch. Save the front view as `art/style/refs/<id>-concept.png`, facing the viewer, on a plain background, in the game's camera angle. Then choose a route.
+Start from a design made elsewhere: an AI image generator, an artist or a sketch. Save the front view as `art/style/refs/<id>-concept.png`, facing the viewer, on a plain background, in the game's camera angle. Then choose a route.
 
 **Pixel art (PixelLab): let PixelLab build the character from it.**
 
-> Using Atelier, create a character `**<id>**` (**<64×64>**, **<8>** directions) described as "**<description>**", built from `art/style/refs/<id>-concept.png`. Show me the sheet, then animate a walk.
+> Using Atelier, create a character `<id>` (**\<64×64\>**, **\<8\>** directions) described as "**\<description\>**", built from `art/style/refs/<id>-concept.png`. Show me the sheet, then animate a walk.
 
 `generate_character { references: [...] }` makes a real PixelLab character from your image, so `animate_from_prompt` can animate it like any other:
 
@@ -148,7 +148,7 @@ Start from a design made elsewhere: ChatGPT, an artist or a sketch. Save the fro
 
 **Painted or 3D (Ludo, OpenAI): import it and build around it.**
 
-> Using Atelier, create a character `**<id>**` (**<128×128>**, **<8>** directions) described as "**<description>**". Import `art/style/refs/<id>-concept.png` as its `stand` pose facing `s`, remove the background, normalise, and show me. Then rotate it into the other directions.
+> Using Atelier, create a character `<id>` (**\<128×128\>**, **\<8\>** directions) described as "**\<description\>**". Import `art/style/refs/<id>-concept.png` as its `stand` pose facing `s`, remove the background, normalise, and show me. Then rotate it into the other directions.
 
 1. Claude runs `import_frames` → `remove_background` → `normalise_frames` → `generate_rotation` ([or from a 3D model](#recipe-directions-that-agree-from-a-3d-model-ludo)).
 2. Animate it with Ludo: `animate_from_prompt` animates each direction's still pose, and `animate_from_keyframes` interpolates between key poses.
@@ -177,8 +177,8 @@ Ask for each one by name, with its beats:
 - **`fps`** sets the speed; change it any time with `animate_retime` at no cost.
 - **Only some directions:** "animate `attack` facing `s` and `w` only" (`directions`).
 - **Between known poses** (Ludo): "animate `jump` facing `w` from `raw:stand/w` through `<middle pose PNG>` to `<landing PNG>`" (`animate_from_keyframes`, up to 3 keyframes).
-- **Between known poses, pixel art** (PixelLab): add "with PixelLab" (`provider: 'pixellab'`, about $0.08 a pair of keyframes). It needs a first and a last keyframe (and a middle one for two halves), up to 128 px. It draws 14 in-betweens a pair when the keyframes are 64 px or smaller and only 2 above, whatever frame count you ask for, and Atelier puts your keyframes back at the ends. A loop whose last keyframe is its first drops the copy. Describe the transition ("swings the sword overhead").
-- **A still in a named pose** (Ludo): "pose `knight` Attack Ready" redraws each direction's still in the pose, keeping the character (**`generate_pose`**, 0.5 credits a direction). Poses include Attack Ready, Defending / Blocking, Jump Preparation, Crouching, Sitting, Sleeping and Flying, or Other with a description ("sword raised over the right shoulder"). The still is a one-frame animation (`attack-ready`) to start an animation from: `animate_transfer_motion { fromAnimation: 'attack-ready' }` or `animate_from_prompt { fromAnimation }`. Ludo suggests a motion prompt for animating from it, which is kept as the animation's action and shown in the result. `variations: 3` for one direction gives candidates to pick from.
+- **Between known poses, pixel art** (PixelLab): add "with PixelLab" (`provider: 'pixellab'`, about $0.08 a pair of keyframes, [experimental](README.md#what-has-been-tested)). It needs a first and a last keyframe (and a middle one for two halves), up to 128 px. It draws 14 in-betweens a pair when the keyframes are 64 px or smaller and only 2 above, whatever frame count you ask for, and Atelier puts your keyframes back at the ends. A loop whose last keyframe is its first drops the copy. Describe the transition ("swings the sword overhead").
+- **A still in a named pose** (Ludo): "pose `knight` Attack Ready" redraws each direction's still in the pose, keeping the character (**`generate_pose`**, 0.5 credits a direction, [experimental](README.md#what-has-been-tested)). Poses include Attack Ready, Defending / Blocking, Jump Preparation, Crouching, Sitting, Sleeping and Flying, or Other with a description ("sword raised over the right shoulder"). The still is a one-frame animation (`attack-ready`) to start an animation from: `animate_transfer_motion { fromAnimation: 'attack-ready' }` or `animate_from_prompt { fromAnimation }`. Ludo suggests a motion prompt for animating from it, which is kept as the animation's action and shown in the result. `variations: 3` for one direction gives candidates to pick from.
 - **Exact poses, or the same motion on several characters** (PixelLab): see [Skeletons](8-skeletons.md).
 
 ## Mirroring
@@ -203,8 +203,8 @@ Use `directions: "side"` (`left`, `right`, with `right` flipped by default). Eve
 | Problem | Ask for |
 | --- | --- |
 | Small specks or a sliver under the feet | "clean the strays on `hero`" (`clean_strays`; `dryRun` first if the character has sparkles or thrown objects) |
-| One frame is wrong | "edit `walk` facing `w`, frame 3: **<what to change>**" (`edit_image`) |
-| Only part of a frame should change | "let me paint a mask on `hero` `stand` `s`, then edit only that area: **<change>**" (`human_mask` → `edit_image { mask }`, OpenAI or Ludo). Only the masked area is taken from the result, so the rest stays exactly as it was. If the provider redrew the whole figure (OpenAI treats a mask as a hint: seen live, a taller, thinner figure with a smaller head), the frame isn't changed and the edit is kept as a candidate to look at |
+| One frame is wrong | "edit `walk` facing `w`, frame 3: **\<what to change\>**" (`edit_image`) |
+| Only part of a frame should change | "let me paint a mask on `hero` `stand` `s`, then edit only that area: **\<change\>**" (`human_mask` → `edit_image { mask }`, OpenAI or Ludo). Only the masked area is taken from the result, so the rest stays exactly as it was. If the provider redrew the whole figure (OpenAI treats a mask as a hint, and can return a taller, thinner figure with a smaller head), the frame isn't changed and the edit is kept as a candidate to look at |
 | Easier to paint than to say | Paint roughly over the frame in the web app (Paint, on the asset page) and queue it: Claude redraws it cleanly with `edit_image { paintover }`. See [the task queue](9-tasks.md#recipe-show-what-you-mean-on-the-frames) |
 | Hard to say which part | "ask me to point at what's wrong on `hero`" (`human_annotate`) |
 | Wrong design | Regenerate with `extraPrompt`, or a new `seed` |
@@ -221,7 +221,7 @@ For held items, effects or hitboxes that follow the character, click to place na
 
 **Points that move with the animation.** A sword in a swinging hand needs its point to move frame by frame. For an animation drawn from a skeleton or a 3D motion ([page 8](8-skeletons.md), [page 12](12-motions.md)), let the point follow a joint:
 
-> Using Atelier, make `hand-right` on `**<hero>**` follow the right wrist through the `**<walk>**`.
+> Using Atelier, make `hand-right` on `<hero>` follow the right wrist through the `<walk>`.
 
 **`attachment_keyframes { joint: 'RIGHT ARM' }`** works out where the joint is on every frame of every direction, and returns the frames with the point marked. `offset` shifts it (from the wrist to the grip, say). For other animations, give the positions yourself: "in `walk` facing `w`, `hand-right` is at 40, 30 on frame 1 and 44, 28 from frame 5". Each keyframe holds until the next. Flipped directions and variants take theirs, mirrored. The asset page shows the point where it's held on the frame you're looking at, and export writes the keyframes for `sprite`, which moves the point as the animation plays.
 

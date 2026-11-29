@@ -822,7 +822,7 @@ export function ModelPage({ assetId, request, onSubmitted }) {
             <option value="pixel">pixel: pixelated, on the palette</option>
           </select>
         </label>
-        <label class="row" title=${d.engine?.blender ? 'Blender lights the model with Cycles and casts its own soft shadow' : 'Blender isn\'t installed or won\'t run (docs/SETUP.md)'}>Engine
+        <label class="row" title=${d.engine?.blender ? 'Blender lights the model with Cycles and casts its own soft shadow' : 'Blender isn\'t installed or won\'t run (see Setup, Optional extras)'}>Engine
           <select value=${renderOpts.engine ?? ''} onChange=${e => setRenderOpts({ ...renderOpts, engine: e.target.value })}>
             <option value="">default (${d.engine?.name ?? 'builtin'})</option>
             <option value="builtin">built-in</option>

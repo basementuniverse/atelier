@@ -18,7 +18,7 @@ A skeleton's motions ([page 8](8-skeletons.md)) move limbs forwards and back in 
 
 ## Recipe: import motions
 
-> Using Atelier, import `**<~/Downloads/Sword And Shield Slash.fbx>**` into the motion library as `**<slash>**`, and show it to me.
+> Using Atelier, import `<~/Downloads/Sword And Shield Slash.fbx>` into the motion library as `<slash>`, and show it to me.
 
 **`motion_import`** (free for files) reads:
 
@@ -33,25 +33,25 @@ A skeleton's motions ([page 8](8-skeletons.md)) move limbs forwards and back in 
 On the way in, a motion is turned to face the camera, its travel is taken out so it plays in place, and its foot contacts are found. The result shows a mannequin playing it from four directions. If a rig isn't recognised, Claude passes `boneMap` naming its bones.
 
 - **Into the game instead:** add "into this game" (`into: 'project'`).
-- **Phase 3's motions:** "add the skeleton's walk to the library" converts a side-view motion (`fromSkeleton`), so it can be drawn the 3D way too.
-- **Meshy's library** (paid, through fal): "import Meshy animations 92 and 105". Meshy rigs Atelier's stock mannequin and returns each clip, saved as `meshy-<id>`. A call costs $0.20 plus $0.12 a clip, up to 10 clips, so ask for several at once. This hasn't been tried live yet.
+- **A skeleton's motions:** "add the skeleton's walk to the library" converts a side-view motion (`fromSkeleton`), so it can be drawn the 3D way too.
+- **Meshy's library** (paid, through fal): "import Meshy animations 92 and 105". Meshy rigs Atelier's stock mannequin and returns each clip, saved as `meshy-<id>`. A call costs $0.20 plus $0.12 a clip, up to 10 clips, so ask for several at once. This is [experimental](README.md#what-has-been-tested).
 - **Finding Meshy's clips:** **`motion_catalogue`** (free) searches its 677 humanoid clips by name and kind ("walk carry", "sword", category `Fighting`), and says which you already have. The Motions page has the same list under **Meshy's library**: search it, hover a clip to see its preview, tick up to ten and **Queue for Claude**, which makes a task with the `motion_import { meshy }` call and its price, since the import is paid. Meshy's list also has quadruped clips (ids from 1055), but fal's endpoint takes only the humanoid ones (0–696).
 - **In the web app:** the **Motions** page takes files dropped onto its Import box.
 
 ## Recipe: a motion from a video
 
-> Using Atelier, turn `**<clips/backflip.mp4>**` into a motion called `**<backflip>**`.
+> Using Atelier, turn `<clips/backflip.mp4>` into a motion called `<backflip>`.
 
 **`motion_from_video`** (paid: about $0.02 a frame on fal) is motion capture from a phone clip or a generated video. ffmpeg takes 15 frames a second (`fps`) from `start` for `duration`, up to 60 frames (`maxFrames`), and sends each to SAM 3D Body. When every frame is back, their 3D joints become a motion: each bone is turned to point where its joints do, frames where nobody was found are filled from their neighbours, and `smooth` frames either side are averaged to steady it. It's then faced to the camera with its travel taken out, like an import.
 
 - **Film for it:** the whole body in frame, side-on or three-quarter, with a still camera, and one person (with several, it follows the one nearest the last frame's).
 - **What it can't see:** the forearms' twist and the fingers. Check the result with `motion_get`, its contacts above all, then `motion_edit { cycle: true }` for a loop.
-- **A tracker's own output:** if you ran GVHMR or WHAM yourself, import its SMPL `.npz` free with `motion_import { file }`. No hosted video tracker was found on fal or Replicate, which is why this goes a frame at a time.
-- This hasn't been tried live yet.
+- **A tracker's own output:** if you ran GVHMR or WHAM yourself, import its SMPL `.npz` free with `motion_import { file }`. 
+- This is [experimental](README.md#what-has-been-tested).
 
 ## Recipe: look at and edit a motion
 
-> Using Atelier, show me `**<slash>**` on `**<hero>**`, then trim it to frames **<10–45>** and make it loop.
+> Using Atelier, show me `<slash>` on `<hero>`, then trim it to frames **\<10–45\>** and make it loop.
 
 - **`motion_list`** lists what's available, with each loop's seam in typical steps (marked JUMPS above 1.5), a loop that skips part of a stride (marked SKIPS), its notes and what it was made from; **`motion_get`** shows one, with its contacts, its loop seam, the cycle it repeats on, how far its hips drift each cycle, whether its last frame repeats its first and whether it holds whole strides, on a mannequin (with `assetId`, the character's own body; `sheet: false` for the details alone).
 - **`motion_edit`** (free) changes it where it is:
@@ -81,7 +81,7 @@ On the way in, a motion is turned to face the camera, its travel is taken out so
 
 ## Recipe: blend one motion into the next
 
-> Using Atelier, blend `**<walk>**` into `**<carry-walk>**` over **<8>** frames.
+> Using Atelier, blend `<walk>` into `<carry-walk>` over **\<8\>** frames.
 
 **`motion_blend`** (free) makes a transition motion to play between two others. Over `frames` frames (default a third of a second) each bone fades from the first motion's pose to the second's, both still playing. Into a loop, it lands on the second motion's phase closest to the first one's, so the stride carries on without a skip; the result (and the transition's notes) says which frame of the second motion to play on from. A one-shot is held at its last frame, or at its first when it's the one being blended into.
 
@@ -92,23 +92,23 @@ On the way in, a motion is turned to face the camera, its travel is taken out so
 
 ## Recipe: write a motion out as VRMA
 
-> Using Atelier, write `**<walk-cycle>**` out as a VRMA file.
+> Using Atelier, write `<walk-cycle>` out as a VRMA file.
 
 **`motion_export`** (free) writes `exports/motions/<id>.vrma`, a VRM Animation file that three-vrm, UniVRM, VRoid and Blender's VRM add-on read. Its bones stand in VRM's T-pose at about 1.7 m, so each track is the motion's own rotation, with the hips' height and sway on their own track. A loop's first frame is written again at its end, since glTF clips don't wrap. `rootMotion: true` puts back the travel taken out on import. Motions that aren't redistributable (Mixamo's) are written with a warning to keep the file private. The Motions page has **Download VRMA**.
 
 ## Recipe: a walk that loops cleanly
 
-Motion-capture walks rarely loop as they come. Seen live: Mixamo's 32-frame walk is a 31-frame cycle whose last frame repeats its first, and its hips sink 0.09 hip heights a cycle, so the loop hitched; a carry-walk cut to 29 frames was two thirds of a stride, and skipped. Cross-fading doesn't fix either.
+Motion-capture walks rarely loop as they come. A typical 32-frame walk is a 31-frame cycle whose last frame repeats its first, and whose hips sink a little each cycle, so the loop hitches. A carry-walk cut to the wrong length holds two thirds of a stride, and skips. Cross-fading fixes neither.
 
-> Using Atelier, make **<walking>** a seamless single-cycle loop called **<walk-cycle>**, lasting about 2 seconds in 32 frames.
+> Using Atelier, make **\<walking\>** a seamless single-cycle loop called **\<walk-cycle\>**, lasting about 2 seconds in 32 frames.
 
 1. **`motion_get`** says where it repeats ("Repeats every 31 frames … the hips drift −0.093 hip heights") and how far its seam jumps, in typical steps (about 1 is seamless; above 1.5 shows).
 2. **`motion_edit { cycle: true, duration: 2, frames: 32, saveAs: 'walk-cycle' }`** keeps one cycle, spreads the seam and the drift across it, makes it last 2 s and resamples it. The result gives the new seam.
 3. For a big-headed character, add `neutralise: { neck: 0, head: 0.5 }`.
 
-**A clean seam isn't enough.** A cross-faded loop can join up smoothly and still hold part of a stride too many or too few (seen live: a carry-walk loop of 1.4 steps). Atelier checks two things: the loop's length against the period it repeats on inside itself, and its foot-downs, which in whole strides alternate left and right at an even beat, the one across the seam included. `motion_get` says "Stride: SKIPS part of one" with the reason, and `motion_list` marks it.
+**A clean seam isn't enough.** A cross-faded loop can join up smoothly and still hold part of a stride too many or too few (a loop of 1.4 steps, say). Atelier checks two things: the loop's length against the period it repeats on inside itself, and its foot-downs, which in whole strides alternate left and right at an even beat, the one across the seam included. `motion_get` says "Stride: SKIPS part of one" with the reason, and `motion_list` marks it.
 
-**Paid calls check the seam and the stride first.** `animate_transfer_motion { motion }`, `animate_from_skeleton { motion }` and `animate_from_model`'s paid outputs refuse a loop whose seam jumps more than 1.5 steps, or that skips part of a stride, before anything is sent; pass `acceptSeam: true` to go ahead anyway. Where the client can ask you directly (Phase 20, [page 14](14-widgets.md#questions-from-atelier)), Atelier asks "send it anyway?" instead of refusing, and only your yes sends it. Free renders only warn.
+**Paid calls check the seam and the stride first.** `animate_transfer_motion { motion }`, `animate_from_skeleton { motion }` and `animate_from_model`'s paid outputs refuse a loop whose seam jumps more than 1.5 steps, or that skips part of a stride, before anything is sent; pass `acceptSeam: true` to go ahead anyway. Where the client can ask you directly ([page 14](14-widgets.md#questions-from-atelier)), Atelier asks "send it anyway?" instead of refusing, and only your yes sends it. Free renders only warn.
 
 **Timing for sprites:** a game that picks walk frames by distance needs exactly one cycle in its frame count. Ludo draws for whole half-seconds (1 to 5 s), so a cycle of about 2 s (`duration: 2`) fits one Ludo call exactly; the result warns when the frames won't hold a whole number of cycles.
 
@@ -116,13 +116,13 @@ Motion-capture walks rarely loop as they come. Seen live: Mixamo's 32-frame walk
 
 3D motions need the character's body: how long its limbs are and how wide its shoulders and hips. Atelier measures it from the rest poses (`skeleton_estimate` or `human_pose`, [page 8](8-skeletons.md)) whenever a motion needs it, for free.
 
-> Using Atelier, measure `**<hero>**`'s body and show it to me.
+> Using Atelier, measure `<hero>`'s body and show it to me.
 
-**`body_estimate`** saves that measurement on the asset and shows a mannequin with it. With `method: 'sam3d'` (about $0.02 on fal), SAM 3D Body measures the proportions from one still instead, which helps when the rest poses were rough. This hasn't been tried live yet.
+**`body_estimate`** saves that measurement on the asset and shows a mannequin with it. With `method: 'sam3d'` (about $0.02 on fal), SAM 3D Body measures the proportions from one still instead, which helps when the rest poses were rough ([experimental](README.md#what-has-been-tested)).
 
 ## Recipe: draw a motion on a character
 
-> Using Atelier, check `**<slash>**` on `**<hero>**` with guides, then draw it in all directions.
+> Using Atelier, check `<slash>` on `<hero>` with guides, then draw it in all directions.
 
 1. **`skeleton_render_guides { motion: 'slash' }`** (free) draws the motion's skeleton over each direction's still.
 2. **`animate_from_skeleton { motion: 'slash' }`** draws it with PixelLab, exactly as for a skeleton motion: one paid job a direction. The frame count comes from the motion's length at 10 frames a second (3 to 15), and its contacts from the motion's. For 16 or 32 directions, PixelLab is sent the nearest of its 8 and the joints carry the true angle.
@@ -130,10 +130,10 @@ Motion-capture walks rarely loop as they come. Seen live: Mixamo's 32-frame walk
 
 **As a cut-out** ([page 8](8-skeletons.md#recipe-animate-at-runtime-with-a-cut-out)): name 3D motions in `export_cutout { animations }`. Their parts carry a depth track, so a near arm swings in front of the body and back behind it; `CutoutSprite` draws them in that order.
 
-**For painted characters (Ludo):** `animate_transfer_motion { motion: 'slash' }` renders the motion at each direction's view and sends that video as the motion to copy, telling Ludo to draw for the video's own length (otherwise it draws about 2 s and loops a shorter guide: a 1 s walk came back as two cycles). With ffmpeg installed it's an MP4 (Ludo takes them as data URLs; 26–56 KB seen live); otherwise a GIF.
+**For painted characters (Ludo):** `animate_transfer_motion { motion: 'slash' }` renders the motion at each direction's view and sends that video as the motion to copy, telling Ludo to draw for the video's own length (otherwise it draws about 2 s and loops a shorter guide: a 1 s walk came back as two cycles). With ffmpeg installed it's an MP4 ; otherwise a GIF.
 
 - **With a rigged model** ([page 13](13-animated-models.md)), the character's own model plays it: by far the better guide.
-- **Without one,** a mannequin with the character's body plays it. A character with no rest poses gets a typical adult's body, and Ludo then draws it with adult proportions: seen live, a chibi's walk came back tall and thin. So a character whose head is far bigger than an adult's is refused unless it has rest poses (`skeleton_estimate`), a body, or a rig, or you pass `confirmTypicalBody: true` (or, where the client can ask you, you say go ahead when Atelier asks).
+- **Without one,** a mannequin with the character's body plays it. A character with no rest poses gets a typical adult's body, and Ludo then draws it with adult proportions: a chibi's walk comes back tall and thin. So a character whose head is far bigger than an adult's is refused unless it has rest poses (`skeleton_estimate`), a body, or a rig, or you pass `confirmTypicalBody: true` (or, where the client can ask you, you say go ahead when Atelier asks).
 - **`qa: { retries: 1 }`** measures each direction's head width against its still when the frames come back, and redraws the ones that came back small (paid, within the budget), keeping whichever drawing is closer.
 
 ## Troubleshooting
@@ -152,8 +152,6 @@ Motion-capture walks rarely loop as they come. Seen live: Mixamo's 32-frame walk
 | "jumps at its loop seam … Nothing was sent" | A paid call refused a loop that jumps: fix it with `cycle: true`, or pass `acceptSeam: true`. |
 | A walk drawn by Ludo has two cycles in its frames | Ludo drew longer than the guide. Retime the motion (`motion_edit { duration: 2 }`) or pass `duration`. |
 | An edit made it worse | Undo it, or **Revert to original** (`motion_edit { history: 'revert' }`); no need to import it again. |
-| "Nothing to undo" on a motion you edited | Edits made before undo history existed (21 Nov 2026), or a file changed outside Atelier, start a new history from the motion as it is. Import the file again with `overwrite: true` (or **Replace it** on the page) to start from the original. |
+| "Nothing to undo" on a motion you edited | A file changed outside Atelier starts a new history from the motion as it is. Import the file again with `overwrite: true` (or **Replace it** on the page) to start from the original. |
 
-## What's next
-
-[Animated 3D characters](13-animated-models.md) play these motions on a character's own rigged model and render its frames directly.
+Next: [Animated 3D characters](13-animated-models.md), which play these motions on a character's own rigged model.

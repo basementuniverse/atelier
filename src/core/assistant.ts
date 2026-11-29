@@ -211,7 +211,7 @@ export class Assistant {
   /** The model's turns: each response's tools run, their results go back, until it stops */
   private async loop(id: string, messages: Msg[], emit: (e: AssistantEvent) => void, signal?: AbortSignal): Promise<void> {
     const client = this.client;
-    if (!client) throw new Error('The assistant needs ANTHROPIC_API_KEY in .env (docs/SETUP.md).');
+    if (!client) throw new Error('The assistant needs ANTHROPIC_API_KEY in .env (https://github.com/basementuniverse/atelier/blob/main/docs/SETUP.md#anthropic).');
     const cfg = this.project.config().assistant;
     const tools = [...this.opts.host.tools, ...OWN_TOOLS].map(t => ({ ...t, eager_input_streaming: true }));
     const system = this.systemPrompt();
@@ -400,7 +400,7 @@ Keep replies short and plain: the panel is narrow. Name pages by their routes (#
 
 ${this.opts.instructions}
 
-The playbook (what live runs taught):
+The playbook (what testing taught):
 
 ${playbook}`,
       },

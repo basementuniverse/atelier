@@ -12,7 +12,7 @@ You'll set up:
 
 ## Start the project
 
-> Using Atelier, initialise this project for **<pixel | painted | prerendered-3d>** art with a **<three-quarter | top-down | side>** view.
+> Using Atelier, initialise this project for **\<pixel | painted | prerendered-3d\>** art with a **\<three-quarter | top-down | side\>** view.
 
 Claude runs `project_init`, which creates `art/` with `atelier.json` (settings), `style/style-guide.json` and `assets/`. It's safe to run again. The two choices matter most:
 
@@ -44,11 +44,11 @@ These style guide fields shape every generation:
 
 `light` and `notes` are stored for you and Claude to read. They aren't sent to providers, so if lighting matters, put it in `promptPrefix` too.
 
-The web app's **Style guide** page shows the palette and references, and edits `promptPrefix`, `negative`, `notes`, the palette's `enforce` and which references are used. Click a reference image to open it full size, with the asset viewer's zoom and pan. Everything else, provider settings included, goes through Claude.
+The web app's **Direction** section shows the palette and references, and edits `promptPrefix`, `negative`, `notes`, the palette's `enforce` and which references are used. Click a reference image to open it full size, with the asset viewer's zoom and pan. Everything else, provider settings included, goes through Claude.
 
 **Template:**
 
-> Update Atelier's style guide: prompt prefix "**<era/genre>, <palette mood>, <lighting>, <line/outline style>, <level of detail>**"; avoid **<things you never want>**. **<Provider settings, e.g. "PixelLab: selective outline, basic shading, medium detail, low top-down view".>**
+> Update Atelier's style guide: prompt prefix "**\<era/genre\>, \<palette mood\>, \<lighting\>, \<line/outline style\>, \<level of detail\>**"; avoid **\<things you never want\>**. **\<Provider settings, e.g. "PixelLab: selective outline, basic shading, medium detail, low top-down view".\>**
 
 Tips:
 
@@ -58,12 +58,12 @@ Tips:
 
 ### Recipe: a style guide from a reference image
 
-If you have an image of the look you want (concept art, a ChatGPT render, a screenshot of a game you admire for its *style*), let Atelier measure it and Claude read it:
+If you have an image of the look you want (concept art, an AI render, a screenshot that shows the *look* you're after), let Atelier measure it and Claude read it:
 
 1. Save it in the game, for example as **`art/style/refs/<name>.png`**. PNG, JPEG and WebP all work, and you can give several images.
 2. Ask:
 
-   > Using Atelier, derive a style guide from `art/style/refs/look.png` with a **<16 | 24 | 32>**-colour palette, then generate 4 variations of a simple test prop (**\<example\>**) so I can judge the match.
+   > Using Atelier, derive a style guide from `art/style/refs/look.png` with a **\<16 | 24 | 32\>**-colour palette, then generate 4 variations of a simple test prop (**\<example\>**) so I can judge the match.
 
 `style_guide_derive` works in two halves, and costs nothing:
 
@@ -117,7 +117,7 @@ Rotations, animations and edits work from frames you already have, which already
 
 Some direction holds for every prompt: "outlines are dark brown, never black", "characters look three-quarters to camera", "the staff is always in his right hand". Pin it once as a **standing note** instead of saying it every time:
 
-> Using Atelier, remember that `**<wizard>**`'s staff is always in his right hand.
+> Using Atelier, remember that `<wizard>`'s staff is always in his right hand.
 
 Claude calls `direction_note` (free). Or write them yourself: on an asset's **Overview** tab (that asset's own), or in the **Direction** section (the whole game, or ticked kinds of asset only, such as characters).
 
@@ -140,7 +140,7 @@ A shared palette is the strongest consistency tool, especially for pixel art.
 
 ## Reference images and mockups made elsewhere
 
-ChatGPT, Midjourney or a sketch are all fine sources. Put the files somewhere inside the game repo; **`art/style/refs/`** is the convention. Atelier reads paths relative to the game's root, except style-guide settings, which are relative to `art/style/`.
+An AI image generator, an artist or a sketch are all fine sources, as long as you have the right to use the image. Put the files somewhere inside the game repo; **`art/style/refs/`** is the convention. Atelier reads paths relative to the game's root, except style-guide settings, which are relative to `art/style/`.
 
 What each kind of image needs:
 
@@ -174,7 +174,7 @@ Painted styles are drawn at about 1024 px and shrunk, so small canvases lose the
 
 ## Check the budget before the first paid call
 
-> Set Atelier's budget to **$<3>** per session, **<100>** Ludo credits and **<30>** PixelLab generations.
+> Set Atelier's budget to **$\<3\>** per session, **\<100\>** Ludo credits and **\<30\>** PixelLab generations.
 
 A new project already has caps ([page 7](7-jobs-costs.md#budgets)); this changes them. `project_config_update` writes `budgets` to `art/atelier.json`. A session is one run of the MCP server. Once a cap is reached, paid calls are refused until you raise it or restart. See [Jobs and costs](7-jobs-costs.md).
 

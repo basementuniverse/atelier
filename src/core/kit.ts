@@ -1,6 +1,6 @@
 // Character kits (Phase 13): a body, a head and slots for parts, with the parts placed on every
 // frame from the rig rather than found by template matching across the whole frame, and the head
-// locked so it's the same in every frame. It takes over what the Recycling Centre's people.py did.
+// locked so it's the same in every frame.
 //
 //   kit asset   kind 'kit': its frames are the parts, cut from their paintings over the bare head,
 //               at the head's size (its canvas and directions), with the neck as the pivot

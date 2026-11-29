@@ -14,9 +14,9 @@ Drawing a sprite one direction at a time drifts: a car redrawn in 32 directions 
 
 ## How models work
 
-- **The camera is part of the style guide.** `views.default.pitch` is how far the camera looks down: 0 is a side view, 30 the usual three-quarter view, 50 nearly overhead. Unset, it comes from `projection` (side 0, three-quarter 30, top-down 50), the same angle skeleton motions have always used. `mode` is `orthographic` (the default: sprites have no perspective) or `perspective`, with `fov`.
-- **Each kind of asset can have its own camera.** A game often draws its characters nearly level and its vehicles and props from well above. `views.byKind` changes the default for every asset of a kind (`character`, `object`, `prop`, `scene`, `tileset` …), and an asset's own `view` changes it again. Renders, fits, guide videos and skeleton motions all use the asset's camera. An older style guide's `view` reads as `views.default`.
-- **A direction is a yaw.** A direction's yaw is how far it's turned from facing the camera: `s` 0, `se` 45, `e` 90, `n` 180, `w` −90. Besides the 8 compass directions there are two new presets: `compass-16` (`s ssw sw wsw w …`) and `yaw-32` (`y000 y011 y023 … y349`, 11.25° apart).
+- **The camera is part of the style guide.** `views.default.pitch` is how far the camera looks down: 0 is a side view, 30 the usual three-quarter view, 50 nearly overhead. Unset, it comes from `projection` (side 0, three-quarter 30, top-down 50), the same angle skeleton motions use. `mode` is `orthographic` (the default: sprites have no perspective) or `perspective`, with `fov`.
+- **Each kind of asset can have its own camera.** A game often draws its characters nearly level and its vehicles and props from well above. `views.byKind` changes the default for every asset of a kind (`character`, `object`, `prop`, `scene`, `tileset` …), and an asset's own `view` changes it again. Renders, fits, guide videos and skeleton motions all use the asset's camera.
+- **A direction is a yaw.** A direction's yaw is how far it's turned from facing the camera: `s` 0, `se` 45, `e` 90, `n` 180, `w` −90. Besides the 8 compass directions there are two more presets: `compass-16` (`s ssw sw wsw w …`) and `yaw-32` (`y000 y011 y023 … y349`, 11.25° apart).
 - **A model is a GLB** in `art/assets/<id>/models/`, recorded on the asset as `model`. It's checked in like `depth/`, because it was paid for and every render depends on it. Atelier stands it on the ground with its footprint centred, and turns it by `model.front.yaw` so its front faces `s`.
 - **Renders are rebuilt, not stored.** The same model and view always give the same pixels, on any machine, so frames can be rendered again at any time for free.
 - **One renderer.** Tools and the web app's Model page draw with the same code, so what you see on the page is exactly what a tool writes.
@@ -24,13 +24,13 @@ Drawing a sprite one direction at a time drifts: a car redrawn in 32 directions 
 
 ## Recipe: set the game's camera
 
-> Using Atelier, the game's camera looks down about **<35>**°. Set the style guide's view to that.
+> Using Atelier, the game's camera looks down about **\<35\>°**. Set the style guide's view to that.
 
 Claude calls `style_guide_update { views: { default: { pitch: 35 } } }` (`{ view: { pitch: 35 } }` does the same). Skeleton motions follow it too, so set it before animating, or redraw afterwards.
 
 ## Recipe: a different camera for props and vehicles
 
-> Using Atelier, our characters are drawn almost level (**<1>**°), but props, objects and scenes are drawn from **<55>**° up. Set that up.
+> Using Atelier, our characters are drawn almost level (**\<1\>°**), but props, objects and scenes are drawn from **\<55\>°** up. Set that up.
 
 Claude calls `style_guide_update { views: { default: { pitch: 1 }, byKind: { object: { pitch: 55 }, prop: { pitch: 55 }, scene: { pitch: 55 }, tileset: { pitch: 55 } } } }`. For one asset that differs from its kind, `asset_update { view: { pitch: 40 } }`. The Model page says which camera an asset uses and where it came from.
 
@@ -38,21 +38,21 @@ Claude calls `style_guide_update { views: { default: { pitch: 1 }, byKind: { obj
 
 ## Recipe: a model of an asset
 
-> Using Atelier, make a 3D model of `**<car>**` from its front still, then fit it to the still and show me the fit.
+> Using Atelier, make a 3D model of `<car>` from its front still, then fit it to the still and show me the fit.
 
 1. **`generate_model`** (paid) sends the larger original behind the `stand/s` still, background removed, to an image → 3D model:
 
    | `provider` / `model` | Cost | Notes |
    | --- | --- | --- |
-   | `fal` / `trellis-2` (default with `FAL_KEY`) | about $0.30 | Textured, faithful for props; seen live, it made a chibi's big head a disc a third as deep as wide |
-   | `fal` / `hunyuan3d` | about $0.48 | Textured Hunyuan3D v2; its image is flattened onto white (it refused a transparent one) |
-   | `fal` / `hunyuan3d-mv` | about $0.48 | Hunyuan3D from the front, back and left side: `backImage` and `sideImage`, or `views: 'auto'` for the asset's own `stand/n` and `stand/w` (not run live yet) |
-   | `fal` / `trellis-multi` | about $0.02 | TRELLIS from several views, the same way (not run live yet) |
+   | `fal` / `trellis-2` (default with `FAL_KEY`) | about $0.30 | Textured, faithful for props; flattens big heads (in testing, a chibi's came back a third as deep as it was wide) |
+   | `fal` / `hunyuan3d` | about $0.48 | Textured Hunyuan3D v2; its image is flattened onto white (it refuses a transparent one) |
+   | `fal` / `hunyuan3d-mv` | about $0.48 | Hunyuan3D from the front, back and left side: `backImage` and `sideImage`, or `views: 'auto'` for the asset's own `stand/n` and `stand/w` ([experimental](README.md#what-has-been-tested)) |
+   | `fal` / `trellis-multi` | about $0.02 | TRELLIS from several views, the same way ([experimental](README.md#what-has-been-tested)) |
    | `fal` / `sam3d` | about $0.02 | Cheap; also returns the object's pose, which the fit starts from |
-   | `fal` / `tripo` | about $0.30 | Tripo v2.5, textured, turned to match the image (not run live yet) |
-   | `ludo` / `prop` | 4 credits | Takes a `backImage` too; seen live, a character came back a thin card |
+   | `fal` / `tripo` | about $0.30 | Tripo v2.5, textured, turned to match the image ([experimental](README.md#what-has-been-tested)) |
+   | `ludo` / `prop` | 4 credits | Takes a `backImage` too; suits props (in testing, a character came back a thin card) |
    | `ludo` / `hero` | 15 credits | For characters: a round head, but the back is invented (it gave a bald character hair) |
-   | `ludo` with `rig: true` | 1 credit more | Rigged as it's made: the model is its own rig ([page 13](13-animated-models.md)) |
+   | `ludo` with `rig: true` | 1 credit more | Rigged as it's made: the model is its own rig ([page 13](13-animated-models.md)); [experimental](README.md#what-has-been-tested) |
 
    It returns the model from the 8 compass directions at the game's camera. Generators take the image as the front, so start from a front view (`s`), or from a larger picture with `image`. `seed` gives a different try. A character that comes back flat from the side (a head less than half as deep as it's wide, or a card) is warned about, with what to try instead. A generator that rejects the image says which to try next.
    - **The model it replaces is kept**, rig and all, in the asset's `modelHistory`: `asset_revert` with the earlier generation's id puts it back.
@@ -66,9 +66,9 @@ Claude calls `style_guide_update { views: { default: { pitch: 1 }, byKind: { obj
 
 ## Recipe: check where each still was drawn
 
-> Using Atelier, audit `**<car>**`'s directions against its model.
+> Using Atelier, audit `<car>`'s directions against its model.
 
-A still named `s` isn't always drawn facing `s`. **`direction_audit`** (free) fits the model to every drawn still over the whole turn and records the yaw and pitch each was really drawn at (`drawnAt` on the asset). It returns each still beside the model at that angle. Seen on the Recycling Centre's car: `s` was drawn at −38° (really `sw`) and 14° down, `n` at 92° (really `e`) and 35° down.
+A still named `s` isn't always drawn facing `s`. **`direction_audit`** (free) fits the model to every drawn still over the whole turn and records the yaw and pitch each was really drawn at (`drawnAt` on the asset). It returns each still beside the model at that angle. For example, one test car's `s` turned out to be drawn at −38° (really `sw`) and its `n` at 92° (really `e`), each from a different height.
 
 - **A still drawn as another direction** gets a next step ([page 15](15-workflow.md)) and two ways out: `rename: { from: 's', to: 'sw' }` moves it to the direction it shows (the asset needs that direction, not as a flip); `keepAsReference: 's'` keeps it as a reference labelled with its angle, so the direction can be drawn again.
 - **When most stills disagree the same way,** the model's front is off rather than the stills: the notes say so.
@@ -78,7 +78,7 @@ The Model page marks where each still was drawn on its ring: green on its name, 
 
 ## Recipe: a model sheet, and a tournament of models
 
-> Using Atelier, draw a model sheet of `**<baler>**`, then make models from it with every generator and keep the best.
+> Using Atelier, draw a model sheet of `<baler>`, then make models from it with every generator and keep the best.
 
 1. **`reference_generate { mode: 'model-sheet' }`** (paid) draws the subject front, side and back, level, orthographic and flat-lit (a character in an A-pose): what image → 3D models want, rather than the game's angle. The sheet is checked after it's drawn: the three views must be one height, and the side a plausible depth for the front.
 2. **`generate_model { candidates: 'default', sheet: 'ref:<sheet>' }`** (paid) makes a model with each entrant: fal's multi-view `hunyuan3d-mv` and `trellis-multi` from the sheet, Ludo's `hero` (characters) or `prop`, and fal's `trellis-2`, about $0.30–1.50 in all. Or name your own: `candidates: [{ provider: 'fal', model: 'tripo' }, { provider: 'ludo', model: 'prop', rig: true }]`. Each entrant is its own generation, checked against the budget; one that fails doesn't stop the rest.
@@ -88,21 +88,21 @@ The Model page marks where each still was drawn on its ring: green on its name, 
 
 ## Recipe: fix part of a model's texture
 
-> Using Atelier, the back of `**<mannequin>**`'s head has brown hair it shouldn't: make it skin.
+> Using Atelier, the back of `<mannequin>`'s head has brown hair it shouldn't: make it skin.
 
 **`model_texture_edit`** (free) recolours the texels in a colour range (`select`: `hue` in degrees, `saturation` and `value` 0–1) to a colour (`to: '#e6bea0'`), or to the median of another range (`sample`, such as the face's skin), keeping their shading and feathering the edge. Both the model and its rig get new files (the rig carries its own copy of the texture), and the old model stays in its history. `dryRun` shows the texture before and after without writing. To choose the texels by hand instead of by colour, paint them on the Model page's **Texture** tab (below).
 
 ## Recipe: share a model between assets
 
-> Using Atelier, give `**<body-staff>**` and `**<body-visitor>**` the mannequin's model and rig.
+> Using Atelier, give `<body-staff>` and `<body-visitor>` the mannequin's model and rig.
 
 **`model_share { from, to }`** (free) copies the GLBs and clips into the other asset's `models/` and gives it the record, front and fit included, so its renders and Ludo guide videos have the same body. The model it had stays in its history. If the canvases differ, run `model_fit_view` on it after.
 
-A proxy rotation's model (Phase 4, `generate_rotation { method: 'proxy' }`) counts as the asset's model too, so there's no need to pay for another one.
+A proxy rotation's model (`generate_rotation { method: 'proxy' }`) counts as the asset's model too, so there's no need to pay for another one.
 
 ## Recipe: render the directions
 
-> Using Atelier, render `**<car>**` in 32 directions from its model and show me the frames.
+> Using Atelier, render `<car>` in 32 directions from its model and show me the frames.
 
 **`generate_rotation { method: 'model', directionPreset: 'yaw-32' }`** renders every direction and normalises them straight away. A preset replaces the asset's directions; east-facing ones are flipped from west-facing ones if the asset flips (they're mirror images of the model, so that's exact for symmetric objects). Give a list in `directions` instead to render only some directions.
 
@@ -114,23 +114,23 @@ What happens to each render depends on `model.output`, whose default follows you
 | `pixel` | `pixel` | Free | The render, then the asset's `pixelate` recipe and the palette (Atelier adds a recipe if there's none) |
 | `redraw` | `painted` | One edit per direction | Each render repainted in the source's style by an edit model (OpenAI, Ludo, or Qwen-Image-Edit with `provider: 'replicate'`, about $0.03), then laid back onto the render's outline so every direction keeps one scale |
 
-- **Several directions to an edit:** `model.perImage: 4` puts four renders side by side in one image, so they're repainted alike, and slices them back. Qwen keeps the image's shape; OpenAI draws square or 3:2, so 4 suits it.
-- **Pixel art by PixelLab:** `model.pixel: 'pixellab'` sends each render to PixelLab's `/image-to-pixelart` (about $0.02 a direction) instead of the local `pixelate` recipe.
-- **Blender:** `model.engine: 'blender'`, or `render.engine: 'blender'` in `atelier.json` for every render, lights the model with Cycles (the Recycling Centre's `render_glb.py` look) and casts real soft shadows. It needs Blender installed ([SETUP](../SETUP.md)); its frames land on the same pixels as the built-in renderer's. Rigs always render built-in.
+- **Several directions to an edit:** `model.perImage: 4` ([experimental](README.md#what-has-been-tested)) puts four renders side by side in one image, so they're repainted alike, and slices them back. Qwen keeps the image's shape; OpenAI draws square or 3:2, so 4 suits it.
+- **Pixel art by PixelLab:** `model.pixel: 'pixellab'` ([experimental](README.md#what-has-been-tested)) sends each render to PixelLab's `/image-to-pixelart` (about $0.02 a direction) instead of the local `pixelate` recipe.
+- **Blender:** `model.engine: 'blender'`, or `render.engine: 'blender'` in `atelier.json` for every render, lights the model with Cycles and casts real soft shadows. It needs Blender installed ([SETUP](../SETUP.md)); its frames land on the same pixels as the built-in renderer's. Rigs always render built-in.
 
-**Redraws are checked.** Each redraw's outline is compared with its render's. Below 90% overlap, the warning names the direction: redraw it again, or use `direct` for it. How well a painted look survives across 32 redraws hasn't been tested live yet, so try a few directions before paying for all of them.
+**Redraws are checked.** Each redraw's outline is compared with its render's. Below 90% overlap, the warning names the direction: redraw it again, or use `direct` for it. How well a painted look survives across 32 redraws is untested, so try a few directions before paying for all of them.
 
 **Mind the canvas.** If a render reaches the canvas edge, the warning says so: raise the pivot and baseline, make the canvas bigger, or pass a smaller `model.scale`.
 
 ## Recipe: the model's own shadow
 
-> Using Atelier, give `**<car>**` the shadow its model casts.
+> Using Atelier, give `<car>` the shadow its model casts.
 
 Every render from a model also writes the model's shadow on the ground beside it, cast by the style guide's light (`light.direction`), so it falls the same way on screen in every direction, flipped ones included. **`drop_shadow { shape: 'model' }`** bakes it under the frames at `opacity`, re-applied by every normalise like any effect. Blender's shadows are soft; the built-in renderer's are a little blurred, and hard in pixel art. Directions not rendered from the model get no shadow, with a warning.
 
 ## Recipe: normal maps from the model
 
-> Using Atelier, give `**<car>**` normal maps from its model.
+> Using Atelier, give `<car>` normal maps from its model.
 
 `normal_map { method: 'model' }` (free) uses the model's own surface directions for every direction rendered from it: exact for `direct` and `pixel` frames, and close for redrawn ones. Directions that weren't rendered (a hand-drawn still you kept) fall back to the bevel. They're rebuilt by every normalise, like any normal map.
 
@@ -179,6 +179,4 @@ The saved model replaces the asset's model, with its fit set to the view you pla
 
 Making the model (and redraws) are the only paid steps. Fitting, the audit, scoring, rendering any number of directions by either engine, `direct` and local `pixel` output, shadows, normals and the Model page are all free.
 
-## What's next
-
-3D motions (Phase 8, [page 12](12-motions.md)) use the same camera. [Animated 3D characters](13-animated-models.md) rig these models and play those motions on them.
+Next: [3D motions](12-motions.md), which use the same camera.

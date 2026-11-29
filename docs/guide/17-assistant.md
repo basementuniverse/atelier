@@ -6,7 +6,7 @@ Claude can work inside the web app too, beside whatever page you have open, and 
 - art reviews: what numbers can't check, judged by eye, with **Fix this** beside each finding;
 - running the queue with no conversation open: **Run the queue now**, `atelier work`, and a nightly run.
 
-The panel needs an Anthropic API key ([SETUP, 4i](../SETUP.md#4i-anthropic-the-web-apps-assistant-optional)); unattended runs need Claude Code. Art reviews work from any Claude conversation, free.
+The panel needs an Anthropic API key ([SETUP](../SETUP.md#anthropic)); unattended runs need Claude Code. Art reviews work from any Claude conversation, free. The panel and unattended runs are [experimental](README.md#what-has-been-tested).
 
 ## The Ask Claude panel
 
@@ -35,7 +35,7 @@ A recipe with a paid step waits the same way, with the recipe's own estimate. A 
 
 ## Recipe: an art review
 
-> Using Atelier, review `**<hero>**`'s art.
+> Using Atelier, review `<hero>`'s art.
 
 `qa_report` checks what can be measured. **`qa_review`** (free) is for the rest, judged by eye:
 
@@ -74,10 +74,12 @@ To run it every night, set **Run the queue daily at** on the Settings page (e.g.
 
 | You see | Do this |
 | --- | --- |
-| "The assistant needs ANTHROPIC_API_KEY" | Add the key to Atelier's `.env` ([SETUP, 4i](../SETUP.md#4i-anthropic-the-web-apps-assistant-optional)) and restart the MCP server or `atelier web` |
+| "The assistant needs ANTHROPIC_API_KEY" | Add the key to Atelier's `.env` ([SETUP](../SETUP.md#anthropic)) and restart the MCP server or `atelier web` |
 | "The assistant has spent $… today, its cap" | Raise **Assistant per day** on the Settings page, or carry on tomorrow |
 | "A paid call is waiting for your answer" | Approve or Decline the call in the panel before sending another message |
 | "Stopped after 30 steps" | Say "carry on"; or ask for something narrower |
 | "Nothing is queued" | Queue tasks first (Work → Queue) |
 | A run failed with "couldn't start claude" | Install Claude Code and sign in, or set `ATELIER_CLAUDE` in `.env` to its path |
 | A run failed at once | Open its log on the card: often Claude Code isn't signed in |
+
+Back to the [guide's contents](README.md).

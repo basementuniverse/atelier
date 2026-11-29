@@ -1,13 +1,12 @@
 # The Atelier guide
 
-These pages teach you to use Atelier, from your first character to a finished, exported tileset. Read them in order the first time. After that, use them as recipes: each page opens with what it covers and gives prompts you can copy.
+These pages teach you to use Atelier, from your first asset to a finished, exported game's worth. Start with the [quick start](quickstart.md), then read pages 1 to 7. The rest are there when you need them. Each page opens with what it covers and gives prompts you can copy.
 
-> **Covers Phases 0–21 and reference images** (characters, animation, props, mockups, effects, collision, tilesets, skeletons, cut-outs, normal maps, 3D proxy rotation, export, the task queue, drawing on frames to show Claude what you mean, references: cutting things out of mockups and drawing variations, turnarounds and poses from them, 3D models: the game's camera as numbers, models of assets rendered in any number of directions, and the Model page; 3D motions: a library of motions shared by every game, drawn on any character in any direction; animated 3D characters: a model rigged and rendered playing those motions; widgets: picking, reviewing, painting masks, placing joints, pointing things out and previewing inline in Claude Desktop's chat, in full screen if you like, and the small questions Atelier asks you directly; and the workflow: each asset's stage, next steps, and the proven pipelines as recipes, from buttons in the web app or slash commands in Claude; and character kits: many people from a few bodies, one bare head and parts, the head locked the same in every frame; and the model pipeline's checks: where each still was really drawn, a tournament of models scored against every still, Blender renders and the model's own shadow; and Claude in the web app: a panel beside every page, art reviews by eye, and the queue run with nobody watching; and direction memory: standing notes in every prompt, and task templates; and tiles and scenes: chained tilesets, hexes, roads and building kits, tiles from models, the tile picker, and a mockup's layout). PixelLab, Ludo, OpenAI and Replicate have been run live and the exports played in a real game; fal's TRELLIS.2, Ludo's hero model and rig, and the rig's video guiding Ludo have been run live too (on the Recycling Centre's characters); Meshy, SAM 3D Body and fal's multi-view models haven't yet. These pages change as Atelier grows, and the [roadmap](#whats-coming) says what's next.
-
-**Before you start:** install Atelier, add at least one API key and connect it to Claude, following [SETUP.md](../SETUP.md) steps 1–6.
+**Before you start:** install Atelier and connect it to Claude ([quick start](quickstart.md), or [Setup](../SETUP.md) for the details).
 
 | # | Page | You'll learn to |
 | --- | --- | --- |
+| – | [Quick start](quickstart.md) | Make and export a first asset, with or without an API key |
 | 1 | [Art direction](1-art-direction.md) | Set up a game's look: style guide (written for you from a reference image), standing notes that go into every prompt, palette, reference images, mockups, budgets |
 | 2 | [Characters](2-characters.md) | Generate a character in every direction, animate it, share motions, start from your own concept art |
 | 3 | [Props, items and scenes](3-props.md) | Make a matching set of props and icons, and cut props out of a mockup that keeps its layout (in 3D too) |
@@ -25,11 +24,11 @@ These pages teach you to use Atelier, from your first character to a finished, e
 | 15 | [Stages, next steps and recipes](15-workflow.md) | See where every asset is and what it needs next, run the proven pipelines from buttons or slash commands, and find your way round the web app's sections |
 | 16 | [Character kits and the Studio](16-character-kits.md) | Make many people from a few bodies, one bare head and parts: anchors from the rig, a head locked the same in every frame, hats over hair, random villagers swept for gaps, and a runtime that draws them in the game |
 | 17 | [The assistant, art reviews and unattended runs](17-assistant.md) | Ask Claude beside any page (paid calls wait for your OK), have assets reviewed by eye with Fix this beside each finding, and run the queue with no conversation open, nightly if you like |
-| — | [Tool reference](reference.md) | Look up every tool by task, plus frame references and the CLI |
+| – | [Tool reference](reference.md) | Look up every tool by task, plus frame references and the CLI |
 
 ## How Atelier works, in two minutes
 
-**You talk to Claude; Claude uses Atelier.** Atelier is an MCP server: a set of tools that Claude calls for you. You describe what you want in plain words ("make a goblin with a walk cycle"), and Claude picks the tools, reads the results (contact sheets, QA reports) and shows you what matters. You rarely need tool names, but knowing them helps you ask for exactly what you want, so the recipes mention them.
+**You talk to Claude; Claude uses Atelier.** Atelier is an MCP server: a set of tools that Claude calls for you. (These pages say Claude, because that's what Atelier is developed with. Another MCP client should work too.) You describe what you want in plain words ("make a goblin with a walk cycle"), and Claude picks the tools, reads the results (contact sheets, QA reports) and shows you what matters. You rarely need tool names, but knowing them helps you ask for exactly what you want, so the recipes mention them.
 
 **One game per server.** Atelier works on the game repo Claude is running in. Everything it makes lives in that repo's `art/` folder, so it's versioned with the game.
 
@@ -43,7 +42,7 @@ These pages teach you to use Atelier, from your first character to a finished, e
 | Replicate | Splitting a mockup into layers; background removal; depth; redrawing model renders (Qwen-Image-Edit) | `decompose_layers`; `normal_map { method: 'depth' }`; background removal fallback; `generate_rotation { method: 'model', model: { output: 'redraw' }, provider: 'replicate' }` |
 | fal | 3D models from images (TRELLIS.2, Hunyuan3D, SAM 3D, Tripo) | `generate_model` (Ludo's models are the fallback) |
 
-Atelier owns the parts that make the art fit your game: the style guide every prompt is built from, a fixed canvas and pivot per asset, normalising frames so they don't jitter, QA checks, effects, and export in the formats the `@basementuniverse` packages load.
+Atelier owns the parts that make the art fit your game: the style guide every prompt is built from, a fixed canvas and pivot per asset, normalising frames so they don't jitter, QA checks, effects, and export as sprite sheets with the content lists the `@basementuniverse` packages load.
 
 **Every asset goes through the same pipeline:**
 
@@ -58,7 +57,7 @@ Effects, mirroring and the palette are reapplied every time you normalise, so yo
 
 **Every asset has a stage** (concept → still → directions → model → animated → checked → approved → exported), worked out from what's on disk. `next_steps` and the web app's Home say what each asset needs next, and **recipes** do the proven routes from a button or a slash command ([page 15](15-workflow.md)).
 
-**Paid calls are tracked.** Every provider call is checked against your session budget, recorded in a cost ledger, and its raw request and response are saved under `art/assets/<id>/sources/`. Long jobs never block: if a provider is slow, the job waits in a database until Claude collects it.
+**Paid calls are tracked.** Every provider call is checked against your budgets, recorded in a cost ledger, and its raw request and response are saved under `art/assets/<id>/sources/`. Long jobs never block: if a provider is slow, the job waits in a database until Claude collects it.
 
 **You stay in the loop.** When a choice needs your eye (which of four designs, is this walk right, which area to repaint), Claude opens Atelier's web app in the built-in browser and waits for you. In Claude Desktop's chat, picks, reviews, masks, joints and marks appear in the conversation instead ([page 14](14-widgets.md)), and full screen gives the painters room.
 
@@ -98,7 +97,7 @@ Effects, mirroring and the palette are reapplied every time you normalise, so yo
 | **Anchor** | Where the head is in one body frame: its neck point, size and tilt, found from the rig. |
 | **Head lock** | The bare head put back at each frame's anchor when frames are normalised, so every frame's head is the stand's. |
 | **Sweep** | Random villagers drawn over every frame and checked for gaps, stray parts, z conflicts and jumps. |
-| **Playbook** | `docs/playbook.md`: lessons from the live runs, which Claude reads at the start of a session. |
+| **Playbook** | [Lessons from testing](../playbook.md) with real providers, which Claude reads at the start of a session. |
 
 ## Asking Claude well
 
@@ -109,13 +108,31 @@ Effects, mirroring and the palette are reapplied every time you normalise, so yo
 - **Describe motion as pose beats:** "left foot forward, arms swinging opposite, slight bob" works better than "walking nicely".
 - **Ask Claude to show you:** "show me the contact sheet", "open the preview", "what did that cost?".
 
-The prompts in these pages use `<angle brackets>` for the parts you fill in.
+The prompts in these pages use \<angle brackets\> for the parts you fill in. Names like `<hero>` are examples: use your own, without the brackets.
 
-## What's coming
+## What has been tested
 
-Phases 0–21 are built. Still to come, so don't expect these to work:
+Everything in Atelier is covered by automated tests against stand-ins for the providers. Providers behave differently in practice, so this lists what has also been run against real accounts. The pages mark the rest as **experimental**: it's built from the provider's documentation, and may need a small fix the first time it meets the real thing.
 
-- **Smaller gaps:** editing per-frame attachment points and collision shapes by dragging on the asset page (they're set through Claude for now).
-- **Waiting on live runs:** several provider routes are built but haven't been tried with real credit (fal's multi-view models and Tripo, Meshy, SAM 3D Body, Ludo's clips and `rig: true` models, Qwen-Image-Edit on Replicate, PixelLab's `/image-to-pixelart`, tiles pro and interpolation, quadruped rigs, Ludo's re-posing, motion from video, and the web app's assistant on the Anthropic API). [SPEC.md](../SPEC.md) §9 and §12 list them; they may need small fixes once run. TRELLIS.2 and Hunyuan3D on fal, Ludo's hero model and rig, and Ludo's transfer motion guided by the character's own rigged model have been run live.
+| Provider | Run against real accounts | Experimental |
+| --- | --- | --- |
+| PixelLab | Characters (from a description or a style character), animation from a prompt, skeleton poses on humanoids, terrain tilesets, candidates in another asset's style | Tiles pro, chained and side-scroller tilesets, in-betweens from keyframes, quadruped skeletons, `/image-to-pixelart` |
+| Ludo | Images, rotations, background removal, animation from a prompt, motion presets, a rigged model's video as the motion, 3D proxies, `prop` and `hero` models, humanoid rigs, re-cutting and rotating an animation, walks rendered by Ludo from a rig | `model_clip`, models made with `rig: true`, `generate_pose`, the other `animate_edit` modes |
+| OpenAI | Stills, and edits with a mask | Paint-overs |
+| Replicate | Layers from a mockup, background removal, depth for normal maps | Redrawing model renders (Qwen-Image-Edit) |
+| fal | TRELLIS.2 and Hunyuan3D v2 models | Multi-view Hunyuan3D and TRELLIS, Tripo, SAM 3D (models, scenes, bodies, motion from video), Meshy (rigs and its motion library), model tournaments |
+| Anthropic, Claude Code | | The web app's assistant, unattended queue runs |
 
-[SPEC.md](../SPEC.md) §10 and §12 have the full plan.
+Also experimental: drawing variations, turnarounds and poses from references; redrawing a painted look across many rendered directions; widgets in Claude Desktop's chat, including full screen and questions from tools (they've been used in its Code tab and in Atelier's own preview page).
+
+Exports have been played in a real game: a pixel and a painted character, a cut-out, and a scene rebuilt from the props cut out of a mockup.
+
+If something experimental works for you, or doesn't, please [say so](https://github.com/basementuniverse/atelier/issues).
+
+## Known limits
+
+- No isometric projection.
+- Skeletons, 3D motions and cut-outs are for humanoids; quadrupeds have their own skeleton and rigs.
+- Attachment points that move by frame, and collision shapes, are set through Claude; they can't be dragged in the web app.
+- The content lists are for the `@basementuniverse` packages. Other engines can use the sheets, whose layout is a plain grid.
+- One person at a time: the web app and queue are local, with no accounts or sharing.

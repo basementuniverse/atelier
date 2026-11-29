@@ -1,7 +1,6 @@
 """
 Atelier's Blender render engine (Phase 14; atelier.json render.engine "blender").
-A port of the Recycling Centre's render_glb.py, placed exactly as Atelier's own
-renderer places a model, so either engine's frames land on the same pixels:
+Placed exactly as Atelier's own renderer places a model, so either engine's frames land on the same pixels:
 
   blender -b --factory-startup -P scripts/blender-render.py -- job.json
 

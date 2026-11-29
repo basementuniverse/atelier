@@ -68,7 +68,7 @@ function AssistantSettings({ status }) {
   };
   return html`<div class="card stack">
     <h2>Assistant and queue runs</h2>
-    ${!c.assistantKey && html`<p class="muted" style="margin:0">The assistant (Ask Claude) needs <code>ANTHROPIC_API_KEY</code> in Atelier's .env: see SETUP, step 4i.</p>`}
+    ${!c.assistantKey && html`<p class="muted" style="margin:0">The assistant (Ask Claude) needs <code>ANTHROPIC_API_KEY</code> in Atelier's .env: see Setup, Anthropic.</p>`}
     <label class="row">Model <input value=${v('model', c.assistant.model)} onInput=${set('model')} style="width:170px" /></label>
     <label class="row">Effort <select value=${v('effort', c.assistant.effort)} onChange=${set('effort')}>${['low', 'medium', 'high', 'xhigh', 'max'].map(e => html`<option value=${e}>${e}</option>`)}</select></label>
     <label class="row">Assistant per day, USD <input type="number" min="0" step="0.5" value=${v('perDayUsd', c.assistant.perDayUsd)} onInput=${set('perDayUsd')} style="width:100px" /></label>

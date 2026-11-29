@@ -24,7 +24,7 @@ In Claude Desktop's chat, some of Atelier's results come with a small interactiv
 | Claude Desktop, Code tab | Yes, but a widget that appeared before the session was ready can't reach Atelier: it says so and shows the result's own pictures. Use its web app link |
 | Claude Code in a terminal | No: text and links |
 
-To use them, add Atelier to Claude Desktop's chat for the game you're working on, as [SETUP.md](../SETUP.md) step 6 describes ("Claude Desktop chat, for widgets"). The chat has no project folder, so the config names the game with `--project`. Add one entry per game.
+To use them, add Atelier to Claude Desktop's chat for the game you're working on, as [SETUP](../SETUP.md#claude-desktops-chat-for-widgets) describes. The chat has no project folder, so the config names the game with `--project`. Add one entry per game.
 
 ## The widgets
 
@@ -54,7 +54,7 @@ Where the client doesn't offer full screen (or in Claude Code), the link isn't t
 
 ## Recipe: pick and review without the browser
 
-> Using Atelier, make 4 variations of `**<chest>**`'s still and let me pick one, then normalise it and ask me to review it.
+> Using Atelier, make 4 variations of `<chest>`'s still and let me pick one, then normalise it and ask me to review it.
 
 1. **`generate_variations`** shows the candidates. Claude calls **`human_pick`**, and the picker appears.
 2. Click a candidate, add a note if you like, and press **Use candidate**. The pick goes into `raw/` at once, and a message ("I picked candidate #3 for chest: …") goes to Claude as if you'd typed it.
@@ -66,15 +66,15 @@ If the widget doesn't appear, the result still has the web app's link: open it, 
 
 ## Recipe: paint, pose and point without the browser
 
-> Using Atelier, ask me to paint the area of `**<hero>**`'s walk/w frame 2 that should change, then replace the hat with a helmet.
+> Using Atelier, ask me to paint the area of `<hero>`'s walk/w frame 2 that should change, then replace the hat with a helmet.
 
 **`human_mask`** shows the painter. Press **Paint in full screen**, paint over the hat (Alt or Erase to take some back, **Whole sprite** for everything), add a note, and press **Use this mask**. The mask is saved at `assets/<id>/masks/<request>.png`, and "I painted the area to change on hero (walk/w/2): …" goes to Claude with the path, so it carries on to `edit_image` with it.
 
-> Using Atelier, the arms look swapped facing north on `**<hero>**`: let me fix the joints.
+> Using Atelier, the arms look swapped facing north on `<hero>`: let me fix the joints.
 
 **`human_pose`** shows the skeleton editor. Pick a direction, drag the joints, and press **Play on this pose** to see a motion on them before saving. **Save poses** keeps what you moved as `source: "human"`, and Claude hears which directions changed and which animations were drawn from the old joints.
 
-> Using Atelier, ask me which foot slides on `**<hero>**`'s walk.
+> Using Atelier, ask me which foot slides on `<hero>`'s walk.
 
 **`human_annotate`** shows the frames with Pin, Box and Arrow. Mark what you mean on any frame, write a note on each mark, and press **Send**. Claude gets the list of marks as a message and, with `job_wait`, the frames with them drawn on.
 
@@ -88,7 +88,7 @@ When Claude draws on frames to show you something (**`annotate_frames`**), its m
 
 ## Recipe: cut out only some objects
 
-> Using Atelier, show me the objects in `**<tavern>**`'s layers.
+> Using Atelier, show me the objects in `<tavern>`'s layers.
 
 **`extract_objects { dryRun: true }`** shows each object with a tick and a name field. Untick the shadows and duplicates, name the rest (`table`, `stool`…) and press **Cut out**. That runs `extract_objects` again with `only` (the objects you kept, by number) and `names`. You can ask for the same thing in words: "cut out objects 1, 3 and 4 as table, stool and lamp".
 
@@ -118,7 +118,7 @@ The same player is the web app's **Export preview** page: on an asset that has b
 
 | Symptom | Fix |
 | --- | --- |
-| No widgets in Claude Desktop's chat | Check Atelier is in the chat's config (SETUP step 6) and restart Claude Desktop. Hosts cache widgets until they restart, so after updating Atelier restart it too. |
+| No widgets in Claude Desktop's chat | Check Atelier is in the chat's config ([SETUP](../SETUP.md#claude-desktops-chat-for-widgets)) and restart Claude Desktop. Hosts cache widgets until they restart, so after updating Atelier restart it too. |
 | A widget says "Waiting for Atelier…" and stays that way | The host didn't hand it the result. Ask Claude to run the tool again; the text result above it has everything. |
 | "Already answered" | You (or the web app) answered that request already. It's the old copy of the widget. |
 | No Full screen link | The client doesn't offer full screen. The painters work inline; for more room use the web app link. |
@@ -126,4 +126,4 @@ The same player is the web app's **Export preview** page: on an asset that has b
 | The export preview says the packages came from unpkg | The game doesn't have them installed and `ATELIER_GAME_COMPONENTS` isn't set, so it plays the latest published ones. Install them in the game to see exactly what it runs. |
 | The export preview shows a tileset error | Tilesets play in their HTML preview (`exports/<id>/<id>.preview.html`), which draws them with `tile-map`. |
 
-Back to the [guide's contents](README.md).
+Next: [Stages, next steps and recipes](15-workflow.md).

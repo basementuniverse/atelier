@@ -1,6 +1,6 @@
 # 15. Stages, next steps and recipes
 
-Every asset knows where it is in the work and what comes next. The routes that worked in the live runs are recipes: a button in the web app, or a slash command in Claude. This page covers:
+Every asset knows where it is in the work and what comes next. The routes that work best are recipes: a button in the web app, or a slash command in Claude. This page covers:
 
 - the stages an asset goes through, and how Atelier tells which one it's at;
 - next steps: what waits for you, what's broken or out of date, and the way forward;
@@ -27,7 +27,7 @@ Tiles and tilesets skip Model and Animated. References and mockups have a short 
 
 The stages count in order: an approved asset whose frames changed after its QA goes back to the stage before Checked until QA runs again. `qa_report` keeps its last result on the asset (`qa`), so the stage can tell whether QA is older than the frames.
 
-> What stage is `**<hero>**` at, and what does it need next?
+> What stage is `<hero>` at, and what does it need next?
 
 `asset_get`, `asset_list` and `project_status` show each asset's stage, and the next stage with what it needs ("animated, needs walk in n").
 
@@ -66,7 +66,7 @@ Each line names the recipe or the web app page that deals with it. `project_stat
 
 **From Claude.** Every recipe is also an MCP prompt, so Claude Desktop and Claude Code list it as a slash command (`/new-prop`, `/add-animation`…), with its inputs as arguments. The prompt gives Claude the recipe's steps, naming the tools. Saying it in words works too:
 
-> Using Atelier, add a carry-walk to `**<body-visitor>**` with the add-animation recipe: carrying a box in both hands at chest height.
+> Using Atelier, add a carry-walk to `<body-visitor>` with the add-animation recipe: carrying a box in both hands at chest height.
 
 **If a run stops:** a pick of none of the variations, QA errors, or a review asking for changes stops the run and says why. Changes asked for are queued as a task. A run whose process stopped mid-step is marked interrupted: anything it sent to a provider is collected by `job_wait`, and nothing is sent twice.
 
@@ -110,7 +110,7 @@ On the Settings page, tick **Notify me**. While the web app is open in a tab, th
 
 ## The playbook
 
-`docs/playbook.md` is what the live runs paid to learn: which 3D generator suits which body, Ludo's durations, the words that kept heads the right size, the carry prompt naming both hands, transparency with OpenAI, how to describe a scene for the layer split. Claude reads it as the resource `atelier://playbook`; the server's instructions point there at the start of every session. It's updated after each QA round.
+The [playbook](../playbook.md) is what testing with real providers taught: which 3D generator suits which body, Ludo's durations, the words that kept heads the right size, the carry prompt naming both hands, transparency with OpenAI, how to describe a scene for the layer split. Claude reads it as the resource `atelier://playbook`; the server's instructions point there at the start of every session.
 
 ## Troubleshooting
 
@@ -121,3 +121,5 @@ On the Settings page, tick **Notify me**. While the web app is open in a tab, th
 | "… is for prop, object … assets" | That recipe doesn't suit this kind of asset; the tabs only offer the ones that do |
 | A run waits and nothing happens | It's waiting for you: **answer it** on Work → Recipe runs |
 | An asset is at an earlier stage than you expected | Its frames changed after QA, or a direction or animation is missing. The Overview tab says what the next stage needs |
+
+Next: [Character kits and the Studio](16-character-kits.md).

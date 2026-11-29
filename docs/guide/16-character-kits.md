@@ -26,7 +26,7 @@ The kit is an asset of kind `kit`. Its own frames are the parts, cut out at the 
 
 ## Recipe: make a kit
 
-> Using Atelier, make a kit `**villager**` from `body-visitor` and `body-staff`, with `head-base` as the bare head (neck at 240, 339, three times the size) and the parts in `head-parts`: hair, hats, faces, beards, moustaches and glasses. The hair, hat and face masks are in `art/style/refs/heads/`.
+> Using Atelier, make a kit `villager` from `body-tall` and `body-short`, with `head-base` as the bare head (neck at 240, 339, three times the size) and the parts in `head-parts`: hair, hats, faces, beards, moustaches and glasses. The hair, hat and face masks are in `art/style/refs/heads/`.
 
 `kit_create` does four things:
 
@@ -37,7 +37,7 @@ The kit is an asset of kind `kit`. Its own frames are the parts, cut out at the 
 
 **Bodies that look alike:** for pixel-art bodies, make the second and later ones with `generate_character { styleFrom: '<first body>' }` ([page 2](2-characters.md#recipe-a-cast-in-one-style-pixellab)), so PixelLab draws each in the first one's style.
 
-**Cut settings:** `cut.exclude` names colours that are never part of a part: what the bare head was painted wearing, such as the visitor's blue top. Leave those out, and the lock would paste the visitor's hood onto other bodies too. `cut.minArea` is the smallest piece kept, in the head's pixels. The default of 250 suits a 480 × 690 head.
+**Cut settings:** `cut.exclude` names colours that are never part of a part: what the bare head was painted wearing, such as a blue hood. Without them, the lock would paste that hood onto other bodies too. `cut.minArea` is the smallest piece kept, in the head's pixels. The default of 250 suits a 480 × 690 head.
 
 ## Anchors
 
@@ -61,7 +61,7 @@ On every frame that has an anchor, `normalise_frames` takes the drawn head out a
 
 **Cutting.** A part is where its painting differs from the bare head, inside its slot's masks, never in the excluded colours, in pieces big enough to keep. The cut is closed and filled, and gets a soft edge. Thin or dark pieces wholly below the neck are dropped: that's the body's outline drawn a little differently in the painting. Each part then grows a **skirt** a few pixels over the head (`skirt`), so an anchor off by under a pixel never shows the scalp.
 
-**A view redrawn rather than painted over** can't be cut cleanly: if a painting differs from the bare head over most of it, the cut takes the face or outlines too. Seen in the Recycling Centre: `hair-bob` facing `s` and `sw`, and `hat-beanie` facing `sw`. The cut says so, and so does the sweep. Redraw that view with `kit_part_add`.
+**A view redrawn rather than painted over** can't be cut cleanly: if a painting differs from the bare head over most of it, the cut takes the face or outlines too. The cut says so, and so does the sweep. Redraw that view with `kit_part_add`.
 
 **Z-order.** The body (with its head) is 0. Parts above zero are drawn over it and parts below zero behind it, per direction: a ponytail behind facing `s` and in front facing `n`, a held box in front facing `s` and behind facing `n`. Set z on the slot, or on a part to override it.
 
@@ -69,7 +69,7 @@ On every frame that has an anchor, `normalise_frames` takes the drawn head out a
 
 ## Recipe: add a part
 
-> Using Atelier, add a red baseball cap worn backwards to `**villager**`'s hat slot, as `hat-cap-red`.
+> Using Atelier, add a red baseball cap worn backwards to `villager`'s hat slot, as `hat-cap-red`.
 
 `kit_part_add` (paid: one masked edit per drawn direction):
 
@@ -81,13 +81,13 @@ If edits are still running, `job_wait` collects them; then `kit_update { recut: 
 
 ## Recipe: a posed still to start a carry from
 
-> Using Atelier, pose `**body-visitor**`'s stand in `carry-chibi`'s first pose, then transfer the carry from it.
+> Using Atelier, pose `body-tall`'s stand in `carry-chibi`'s first pose, then transfer the carry from it.
 
 `pose_still` cuts the stand still into parts along the rig's bones, as they project at rest, and moves each part onto its bone in the motion's pose (`at`: 0–1 through it, default its first frame). It's free. The result is raw frames of `<motion>-pose`, one per direction. Give that to `animate_transfer_motion { fromAnimation }` instead of a still redrawn in the pose: Ludo starts from the character's own drawing, already holding its arms where the motion has them. Check limbs that cross the body by eye: each part is a capsule round its bone.
 
 ## The sweep
 
-> Sweep `**villager**` with 100 villagers.
+> Sweep `villager` with 100 villagers.
 
 `kit_sweep` rolls random villagers (seeded, so a sweep repeats) and checks every frame of every animation and direction:
 
@@ -99,7 +99,7 @@ If edits are still running, `job_wait` collects them; then `kit_update { recut: 
 | jump | A head anchor that moves more than 2.5 typical steps (or 6% in size) between frames: a frame drawn off, or an anchor tracked wrong. |
 | missing | Frames with no anchors. |
 
-Each pair of a body frame and a part is checked once, however many villagers share it. 100 villagers over 2 bodies × 3 animations × 8 directions took about 2½ minutes on the Recycling Centre's art. The result is kept on the kit, for the Studio and for Home's next steps.
+Each pair of a body frame and a part is checked once, however many villagers share it. 100 villagers over 2 bodies × 3 animations × 8 directions takes about 2½ minutes. The result is kept on the kit, for the Studio and for Home's next steps.
 
 ## The Studio page
 
@@ -124,9 +124,9 @@ import { Sprite } from '@basementuniverse/sprite';
 import { KitSprite } from './art/exports/kit-runtime.js';
 
 const kit = ContentManager.get('villager-kit');
-const sprite = new Sprite(ContentManager.get('body-visitor-sprite'));
+const sprite = new Sprite(ContentManager.get('body-tall-sprite'));
 const { parts } = KitSprite.roll(kit);
-const villager = new KitSprite(kit, name => ContentManager.get(name), { sprite, body: 'body-visitor', parts, tints: { tint: '#c0582a' } });
+const villager = new KitSprite(kit, name => ContentManager.get(name), { sprite, body: 'body-tall', parts, tints: { tint: '#c0582a' } });
 sprite.animation = 'walk';
 sprite.direction = 'w';
 // each frame
@@ -146,3 +146,5 @@ The head's size and tilt come from the distance and direction between the `head`
 | A hood or collar from another body on the head | Add its colour to `cut.exclude` and re-normalise the bodies |
 | Anchor jumps | Look at the frames round it in the Studio (anchor on, scrub). A frame drawn off is a redraw; an anchor tracked wrong can be set by hand: `kit_update { patch: { anchors } }` |
 | A tiny head loses whole parts | Lower `cut.minArea` (it's in the head's pixels) |
+
+Next: [The assistant, art reviews and unattended runs](17-assistant.md).

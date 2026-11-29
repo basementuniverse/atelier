@@ -21,15 +21,15 @@ A reference is an image to work from: a mockup, concept art, a character sheet, 
 
 ## Recipe: a reference from images you have
 
-> Using Atelier, make a reference `**<knight-concept>**` from **<art/style/refs/knight.png>**, described as "**<a knight in dented blue plate armour with a red plume>**".
+> Using Atelier, make a reference `<knight-concept>` from **\<art/style/refs/knight.png\>**, described as "**\<a knight in dented blue plate armour with a red plume\>**".
 
 - **`reference_create`** (free) copies the images in. Write a good `description`: it becomes the subject of every image drawn from this reference.
 - **A sheet that's already drawn** (a turnaround from an artist, a set of icons): add "it's a sheet, split it into its figures, labelled front, side and back". With `split: true`, the separate figures on a transparent or flat background each become one labelled image.
-- **In the web app:** go to **Assets**, then **New reference**, and upload the images. Tick the sheet box to split them.
+- **In the web app:** go to **Production**, then **New reference**, and upload the images. Tick the sheet box to split them.
 
 ## Recipe: cut props out of a mockup
 
-> Using Atelier, the mockup `**<forest>**` has trees I like. Cut out the three trees on the left into a reference `**<trees>**`, redrawn cleanly on their own.
+> Using Atelier, the mockup `<forest>` has trees I like. Cut out the three trees on the left into a reference `<trees>`, redrawn cleanly on their own.
 
 Claude looks at the mockup, then calls **`reference_extract`** with a box round each tree (`regions`, in the image's pixels). Each box becomes one image of the reference. `cleanup` decides how clean each cut-out is:
 
@@ -45,7 +45,7 @@ Claude looks at the mockup, then calls **`reference_extract`** with a box round 
 
 ## Recipe: variations of a prop
 
-> Using Atelier, draw **<4>** variations of `**<trees>**` into a reference `**<more-trees>**`: **<an oak, a pine, a birch, a dead tree>**.
+> Using Atelier, draw **\<4\>** variations of `<trees>` into a reference `<more-trees>`: **\<an oak, a pine, a birch, a dead tree\>**.
 
 - **`reference_generate { mode: "variations" }`** draws new ones of the same kind, in the same style, from the source images. Name each with `items`, or ask for a `count` of unnamed ones.
 - **`layout: "separate"`** (the default) draws one image per item, with one request each, so each image is drawn at full size. **`layout: "sheet"`** draws them all in one image, side by side, then cuts that image into labelled figures. A sheet costs one image and keeps the set more alike, but each drawing is smaller. If the figures touch, the sheet is kept whole and Claude says so.
@@ -53,7 +53,7 @@ Claude looks at the mockup, then calls **`reference_extract`** with a box round 
 
 ## Recipe: a character in other directions and poses
 
-> Using Atelier, on the mockup `**<tavern>**` I masked the barmaid. Cut her out into a reference `**<barmaid>**` (redraw her whole), then draw a turnaround (front, side, back) into `**<barmaid-turn>**` and these poses into `**<barmaid-poses>**`: **<carrying a tray, wiping a table, waving>**.
+> Using Atelier, on the mockup `<tavern>` I masked the barmaid. Cut her out into a reference `<barmaid>` (redraw her whole), then draw a turnaround (front, side, back) into `<barmaid-turn>` and these poses into `<barmaid-poses>`: **\<carrying a tray, wiping a table, waving\>**.
 
 - **`reference_extract`** with the mask or a box, and `cleanup: "redraw"`, because a character in a scene is usually partly hidden.
 - **`reference_generate { mode: "turnaround" }`** draws her facing `s`, `w` and `n` by default. Pass `directions` for others, e.g. all eight, or `["s", "sw", "w", "nw", "n"]`. Labels are the direction names, so `ref:barmaid-turn/w` is her side view.
@@ -63,7 +63,7 @@ Claude looks at the mockup, then calls **`reference_extract`** with a box round 
 
 ## Recipe: a sprite from a reference
 
-> Using Atelier, create a character `**<barmaid>**` (**<64×64>**, 4 directions) drawn from `**ref:barmaid-turn**`, then animate a walk.
+> Using Atelier, create a character `<barmaid>` (**\<64×64\>**, 4 directions) drawn from `ref:barmaid-turn`, then animate a walk.
 
 - **`asset_create { references: ["ref:barmaid-turn"] }`** makes the reference standing: `generate_character`, `generate_image` and `generate_variations` all use it without being told again.
 - **PixelLab** takes one picture of the character, so it uses the image labelled `front` or `s` (else the first). Standard mode turns that one sprite into a character with `/create-character-v3`. **OpenAI** takes up to four images. **Ludo** takes none: generate the still with PixelLab or OpenAI, or import it, then rotate and animate it with Ludo as usual.
@@ -73,7 +73,7 @@ Claude looks at the mockup, then calls **`reference_extract`** with a box round 
 
 Everything above can wait in the [queue](9-tasks.md) or be done by hand:
 
-1. **Assets → New reference** uploads images as a reference (free).
+1. **Production → New reference** uploads images as a reference (free).
 2. **Point at things on a reference or a mockup.** Open it, pick **Box** (or **Mask**), and draw on the raw image. Give each box a note: the note becomes the image's label.
 3. **Cut out** (in the side panel) makes a new reference from the boxes, or from the mask, at once and for free.
 4. **Queue it for Claude.** The same panel's **New task** has kind **reference**. Write what to make in words ("four variations of each tree", "this character from the front, side and back, and running"). Claude cuts out what you marked with `reference_extract { taskId }`, then draws what you asked for.
@@ -89,4 +89,6 @@ art/assets/<id>/raw/stand/default/      the images, 0001.png… (one canvas, cen
 art/assets/<id>/sources/<genId>/        what each paid step returned (asset_revert puts it back)
 ```
 
-A reference's history (`asset_history`, or the History page) records what it was cut from or drawn from. `asset_revert` restores an earlier drawing for free, like any other asset.
+A reference's history (`asset_history`, or History on the Settings page) records what it was cut from or drawn from. `asset_revert` restores an earlier drawing for free, like any other asset.
+
+Next: [3D models](11-models.md).

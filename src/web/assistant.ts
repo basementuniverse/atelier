@@ -196,7 +196,7 @@ export function assistantRoutes(project: Project, providers: Providers, opts: { 
       }
       const a = await get();
       if (!a.available) {
-        res.writeHead(409, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'The assistant needs ANTHROPIC_API_KEY in .env (docs/SETUP.md).' }));
+        res.writeHead(409, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'The assistant needs ANTHROPIC_API_KEY in .env (https://github.com/basementuniverse/atelier/blob/main/docs/SETUP.md#anthropic).' }));
         return true;
       }
       const message = action === 'messages' ? z.object({ text: z.string().min(1).max(20000), context: PageContextBody.default({}) }).parse(body) : undefined;
