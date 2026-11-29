@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { dirSetting, xdgDir } from '../core/env.js';
+import { projectToken, TOKEN_HEADER } from './access.js';
 
 /**
  * Running web apps, one small file each, so every instance can link to the
@@ -86,7 +87,7 @@ export async function findServing(root: string, fetchImpl: typeof fetch = fetch)
   for (const i of listInstances()) {
     if (path.resolve(i.root) !== resolved) continue;
     try {
-      const res = await fetchImpl(`${i.url}/api/status`, { signal: AbortSignal.timeout(1500) });
+      const res = await fetchImpl(`${i.url}/api/status`, { headers: { [TOKEN_HEADER]: projectToken(i.root) }, signal: AbortSignal.timeout(1500) });
       const body = (await res.json()) as { project?: { root?: string } };
       if (res.ok && body.project?.root && path.resolve(body.project.root) === resolved) return i;
     } catch {

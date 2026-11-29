@@ -18,6 +18,7 @@ import { Vec2, SpriteMode, SkeletonAnimation, ROOT_TRACKS, AssetKind, TaskTempla
 import { hex, readPaletteFile } from '../image/palette.js';
 import type { Providers } from '../providers/registry.js';
 import { listInstances, registerInstance, type Instance } from './registry.js';
+import { fileKey, pageUrl, projectToken, sameSecret, TOKEN_HEADER } from './access.js';
 import { IMAGE_PROVIDERS } from '../providers/registry.js';
 import { redactImages } from '../providers/images.js';
 import { z } from 'zod';
@@ -89,6 +90,8 @@ import { anchorGaps, anchorsFor, kitOf, sweepKit, trackAndLock, updateKit, zOf }
  * The companion web app: a small JSON API over the same Project and database
  * as the MCP tools, plus a Preact client (web/) served without a build step.
  * Bound to 127.0.0.1 only, with Host and Origin checks against DNS rebinding.
+ * The API and the project's files need the project's token (access.ts); the
+ * client's own code doesn't.
  */
 
 export type WebServer = {
@@ -137,6 +140,11 @@ const MIME: Record<string, string> = {
   '.glb': 'model/gltf-binary',
   '.vrma': 'model/gltf-binary',
 };
+
+/** The types a game's files are served as: no pages, no scripts */
+const PROJECT_MIME = Object.fromEntries(
+  ['.json', '.png', '.gif', '.jpg', '.jpeg', '.webp', '.svg', '.hex', '.glb', '.vrma'].map(ext => [ext, MIME[ext]])
+) as Record<string, string | undefined>;
 
 function vendorFile(specifier: string): string {
   return fileURLToPath(import.meta.resolve(specifier));
@@ -315,6 +323,8 @@ export async function startWebServer(
 ): Promise<WebServer> {
   const host = opts.host ?? '127.0.0.1';
   let selfUrl = '';
+  const token = projectToken(project.root);
+  const filesKey = fileKey(token);
   let balanceCache: { time: number; value: unknown } | undefined;
   /** the assistant's panel (Phase 15): its tools start on first use */
   const assistant = assistantRoutes(project, providers, { client: opts.assistantClient });
@@ -364,9 +374,9 @@ export async function startWebServer(
 
   /** A file under art/ as a URL, versioned by its modification time so a changed file is fetched again */
   const fileUrl = (abs: string) => {
-    const url = `/files/${path.relative(project.art, abs).split(path.sep).map(encodeURIComponent).join('/')}`;
+    const url = `/files/${path.relative(project.art, abs).split(path.sep).map(encodeURIComponent).join('/')}?k=${filesKey}`;
     try {
-      return `${url}?v=${Math.round(fs.statSync(abs).mtimeMs).toString(36)}`;
+      return `${url}&v=${Math.round(fs.statSync(abs).mtimeMs).toString(36)}`;
     } catch {
       return url;
     }
@@ -792,6 +802,11 @@ export async function startWebServer(
         }
       }
       if (id && sub === 'stop' && method === 'POST') return stopWork(project, id);
+    }
+
+    if (resource === 'export-frame' && method === 'GET') {
+      const { buildExportFrame } = await import('../mcp/apps.js');
+      return { html: buildExportFrame() };
     }
 
     if (resource === 'assistant') {
@@ -1432,12 +1447,13 @@ export async function startWebServer(
    * with each one's open request count so work waiting elsewhere is visible.
    */
   async function instances() {
-    const byRoot = new Map<string, { name: string; root: string; url: string; kind: string; self: boolean; openRequests?: number }>();
+    const byRoot = new Map<string, { name: string; root: string; url: string; open: string; kind: string; self: boolean; openRequests?: number }>();
     const own = project.isInitialised() ? project.db().requests({ status: 'pending' }).length : undefined;
     byRoot.set(project.root, {
       name: project.isInitialised() ? project.config().name : path.basename(project.root),
       root: project.root,
       url: selfUrl,
+      open: pageUrl(selfUrl, project.root, 'work'),
       kind: opts.kind ?? 'mcp',
       self: true,
       openRequests: own,
@@ -1450,7 +1466,7 @@ export async function startWebServer(
           let openRequests: number | undefined;
           let name = i.name;
           try {
-            const r = await fetch(`${i.url}/api/status`, { signal: AbortSignal.timeout(1500) });
+            const r = await fetch(`${i.url}/api/status`, { headers: { [TOKEN_HEADER]: projectToken(i.root) }, signal: AbortSignal.timeout(1500) });
             const body = (await r.json()) as { project?: { name?: string }; openRequests?: number };
             if (!r.ok) return;
             openRequests = body.openRequests;
@@ -1458,15 +1474,39 @@ export async function startWebServer(
           } catch {
             return; // not answering: leave it out
           }
-          if (!byRoot.has(i.root)) byRoot.set(i.root, { name, root: i.root, url: i.url, kind: i.kind, self: false, openRequests });
+          if (!byRoot.has(i.root)) byRoot.set(i.root, { name, root: i.root, url: i.url, open: pageUrl(i.url, i.root, 'work'), kind: i.kind, self: false, openRequests });
         })
     );
     return [...byRoot.values()].sort((a, b) => Number(b.self) - Number(a.self) || a.name.localeCompare(b.name));
   }
 
-  function send(res: http.ServerResponse, status: number, body: string | Buffer, type: string) {
-    res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+  function send(res: http.ServerResponse, status: number, body: string | Buffer, type: string, headers: Record<string, string> = {}) {
+    res.writeHead(status, {
+      'Content-Type': type,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      // no other site may frame the app (and have its buttons clicked) or embed what it serves
+      'Content-Security-Policy': "frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Referrer-Policy': 'same-origin',
+      ...headers,
+    });
     res.end(body);
+  }
+
+  /**
+   * A file from the game's art/ folder, which may be someone else's: never
+   * served as a page or a script on the web app's own address, where it could
+   * use the app's token. Anything that isn't a picture, a model or data is a
+   * download, and an SVG opened by itself runs nothing.
+   */
+  function sendProjectFile(res: http.ServerResponse, file: string) {
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return send(res, 404, 'Not found', 'text/plain');
+    const type = PROJECT_MIME[path.extname(file).toLowerCase()];
+    send(res, 200, fs.readFileSync(file), type ?? 'application/octet-stream', {
+      'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      ...(type ? {} : { 'Content-Disposition': 'attachment' }),
+    });
   }
 
   function sendFile(res: http.ServerResponse, file: string) {
@@ -1550,12 +1590,15 @@ export async function startWebServer(
       const url = new URL(req.url ?? '/', `http://${req.headers.host}`);
       const method = req.method ?? 'GET';
       if (method !== 'GET' && method !== 'HEAD') {
-        const origin = req.headers.origin;
-        if (origin && new URL(origin).host !== req.headers.host) throw new HttpError(403, 'Cross-origin request refused');
+        const origin = req.headers.origin; // "null" from a sandboxed frame
+        if (origin && origin !== `http://${req.headers.host}`) throw new HttpError(403, 'Cross-origin request refused');
         if (!(req.headers['content-type'] ?? '').includes('application/json')) throw new HttpError(415, 'Send JSON');
       }
 
       if (url.pathname.startsWith('/api/')) {
+        if (!sameSecret(req.headers[TOKEN_HEADER] as string | undefined, token)) {
+          throw new HttpError(401, 'This needs a link from Atelier: ask Claude for the web app, or run `atelier web` in the game\'s folder, and open the link it gives.');
+        }
         let body: unknown;
         if (method !== 'GET') {
           const chunks: Buffer[] = [];
@@ -1570,8 +1613,9 @@ export async function startWebServer(
         return send(res, 200, JSON.stringify(result ?? null), MIME['.json']);
       }
       if (url.pathname.startsWith('/files/')) {
+        if (!sameSecret(url.searchParams.get('k'), filesKey)) throw new HttpError(401, 'This file needs its full link from the web app');
         const rel = url.pathname.slice(7).split('/').map(decodeURIComponent).join(path.sep);
-        return sendFile(res, within(project.art, rel));
+        return sendProjectFile(res, within(project.art, rel));
       }
       if (url.pathname.startsWith('/vendor/three/')) {
         const rel = url.pathname.slice('/vendor/three/'.length).split('/').map(decodeURIComponent).join(path.sep);

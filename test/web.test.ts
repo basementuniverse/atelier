@@ -10,6 +10,7 @@ import { createMaskRequest, createPickRequest, createReviewRequest, submitReques
 import { blank, decode, encode } from '../src/image/raw.js';
 import { assertBudget, BudgetError, recordCost } from '../src/core/costs.js';
 import { startWebServer, type WebServer } from '../src/web/server.js';
+import { fileKey, projectToken, TOKEN_HEADER } from '../src/web/access.js';
 import { fillRect, tempDir, walkFrames } from './helpers.js';
 import { fakeLudo } from './fakes.js';
 
@@ -38,9 +39,9 @@ async function setup() {
 }
 
 /** Raw request with a custom Host header (fetch won't let us set it) */
-function rawGet(port: number, p: string, host: string): Promise<number> {
+function rawGet(port: number, p: string, host: string, headers: Record<string, string> = {}): Promise<number> {
   return new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port, path: p, headers: { Host: host } }, res => {
+    http.get({ host: '127.0.0.1', port, path: p, headers: { Host: host, ...headers } }, res => {
       res.resume();
       resolve(res.statusCode ?? 0);
     }).on('error', reject);
@@ -124,7 +125,7 @@ describe('mask requests', () => {
     const req = await createMaskRequest(project, { assetId: 'hero', focus: 'the shield' });
     expect(req.payload).toMatchObject({ animation: 'stand', direction: 's', frame: 1, width: 32, height: 32 });
     const got = await call(`/api/requests/${req.id}`);
-    expect(got.body.image).toMatch(/^\/files\/assets\/hero\/raw\/stand\/s\/0001\.png\?v=\w+$/);
+    expect(got.body.image).toMatch(/^\/files\/assets\/hero\/raw\/stand\/s\/0001\.png\?k=[\w-]+&v=\w+$/);
 
     // what the painter sends: painted pixels opaque, the rest transparent
     const painted = blank(32, 32);
@@ -207,7 +208,7 @@ describe('web app', () => {
     expect(saved.status).toBe(200);
     expect(project.styleGuide()).toMatchObject({ promptPrefix: 'bright', negative: [], notes: 'n', palette: { file: 'palette.hex', enforce: 'warn' }, references: ['refs/look.png'] });
     expect(saved.body.available).toEqual([]);
-    expect(saved.body.references[0].url).toMatch(/refs\/look\.png\?v=\w+$/);
+    expect(saved.body.references[0].url).toMatch(/refs\/look\.png\?k=[\w-]+&v=\w+$/);
   });
 
   it('refuses style edits it has no business making', async () => {
@@ -246,14 +247,15 @@ describe('web app', () => {
   });
 
   it('refuses foreign hosts, cross-origin writes, non-JSON writes and path traversal', async () => {
-    const { call, web } = await setup();
-    expect(await rawGet(web.port, '/api/status', 'evil.example:80')).toBe(403);
-    expect(await rawGet(web.port, '/api/status', `localhost:${web.port}`)).toBe(200);
+    const { call, web, project } = await setup();
+    const token = projectToken(project.root);
+    expect(await rawGet(web.port, '/api/status', 'evil.example:80', { [TOKEN_HEADER]: token })).toBe(403);
+    expect(await rawGet(web.port, '/api/status', `localhost:${web.port}`, { [TOKEN_HEADER]: token })).toBe(200);
     const cross = await call('/api/assets/hero', { method: 'PATCH', body: '{}', headers: { Origin: 'http://evil.example' } });
     expect(cross.status).toBe(403);
     const form = await fetch(`${web.url}/api/assets/hero`, { method: 'PATCH', body: 'a=b', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
     expect(form.status).toBe(415);
-    expect(await rawGet(web.port, '/files/..%2F..%2Fetc%2Fpasswd', `127.0.0.1:${web.port}`)).toBe(403);
+    expect(await rawGet(web.port, `/files/..%2F..%2Fetc%2Fpasswd?k=${fileKey(token)}`, `127.0.0.1:${web.port}`)).toBe(403);
   });
 });
 
@@ -267,6 +269,7 @@ describe('web app registry', () => {
     const self = list.find((i: any) => i.self);
     const other = list.find((i: any) => i.root === b.project.root);
     expect(self).toMatchObject({ root: a.project.root, url: a.web.url, openRequests: 0 });
+    expect(other.open).toBe(`${b.web.url}/?token=${projectToken(b.project.root)}#/work`);
     expect(other).toMatchObject({ name: 'other-game', url: b.web.url, openRequests: 1, self: false });
   });
 

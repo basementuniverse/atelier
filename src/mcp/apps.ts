@@ -32,9 +32,14 @@ const LIBRARIES: Record<string, string> = {
 };
 
 /** The widget as one self-contained document: the web/ui modules and their libraries linked into one script */
-export function buildWidgetHtml(): string {
+export const buildWidgetHtml = (): string => buildDocument('widget.js');
+
+/** The web app's export preview, for a sandboxed frame: it has no origin, so it couldn't load modules itself */
+export const buildExportFrame = (): string => buildDocument('export-frame.js');
+
+function buildDocument(entry: string): string {
   const { load, resolve } = fileResolver(LIBRARIES);
-  const script = linkModules(path.join(UI_DIR, 'widget.js'), load, resolve);
+  const script = linkModules(path.join(UI_DIR, entry), load, resolve);
   const css = ['widget.css', 'ui.css'].map(f => fs.readFileSync(path.join(UI_DIR, f), 'utf8')).join('\n');
   return `<!doctype html>
 <html lang="en">

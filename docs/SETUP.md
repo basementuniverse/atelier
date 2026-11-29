@@ -235,15 +235,16 @@ Desktop apps often don't inherit your shell's PATH (common with nvm). If the ser
 
 Then quit and reopen Claude Desktop (it reads the file on start, and keeps widgets cached until it restarts). Each game's server starts that game's web app on its own port, so two games can be open side by side. Everything works in clients without widgets too: they show the text results and the web app's links.
 
-**Check it:** ask Claude to "run Atelier's project_status". It should report `initialised: true`, your keys (`pixellab: true`, …) and a `webApp` URL such as `http://127.0.0.1:4903`. In Claude Desktop's chat, "show me Atelier's usage report" should also show the spend meters as a widget.
+**Check it:** ask Claude to "run Atelier's project_status". It should report `initialised: true`, your keys (`pixellab: true`, …) and a `webApp` link such as `http://127.0.0.1:4903/?token=…`. In Claude Desktop's chat, "show me Atelier's usage report" should also show the spend meters as a widget.
 
 ### The companion web app
 
 The MCP server also serves a small web app on `127.0.0.1`. Each game gets its own port, worked out from the project's path (somewhere in 4870–4969), so its URL stays the same between sessions. It has a dashboard (spend, caps, balance bars, jobs), an inbox of things waiting for you, a gallery for picking variations, an asset page with playback, onion skin, and click-to-place pivot, baseline and attachment points, a mask painter for marking the part of a frame an edit may change, a style guide page, and the history of every generation and operation.
 
+- **Open it from a link Atelier gives you** (from Claude, or printed by `atelier web`). The link carries a token that lets that browser in, so other users and programs on your machine, and other sites, can't use the app or spend with your keys. The browser remembers it for that game: bookmarks and open tabs keep working, across restarts too. Opened without it, the page says so. Tokens are in `~/.local/state/atelier/tokens/`, readable only by you; delete one to make every browser need a new link. Treat a link like a password.
 - Claude gives you the link and opens it in the desktop app's built-in browser when it needs you (`human_pick`, `human_review`, `human_mask`). You can also open it yourself in any browser.
 - With several games open, the project name at the top of the page is a switcher: it lists the other running games and how many requests are waiting in each. The Inbox also says when something is waiting in another game.
-- With no MCP server running, `atelier web` (in the game folder) serves it on its own. If the game's web app is already running, `atelier web` just prints its URL.
+- With no MCP server running, `atelier web` (in the game folder) serves it on its own. If the game's web app is already running, `atelier web` just prints its link.
 - **Export preview** on an exported asset's page plays the export through the real packages; `/widgets` shows any of Atelier's widgets as Claude Desktop would, for trying them without it (free tools only).
 - To pin the port or turn the web app off, set `web.port` / `web.enabled` in `art/atelier.json`. Games set up before 29 Oct 2026 have `"port": 4870` in that file; delete the line to get the per-game port.
 
@@ -421,6 +422,7 @@ Then restart the MCP server: restart Claude Code, or toggle the server in Deskto
 | `HTTP 429` / `529` | Too many concurrent jobs or requests. Atelier waits and retries until the timeout; anything still running stays pending for `job_wait`. |
 | "couldn't be polled … still pending" | The provider was unreachable or rate-limited when the tool's timeout came. The job is safe; ask Claude to `job_wait` for it later. |
 | "may or may not have reached …" | The connection dropped while a paid request was being sent, so Atelier didn't resend it. Check the provider's site (or `usage_balance`) before asking for it again. |
+| "Open this page from a link" | This browser has no token for this game. Ask Claude for "Atelier's web app", or run `atelier web` in the game's folder, and open the link once. |
 | Review/pick page shows nothing waiting | You're probably looking at another game's web app. Use the project switcher at the top, or open the URL Claude gave you. |
 | "Still running" | Normal for slow jobs. Ask Claude to run `job_wait` for the job (or the asset). |
 | "Budget reached" | Raise `budgets` in `art/atelier.json` (Claude: `project_config_update`) or restart the MCP server. The dashboard shows what was spent. |

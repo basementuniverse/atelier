@@ -45,7 +45,7 @@ import { defaultOutput, fitModelView, generateModel, modelOf, modelSheet, render
 import { budgetStatus } from '../core/costs.js';
 import { balances, formatBalances } from '../core/balance.js';
 import { formatIssues, qaReport, qaWalkCycle } from '../core/qa.js';
-import { cancelRequest, createAnnotateRequest, createLookRequest, createMaskRequest, createModelRequest, createPickRequest, createPoseRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
+import { cancelRequest, createAnnotateRequest, createLookRequest, createMaskRequest, createModelRequest, createPickRequest, createPoseRequest, createReviewRequest, waitForRequest } from '../core/human.js';
 import { drawOnFrames, numbered, qaAnnotations, type AnnotationDraft } from '../core/annotate.js';
 import { decomposeLayers, extractObjects, layerSheet, listLayerSets, resolveImage } from '../core/layers.js';
 import { createReference, extractReference, generateReference, referenceSheet, sheetViews } from '../core/refsheets.js';
@@ -79,6 +79,7 @@ import { IMAGE_PROVIDERS, Providers } from '../providers/registry.js';
 import { redactImages } from '../providers/images.js';
 import { startWebServer, type WebServer } from '../web/server.js';
 import { defaultPort, findServing, listInstances } from '../web/registry.js';
+import { pageUrl } from '../web/access.js';
 import { fitWithin } from '../image/raw.js';
 import { contactSheet } from '../image/sheet.js';
 import { assetVersion, clientHasWidgets, registerApps, uiMeta } from './apps.js';
@@ -338,7 +339,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   /** The web app's URL for a hash route, for a widget's link; undefined when it can't start */
   const webLink = async (route: string): Promise<string | undefined> => {
     try {
-      return `${(await ensureWeb()).url}/#/${route}`;
+      return pageUrl((await ensureWeb()).url, project.root, route);
     } catch {
       return undefined;
     }
@@ -474,7 +475,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         const budget = budgetStatus(project);
         let webUrl: string | undefined;
         try {
-          webUrl = (await ensureWeb()).url;
+          webUrl = pageUrl((await ensureWeb()).url, project.root);
         } catch (e) {
           webUrl = `unavailable: ${e instanceof Error ? e.message : e}`;
         }
@@ -2006,7 +2007,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         if (id.startsWith('hum_')) {
           const req = await waitForRequest(project, id, timeout);
           if (req.status === 'pending') {
-            return [text(`Still waiting for the user: ${requestUrl((await ensureWeb()).url, req)}\nCall job_wait again later.`)];
+            return [text(`Still waiting for the user: ${pageUrl((await ensureWeb()).url, project.root, `request/${req.id}`)}\nCall job_wait again later.`)];
           }
           const out: Content[] = [text({ id: req.id, kind: req.kind, status: req.status, result: req.result })];
           if (req.status === 'done' && req.kind === 'mask' && typeof req.result?.mask === 'string') {
@@ -3102,7 +3103,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   ): Promise<Reply> => {
     const web = await ensureWeb(); // before creating the request, so it's never orphaned
     const req = await create();
-    const url = requestUrl(web.url, req);
+    const url = pageUrl(web.url, project.root, `request/${req.id}`);
     const task = (project.db().request(req.id)?.payload as { task?: string } | undefined)?.task;
     const widgets = !!view && clientHasWidgets(server) && !task;
     const lines = widgets
@@ -3323,7 +3324,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         if (!drawn.images.length) throw new Error(`None of those frames exist at ${stage}: ${drawn.missing.join('; ')}`);
         const web = await ensureWeb();
         const req = createLookRequest(project, { assetId: asset.id, annotations: marks, message: args.message, stage, title: args.title });
-        const url = requestUrl(web.url, req);
+        const url = pageUrl(web.url, project.root, `request/${req.id}`);
         const content = [
           text(
             [
@@ -3347,7 +3348,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   const has = (p: Parameters<Providers['has']>[0]) => providers.has(p);
   const queueUrl = async () => {
     try {
-      return `${(await ensureWeb()).url}/#/queue`;
+      return pageUrl((await ensureWeb()).url, project.root, 'queue');
     } catch {
       return undefined;
     }
@@ -3624,10 +3625,10 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     'web_app',
     {
       title: 'Web app URL',
-      description: 'Start (if needed) and return the URL of the companion web app: dashboard, inbox, assets.',
+      description: 'Start (if needed) and return the URL of the companion web app: dashboard, inbox, assets. Open it as given: its token is what lets the browser in.',
       inputSchema: {},
     },
-    () => run(async () => [text((await ensureWeb()).url)])
+    () => run(async () => [text(pageUrl((await ensureWeb()).url, project.root))])
   );
 
   info.version = `${VERSION}-tools.${schemaHash()}`;

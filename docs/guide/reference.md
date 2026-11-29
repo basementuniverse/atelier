@@ -14,7 +14,7 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `direction_note` | Standing notes that go into every prompt: the style guide's (for every asset, or some kinds) or an asset's; lists them with no change (free) | `assetId`, `add` (`text`, `prompt`, `kinds`), `edit` (`id`, `text`, `prompt`), `remove` |
 | `style_guide_derive` | Measures reference images and applies the palette, references and scaling; Claude then writes the wording from the images. Proposes each kind's camera pitch from fitted models | `files`, `maxColors`, `name`, `dryRun` |
 | `palette_extract` | Builds a palette from an asset or image files | `assetId` or `files`, `maxColors`, `apply` |
-| `web_app` | Starts the web app and returns its URL | |
+| `web_app` | Starts the web app and returns its link, with the token that lets a browser in | |
 | resource `atelier://playbook` | `docs/playbook.md`: what the live runs taught. Claude reads it at the start of a session | |
 
 **Widgets** ([page 14](14-widgets.md)): where the client renders them (Claude Desktop's chat), `contact_sheet`, `normalise_frames`, `preview_gif`, `qa_report`, `generate_variations`, `human_pick`, `human_review`, `human_mask`, `human_pose`, `human_annotate`, `annotate_frames`, `extract_objects { dryRun }`, `task_list`, `usage_report`, `usage_balance` and `export_asset` also show an interactive view in the conversation, with a Full screen link where the client offers it. The `ui_*` tools (`ui_frames`, `ui_candidates`, `ui_state`, `ui_request`, `ui_request_submit`, `ui_pose_preview`, `ui_tasks_select`, `ui_objects`, `ui_export_preview`) are for those views only: they're hidden from Claude.

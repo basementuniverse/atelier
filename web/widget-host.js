@@ -4,6 +4,8 @@
 // talks to this page over postMessage (JSON-RPC). Tool calls go to the web
 // server, which runs them through an in-process MCP client; only free tools.
 
+import { apiHeaders } from './session.js';
+
 const $ = id => document.getElementById(id);
 const frame = $('widget');
 const log = (kind, text) => {
@@ -28,7 +30,13 @@ function setMode(next) {
 }
 
 async function post(path, body) {
-  const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const res = await fetch(path, { method: 'POST', headers: apiHeaders(true), body: JSON.stringify(body) });
+  return read(res);
+}
+
+const get = async path => read(await fetch(path, { headers: apiHeaders() }));
+
+async function read(res) {
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
   return data;
@@ -148,7 +156,7 @@ async function run() {
     location.hash = new URLSearchParams({ tool, args: JSON.stringify(args) }).toString();
     if (!r.structuredContent?.view) log('note', `${tool} returned no widget data (an error, or nothing to show): the text above is all a host would show`);
     // a fresh frame per result, as a host renders a new widget per tool call
-    const { html } = await (await fetch('/api/widget/resource')).json();
+    const { html } = await get('/api/widget/resource');
     mode = 'inline';
     frame.classList.remove('full');
     delete frame.dataset.inlineHeight;
@@ -162,7 +170,7 @@ async function run() {
 }
 
 async function init() {
-  const { tools, uri } = await (await fetch('/api/widget/tools')).json();
+  const { tools, uri } = await get('/api/widget/tools');
   $('uri').textContent = uri;
   for (const name of tools) {
     const o = document.createElement('option');
@@ -176,4 +184,4 @@ async function init() {
   $('run').onclick = run;
   if (q.get('tool') && q.get('run') !== '0') run();
 }
-init();
+init().catch(e => log('error', e.message));

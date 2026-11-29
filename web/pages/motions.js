@@ -5,6 +5,7 @@
 import { h } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import htm from 'htm';
+import { apiHeaders } from '../session.js';
 import { viewCamera } from '/render/camera.js';
 import { render } from '/render/raster.js';
 import { defaultBody, fk, mannequinMeshes, STAND } from '/render/humanoid.js';
@@ -15,7 +16,7 @@ const html = htm.bind(h);
 async function api(path, opts = {}) {
   const res = await fetch(`/api/${path}`, {
     method: opts.method ?? 'GET',
-    headers: opts.body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    headers: apiHeaders(opts.body !== undefined),
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
   });
   const data = await res.json();

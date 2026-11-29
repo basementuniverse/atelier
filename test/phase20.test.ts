@@ -184,7 +184,7 @@ describe('painting and posing in the conversation', () => {
       ['human_annotate', { assetId: 'hero', question: 'where?' }],
     ] as const) {
       const r = await client.callTool({ name, arguments: args });
-      expect(textOf(r), name).toMatch(/URL: http:\/\/127\.0\.0\.1:\d+\/#\/request\/hum_/);
+      expect(textOf(r), name).toMatch(/URL: http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]+#\/request\/hum_/);
       expect(textOf(r), name).toMatch(/job_wait/);
     }
     await client.close();

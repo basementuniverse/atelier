@@ -71,10 +71,10 @@ function ProjectSwitcher({ instances, name }) {
     class="project"
     aria-label="Project"
     value="self"
-    onChange=${e => e.target.value !== 'self' && (location.href = `${e.target.value}/#/work`)}
+    onChange=${e => e.target.value !== 'self' && (location.assign(e.target.value))}
   >
     <option value="self">${name}</option>
-    ${others.map(i => html`<option value=${i.url}>${i.name}${i.openRequests ? ` (${i.openRequests} waiting)` : ''}</option>`)}
+    ${others.map(i => html`<option value=${i.open}>${i.name}${i.openRequests ? ` (${i.openRequests} waiting)` : ''}</option>`)}
   </select>`;
 }
 
@@ -87,6 +87,14 @@ function PageBoundary({ children }) {
     </div>`;
   }
   return children;
+}
+
+/** Shown when the server doesn't know this tab: no token kept for this address, or another game has the port now */
+function Locked() {
+  return html`<main><div class="card stack" data-locked>
+    <h1 style="margin:0">Open this page from a link</h1>
+    <p style="margin:0">Atelier's web app only opens for links it made itself. Ask Claude for "Atelier's web app", or run <code>atelier web</code> in the game's folder, and open the link once in this browser. This tab then carries on by itself.</p>
+  </div></main>`;
 }
 
 function App() {
@@ -114,6 +122,7 @@ function App() {
     localStorage.setItem('atelier.chatOpen', chat ? '1' : '0');
     document.body.classList.toggle('with-chat', chat);
   }, [chat]);
+  if (status.code === 401) return html`<${Locked} />`;
   const others = (instances.data ?? []).filter(i => !i.self && i.openRequests);
   let body;
   if (redirect) body = html`<p class="muted">Moved: opening ${redirect}…</p>`;

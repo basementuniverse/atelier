@@ -66,10 +66,6 @@ export function isWatched(req: HumanRequest, at = Date.now()): boolean {
   return !!req.watchedUntil && Date.parse(req.watchedUntil) > at;
 }
 
-export function requestUrl(baseUrl: string, req: { id: string }): string {
-  return `${baseUrl.replace(/\/$/, '')}/#/request/${req.id}`;
-}
-
 export function createPickRequest(project: Project, opts: { assetId: string; genId?: string; title?: string; prompt?: string }): HumanRequest {
   const sets = listCandidates(project, opts.assetId);
   const set = opts.genId ? sets.find(s => s.genId === opts.genId) : sets[sets.length - 1];

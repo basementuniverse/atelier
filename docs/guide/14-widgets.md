@@ -101,7 +101,7 @@ Some clients let a tool ask you something directly, in a small dialog of their o
 
 ## The widget preview page
 
-The web app has a page that shows any widget as Claude Desktop would, in a browser: open `/widgets` on the web app (for example `http://127.0.0.1:4903/widgets`). Pick a tool, give its arguments as JSON, and press **Run**:
+The web app has a page that shows any widget as Claude Desktop would, in a browser: open `/widgets` on the web app (for example `http://127.0.0.1:4903/widgets`, in a browser that has opened the web app from a link before). Pick a tool, give its arguments as JSON, and press **Run**:
 
 - the left side shows what the model sees (the text and images);
 - the right side shows the widget, in a sandboxed frame like the real one;
@@ -112,7 +112,7 @@ It runs only free tools (`contact_sheet`, `qa_report`, `human_pick`, `human_mask
 
 ## The export preview in the web app
 
-The same player is the web app's **Export preview** page: on an asset that has been exported, press **Export preview** at the top of its page (or open `#/ship/<id>`). It plays the last export through the packages the game uses: the game's own `node_modules` first, then `ATELIER_GAME_COMPONENTS`, then the published packages.
+The same player is the web app's **Export preview** page: on an asset that has been exported, press **Export preview** at the top of its page (or open `#/ship/<id>`). It plays the last export through the packages the game uses: the game's own `node_modules` first, then `ATELIER_GAME_COMPONENTS`, then the published packages. The player runs in a sandboxed frame there, since it runs the game's own copy of the packages.
 
 ## Troubleshooting
 

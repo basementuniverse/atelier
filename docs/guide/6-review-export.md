@@ -66,7 +66,7 @@ Changing geometry re-normalises the frames. If the conversation stopped waiting 
 
 ### The web app
 
-Each game's web app runs at a fixed local address, e.g. `http://127.0.0.1:4903`. "Show me Atelier's web app" (`web_app`) gives you the link.
+Each game's web app runs at a fixed local address, e.g. `http://127.0.0.1:4903`. "Show me Atelier's web app" (`web_app`) gives you the link. Open the app from that link the first time in each browser: it carries the token that lets the browser in ([SETUP](../SETUP.md#the-companion-web-app)). After that the plain address works.
 
 The header has the sections; [page 15](15-workflow.md) covers them, the stages and the recipe buttons.
 
