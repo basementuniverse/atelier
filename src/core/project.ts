@@ -3,6 +3,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {
   AssetRecord,
+  DEFAULT_BUDGETS,
+  MACHINE_ONLY,
   ProjectConfig,
   Skeleton,
   StyleGuide,
@@ -250,7 +252,7 @@ export class Project {
     const created: string[] = [];
     const name = opts.name ?? path.basename(this.root);
     if (!fs.existsSync(this.configFile)) {
-      writeJson(this.configFile, ProjectConfig.parse({ name, defaults: { mirror: opts.mirror } }));
+      writeJson(this.configFile, ProjectConfig.parse({ name, defaults: { mirror: opts.mirror }, budgets: DEFAULT_BUDGETS }));
       created.push(this.rel(this.configFile));
     } else if (opts.mirror) {
       this.updateConfig({ defaults: { mirror: opts.mirror } });
@@ -318,7 +320,15 @@ export class Project {
     return this.styleGuide().render === 'pixel' || !!asset.pixelate;
   }
 
+  /** What atelier.json sets that only the user's own machine may (MACHINE_ONLY): ignored, and worth saying so */
+  ignoredSettings(config: unknown = readJson(this.configFile)): string[] {
+    const c = config as Record<string, Record<string, unknown> | undefined> | null;
+    return MACHINE_ONLY.filter(({ path: [a, b] }) => c?.[a]?.[b] != null).map(({ path: p, instead }) => `${p.join('.')} can't be set in atelier.json: ${instead}`);
+  }
+
   updateConfig(patch: unknown): ProjectConfig {
+    const refused = this.ignoredSettings(patch);
+    if (refused.length) throw new Error(refused.join('. '));
     const next = ProjectConfig.parse(deepMerge(this.config(), patch));
     writeJson(this.configFile, next);
     return next;

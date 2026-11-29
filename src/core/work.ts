@@ -3,7 +3,7 @@ import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { Project } from './project.js';
 import type { WorkRunRow } from './db.js';
-import { ATELIER_ROOT, log } from './env.js';
+import { ATELIER_ROOT, configDir, getSetting, log } from './env.js';
 import { newId } from './project.js';
 import { listTasks } from './tasks.js';
 
@@ -17,29 +17,52 @@ import { listTasks } from './tasks.js';
 
 const LOG_LINES = 200;
 
-/** The claude executable: work.claude in atelier.json, $ATELIER_CLAUDE, or claude on the PATH */
-export function claudePath(project: Project): string {
-  return project.config().work.claude ?? process.env.ATELIER_CLAUDE ?? 'claude';
+/** The claude executable: $ATELIER_CLAUDE, or claude on the PATH. Never from the game's files. */
+export function claudePath(): string {
+  return getSetting('ATELIER_CLAUDE') ?? 'claude';
 }
 
 /**
- * How the run reaches Atelier: the game's own .mcp.json entry for it when
- * there is one (its name is what --allowedTools names), else a config for this
- * install written under .atelier/.
+ * Daily runs are opted into on each machine, in the user's own config folder,
+ * so a cloned game can't start one: { "<project root>": "HH:MM" }.
+ */
+const schedulesFile = () => path.join(configDir(), 'schedules.json');
+const projectKey = (project: Project) => fs.realpathSync(project.root);
+
+function readSchedules(): Record<string, string> {
+  try {
+    const v = JSON.parse(fs.readFileSync(schedulesFile(), 'utf8')) as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, string>) : {};
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw new Error(`Can't read ${schedulesFile()}: ${e instanceof Error ? e.message : e}`);
+  }
+}
+
+/** When this machine runs this project's queue each day (HH:MM, local time), if it does */
+export function queueSchedule(project: Project): string | undefined {
+  const at = readSchedules()[projectKey(project)];
+  return typeof at === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(at) ? at : undefined;
+}
+
+export function setQueueSchedule(project: Project, at: string | null): void {
+  const { [projectKey(project)]: _, ...all } = readSchedules();
+  const file = schedulesFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(at ? { ...all, [projectKey(project)]: at } : all, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * How the run reaches Atelier: this install, and nothing else. The game's own
+ * .mcp.json and .claude/settings.json (hooks, permissions) could name any
+ * program, and headless Claude Code doesn't ask before starting them, so the
+ * run loads neither.
  */
 export function mcpFor(project: Project): { name: string; args: string[] } {
-  const file = path.join(project.root, '.mcp.json');
-  try {
-    const servers = (JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers ?? {}) as Record<string, { command?: string; args?: string[] }>;
-    const found = Object.entries(servers).find(([name, s]) => /atelier/i.test(`${name} ${s.command ?? ''} ${(s.args ?? []).join(' ')}`));
-    if (found) return { name: found[0], args: [] };
-  } catch {
-    // no .mcp.json, or not JSON: use our own
-  }
-  const config = path.join(project.internalDir, 'work-mcp.json');
-  fs.mkdirSync(project.internalDir, { recursive: true });
-  fs.writeFileSync(config, JSON.stringify({ mcpServers: { atelier: { command: process.execPath, args: [path.join(ATELIER_ROOT, 'dist', 'cli.js'), 'mcp', '--project', project.root] } } }, null, 2));
-  return { name: 'atelier', args: ['--mcp-config', config, '--strict-mcp-config'] };
+  const config = { mcpServers: { atelier: { command: process.execPath, args: [path.join(ATELIER_ROOT, 'dist', 'cli.js'), 'mcp', '--project', project.root] } } };
+  return { name: 'atelier', args: ['--strict-mcp-config', '--mcp-config', JSON.stringify(config)] };
 }
 
 /** Is a process still running? */
@@ -79,7 +102,7 @@ export async function startWork(project: Project, opts: { budgetUsd?: number; tr
   const { queuePrompt } = await import('../mcp/server.js');
   const mcp = mcpFor(project);
   const prompt = `${queuePrompt({ budgetUsd: String(budgetUsd) })}\n\nThis is an unattended run: nobody is watching, so never wait on a human step or ask in chat. Block a task with your question instead.`;
-  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--allowedTools', `mcp__${mcp.name}`, ...mcp.args];
+  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--setting-sources', 'user', '--allowedTools', `mcp__${mcp.name}`, ...mcp.args];
   const id = newId('work');
   const db = project.db();
   const row = db.addWorkRun({ id, trigger: opts.trigger, budgetUsd });
@@ -95,7 +118,7 @@ export async function startWork(project: Project, opts: { budgetUsd?: number; tr
 
   let child: ChildProcess;
   try {
-    child = spawn(claudePath(project), args, { cwd: project.root, stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
+    child = spawn(claudePath(), args, { cwd: project.root, stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
   } catch (e) {
     db.updateWorkRun(id, { status: 'failed', error: String(e), finishedAt: new Date().toISOString() });
     throw e;
@@ -135,7 +158,7 @@ export async function startWork(project: Project, opts: { budgetUsd?: number; tr
       add(stopped ? 'Stopped.' : failed ? 'Failed.' : 'Finished.');
       resolve(db.workRun(id)!);
     };
-    child.on('error', e => finish(null, `couldn't start ${claudePath(project)}: ${e.message}. Install Claude Code, or set work.claude in atelier.json.`));
+    child.on('error', e => finish(null, `couldn't start ${claudePath()}: ${e.message}. Install Claude Code, or set ATELIER_CLAUDE in the .env file.`));
     child.on('close', code => finish(code));
   });
   log(`work: ${id} started (pid ${child.pid})`);
@@ -194,9 +217,9 @@ function todayAt(hhmm: string, now: Date): Date {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m);
 }
 
-/** A scheduled run due now: work.schedule passed today, none started by the schedule since, and tasks queued */
+/** A scheduled run due now: this machine's queueSchedule passed today, none started by the schedule since, and tasks queued */
 export function scheduledRunDue(project: Project, now = new Date()): boolean {
-  const at = project.config().work.schedule;
+  const at = queueSchedule(project);
   if (!at) return false;
   const due = todayAt(at, now);
   if (now < due) return false;

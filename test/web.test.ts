@@ -59,6 +59,18 @@ describe('database', () => {
     expect(fs.readFileSync(path.join(project.art, '.gitignore'), 'utf8')).toMatch(/\.atelier\/\*\.db\*/);
   });
 
+  it('starts a new project with caps that hold for units with no USD rate, and leaves an old one alone', () => {
+    const project = new Project(tempDir());
+    project.init({});
+    expect(project.config().budgets).toMatchObject({ perSessionUsd: 5, perDayUsd: 10, perSessionUnits: { 'ludo:credits': 100 }, perDayUnits: { 'pixellab:generations': 200 } });
+    expect(() => assertBudget(project, 'openai', { amount: 6, unit: 'usd', usd: 6 })).toThrow(/perSessionUsd/);
+    expect(() => assertBudget(project, 'ludo', { amount: 101, unit: 'credits' })).toThrow(/ludo:credits/);
+    expect(() => assertBudget(project, 'pixellab', { amount: 101, unit: 'generations' })).toThrow(/pixellab:generations/);
+    project.updateConfig({ budgets: { perSessionUsd: null, perDayUsd: null } });
+    project.init({});
+    expect(project.config().budgets.perDayUsd).toBeUndefined();
+  });
+
   it('keeps spend per session and enforces caps', () => {
     const project = new Project(tempDir());
     project.init({});

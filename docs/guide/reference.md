@@ -9,7 +9,7 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `project_init` | Creates `art/` | `render`, `projection`, `mirror` |
 | `project_status` | Config, style summary, assets with their stages, pending jobs, keys, web app URL, the first ten next steps. Over 25 assets they're counted by kind and stage | `compact` (`true` always counts, `false` always lists) |
 | `next_steps` | What to do next (free): what waits for you, what's wrong or out of date, each asset's way to its next stage, each with its recipe or web app page | `assetId`, `limit` |
-| `project_config_update` | Edits `art/atelier.json` | `patch`: `budgets`, `export`, `defaults.mirror`, `web`, `render` (`engine`: `builtin` \| `blender`, `blender` (its path), `samples`), `assistant` (`model`, `effort`, `perDayUsd`, `maxSteps`), `work` (`budgetUsd`, `schedule` HH:MM, `claude`) |
+| `project_config_update` | Edits `art/atelier.json` | `patch`: `budgets`, `export`, `defaults.mirror`, `web`, `render` (`engine`: `builtin` \| `blender`, `samples`), `assistant` (`model`, `effort`, `perDayUsd`, `maxSteps`), `work` (`budgetUsd`). Programs and the daily run's time are set per machine, and refused here |
 | `style_guide_get` / `style_guide_update` | Reads / edits the style guide | `patch`: `promptPrefix`, `negative`, `palette`, `resolution`, `references`, `providerStyle` (incl. `fal.model`), `views` (`default` and `byKind.<kind>`: `pitch`, `mode`, `fov`, `directions`; `view` is the same as `views.default`) |
 | `direction_note` | Standing notes that go into every prompt: the style guide's (for every asset, or some kinds) or an asset's; lists them with no change (free) | `assetId`, `add` (`text`, `prompt`, `kinds`), `edit` (`id`, `text`, `prompt`), `remove` |
 | `style_guide_derive` | Measures reference images and applies the palette, references and scaling; Claude then writes the wording from the images. Proposes each kind's camera pitch from fitted models | `files`, `maxColors`, `name`, `dryRun` |
@@ -281,6 +281,7 @@ The `atelier` command works without Claude. Run it in the game folder, or pass `
 ```
 atelier mcp                  run the MCP server (what Claude starts)
 atelier web                  serve the web app on its own
+atelier env                  create the credentials file if there's none, and say where it is
 atelier init [--render pixel|painted|prerendered-3d] [--mirror flip|generate]
 atelier status               project summary and which keys are set
 atelier normalise <asset>    sheet <asset>    qa <asset>    export <asset>    export-project
@@ -308,6 +309,8 @@ art/assets/<id>/depth/                normal_map depth, kept by frame hash
 art/assets/<id>/models/               3D models: generate_model's GLBs, the box editor's, rig-<gen>.glb (rig_model) and clips/ (model_clip)
 art/assets/<id>/shadow/<anim>/<dir>/  the model's shadow beside each render (drop_shadow { shape: 'model' })
 art/motions/<id>.json                 3D motions this game uses (copied from the library when first used)
+~/.config/atelier/.env                  API keys and program paths ($ATELIER_ENV_FILE, $ATELIER_CONFIG_DIR)
+~/.config/atelier/schedules.json        this machine's daily queue runs
 ~/.local/share/atelier/library/motions/  the motion library shared by every game ($ATELIER_LIBRARY_DIR)
 art/assets/<id>/masks/                masks from the mask painter
 art/assets/<id>/guides/<anim>/<dir>/  skeletons drawn per frame

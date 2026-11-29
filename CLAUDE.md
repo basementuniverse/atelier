@@ -21,7 +21,9 @@ Atelier is a local MCP server for 2D game art. Read **docs/SPEC.md** before maki
 - **Workflow (Phase 12):** stages come from disk and the record (`src/core/stage.ts`), never stored; next steps are pure rules (`src/core/nextsteps.ts`). A recipe (`src/core/recipes/`) is both an MCP prompt and a web app button; its server steps call the same functions the tools call. Paid recipes run on the server only under `budgets.perDayUsd`. Add live-run lessons to `docs/playbook.md`.
 - **Human steps never wait inside the tool:** `human_*` return the URL at once; `job_wait` collects.
 - **State:** jobs, ledger, human requests and recipe runs live in SQLite (`node:sqlite`, `art/.atelier/atelier.db`). The web client in `web/` is plain ES modules (Preact + htm via import map), no build step: `app.js` is the shell, each page is in `web/pages/`, shared parts in `web/components/`. `test/routes.test.ts` renders every route; add new routes to it.
-- **Credentials** live only in the gitignored `.env`. Never print, log or commit keys.
+- **Credentials** live only in `.env` (`envFilePath()`: the user's config folder, else a checkout's gitignored one). Never print, log or commit keys.
+- **A game's files are untrusted:** nothing in its repo may choose a program to run or start a run by itself. Those settings are per machine (`MACHINE_ONLY` in `schema.ts`, `.env`, `schedules.json`).
+- **Publishing:** `npm run build && npm run check:package` before any publish; releases publish from `.github/workflows/publish.yml`.
 - **3D motions** (Phase 8) are VRM humanoid rotations; every importer goes through `retarget()` in `src/core/retarget.ts`. The shared library is `$ATELIER_LIBRARY_DIR` (tests point it at a temp dir in `test/setup.ts`; scratch scripts must too).
 - **Rigged models** (Phase 9) are posed by `web/render/skin.js` (linear blend skinning) and `src/core/rigmodel.ts`; motions reach a rig through `restAlignment()` in `retarget.ts`, the same alignment imports use.
 - **3D renders** come from `web/render/` (plain JS with `.d.ts`, imported by Node and by the browser). Anything that becomes or judges a frame uses `raster.js`; three.js is only the Model page's orbit view.

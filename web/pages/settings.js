@@ -74,7 +74,7 @@ function AssistantSettings({ status }) {
     <label class="row">Assistant per day, USD <input type="number" min="0" step="0.5" value=${v('perDayUsd', c.assistant.perDayUsd)} onInput=${set('perDayUsd')} style="width:100px" /></label>
     <label class="row">Queue run budget, USD <input type="number" min="0.5" step="0.5" value=${v('budgetUsd', c.work.budgetUsd)} onInput=${set('budgetUsd')} style="width:100px" /></label>
     <label class="row">Run the queue daily at <input type="time" value=${v('schedule', c.work.schedule)} onInput=${set('schedule')} /></label>
-    <p class="muted" style="margin:0">The assistant's own API use is billed by the API and counted in the ledger as "anthropic". A queue run is Claude Code working with no conversation open (Work → Queue); empty time turns the daily run off.</p>
+    <p class="muted" style="margin:0">The assistant's own API use is billed by the API and counted in the ledger as "anthropic". A queue run is Claude Code working with no conversation open (Work → Queue); the daily time applies to this machine only, and an empty one turns it off.</p>
     <div class="row"><button class="primary" onClick=${save}>Save</button>${message && html`<span class="muted">${message}</span>`}</div>
     ${error && html`<p class="error-box">${error}</p>`}
   </div>`;

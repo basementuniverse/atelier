@@ -12,6 +12,10 @@ import { KEYS } from '../src/core/env.js';
 process.env.ATELIER_ENV_FILE = path.join(import.meta.dirname, '__no_such_dir__', '.env');
 // the web app registry: a private temp dir, never the developer's ~/.local/state
 process.env.ATELIER_STATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-state-'));
+// the user's own settings (queue schedules): never the developer's ~/.config
+process.env.ATELIER_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-config-'));
+// programs run only as a test says
+for (const name of ['ATELIER_CLAUDE', 'ATELIER_BLENDER']) delete process.env[name];
 // the shared motion library (Phase 8): a private temp dir, never the developer's ~/.local/share
 process.env.ATELIER_LIBRARY_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-library-'));
 for (const name of Object.values(KEYS)) delete process.env[name];

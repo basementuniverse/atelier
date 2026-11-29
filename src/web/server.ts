@@ -60,7 +60,7 @@ import { taskFromFinding } from '../core/review.js';
 import { isOpaque, sceneLayout, scenePlacements } from '../core/scene.js';
 import { extractObjects, listLayerSets, resolveImage } from '../core/layers.js';
 import { addDirectionNote, deleteTemplate, editDirectionNote, listTemplates, notesFor, removeDirectionNote, saveTemplate } from '../core/direction.js';
-import { claudePath, listWork, scheduledRunDue, startWork, stopWork } from '../core/work.js';
+import { claudePath, listWork, queueSchedule, scheduledRunDue, setQueueSchedule, startWork, stopWork } from '../core/work.js';
 import { blenderPath } from '../core/blender.js';
 import { editModelTexture } from '../core/modeltools.js';
 import { exportMotion } from '../core/vrma.js';
@@ -180,7 +180,7 @@ const BudgetPatch = z.object({
     })
     .strict()
     .optional(),
-  /** unattended runs of the queue (Phase 15); a null schedule turns it off */
+  /** unattended runs of the queue (Phase 15); the schedule is this machine's, not atelier.json's, and null turns it off */
   work: z
     .object({
       budgetUsd: z.number().positive().optional(),
@@ -318,7 +318,7 @@ export async function startWebServer(
   let balanceCache: { time: number; value: unknown } | undefined;
   /** the assistant's panel (Phase 15): its tools start on first use */
   const assistant = assistantRoutes(project, providers, { client: opts.assistantClient });
-  /** the nightly run of the queue (Phase 15, work.schedule), checked every minute while this serves */
+  /** the nightly run of the queue (Phase 15, this machine's queueSchedule), checked every minute while this serves */
   const schedule = setInterval(() => {
     try {
       if (project.isInitialised() && scheduledRunDue(project)) startWork(project, { trigger: 'schedule' }).catch(e => log('work:', e instanceof Error ? e.message : e));
@@ -780,7 +780,7 @@ export async function startWebServer(
       // Run the queue now (Phase 15): headless Claude Code, its progress kept in work_runs
       if (!id && method === 'GET') {
         const cfg = project.config().work;
-        return { runs: listWork(project), budgetUsd: cfg.budgetUsd, schedule: cfg.schedule ?? null, claude: claudePath(project), queued: listTasks(project, { status: ['queued'] }).length };
+        return { runs: listWork(project), budgetUsd: cfg.budgetUsd, schedule: queueSchedule(project) ?? null, claude: claudePath(), queued: listTasks(project, { status: ['queued'] }).length };
       }
       if (!id && method === 'POST') {
         const b = z.object({ budgetUsd: z.number().positive().max(1000).optional() }).parse(body ?? {});
@@ -833,16 +833,18 @@ export async function startWebServer(
           };
         })(),
         reviews: listTasks(project, { status: ['review', 'blocked'] }).map(t => ({ id: t.id, title: t.title, status: t.status, at: t.updatedAt })),
-        config: { budgets: project.config().budgets, assistant: project.config().assistant, work: project.config().work, assistantKey: !!assistantKey() },
+        config: { budgets: project.config().budgets, assistant: project.config().assistant, work: { ...project.config().work, schedule: queueSchedule(project) }, assistantKey: !!assistantKey() },
       };
     }
 
     if (resource === 'config' && method === 'PATCH') {
       // the Settings page: budgets, the assistant and queue runs; keys stay in .env
       const b = BudgetPatch.parse(body);
-      project.updateConfig(b);
+      const { schedule, ...work } = b.work ?? {};
+      project.updateConfig({ ...b, work });
+      if (schedule !== undefined) setQueueSchedule(project, schedule);
       const c = project.config();
-      return { budgets: c.budgets, assistant: c.assistant, work: c.work };
+      return { budgets: c.budgets, assistant: c.assistant, work: { ...c.work, schedule: queueSchedule(project) } };
     }
 
     if (resource === 'next' && method === 'GET') {
@@ -1488,7 +1490,7 @@ export async function startWebServer(
   let blenderFound: boolean | undefined;
   /** whether Blender runs, checked once (it's slow to start) */
   function blenderAvailable(): boolean {
-    return (blenderFound ??= !!blenderPath(project));
+    return (blenderFound ??= !!blenderPath());
   }
 
   async function modelView(id: string) {

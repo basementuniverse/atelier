@@ -121,9 +121,9 @@ Claude doesn't stop to ask you anything mid-run. A question blocks that task and
 
 **Run the queue now** on Work → Queue starts the same run with no conversation open: Claude Code runs headless in the game project (`claude -p`), with only Atelier's tools allowed and the same protocol, within the budget you type there (default `work.budgetUsd`, $2). Its progress shows on the card as it goes: each tool it calls, errors, and its report at the end. **Stop** ends it; what it finished stays done.
 
-From a terminal, `atelier work --budget 3` does the same and prints the progress. To run the queue every night, set **Run the queue daily at** on the Settings page (`work.schedule`, e.g. `02:30`): while the web app is running, a run starts at that time if anything is queued.
+From a terminal, `atelier work --budget 3` does the same and prints the progress. To run the queue every night, set **Run the queue daily at** on the Settings page (e.g. `02:30`; it applies to this machine only): while the web app is running, a run starts at that time if anything is queued.
 
-It needs Claude Code installed and signed in ([SETUP](../SETUP.md#4i-anthropic-the-web-apps-assistant-optional)). It uses the game's own `.mcp.json` entry for Atelier when there is one, else Atelier's own. Claude Code's use is billed to your Claude account; Atelier's budget caps the provider spend. Unattended runs never wait on a human step: they block the task with a question instead.
+It needs Claude Code installed and signed in ([SETUP](../SETUP.md#4i-anthropic-the-web-apps-assistant-optional)). It uses this install of Atelier and your own Claude Code settings, never the game's `.mcp.json` or `.claude/` settings. Claude Code's use is billed to your Claude account; Atelier's budget caps the provider spend. Unattended runs never wait on a human step: they block the task with a question instead.
 
 ## Recipe: review the results
 

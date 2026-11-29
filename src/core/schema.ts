@@ -69,8 +69,6 @@ export const ProjectConfig = z.object({
   render: z
     .object({
       engine: z.enum(['builtin', 'blender']).default('builtin'),
-      /** the blender executable (default: blender on the PATH) */
-      blender: z.string().optional(),
       /** Cycles samples per frame */
       samples: z.number().int().positive().default(16),
     })
@@ -91,15 +89,15 @@ export const ProjectConfig = z.object({
       maxSteps: z.number().int().positive().default(30),
     })
     .prefault({}),
-  /** Unattended runs of the queue (Phase 15): `atelier work` and Run the queue now */
+  /**
+   * Unattended runs of the queue (Phase 15): `atelier work` and Run the queue
+   * now. When to run, and which programs to run, are never set here: this file
+   * comes with the game's repo, which may be someone else's (see MACHINE_ONLY).
+   */
   work: z
     .object({
       /** the most a run may spend on providers, USD (task_list's budgetUsd) */
       budgetUsd: z.number().positive().default(2),
-      /** start a run every day at this local time (HH:MM) while the web app is running */
-      schedule: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
-      /** the claude executable (default: claude on the PATH, or $ATELIER_CLAUDE) */
-      claude: z.string().optional(),
     })
     .prefault({}),
   /** The task queue (art/tasks/) */
@@ -133,6 +131,25 @@ export const ProjectConfig = z.object({
     })
     .prefault({}),
 });
+/**
+ * Settings a game's files may not choose, as they'd let a cloned repo run
+ * programs or spend money by itself. Ignored in atelier.json, and refused by
+ * updateConfig; each says where it's set instead.
+ */
+export const MACHINE_ONLY: { path: [string, string]; instead: string }[] = [
+  { path: ['render', 'blender'], instead: 'set ATELIER_BLENDER in the .env file (or the environment)' },
+  { path: ['work', 'claude'], instead: 'set ATELIER_CLAUDE in the .env file (or the environment)' },
+  { path: ['work', 'schedule'], instead: "set Run the queue daily at on the web app's Settings page (kept on this machine)" },
+];
+
+/** The caps a new project starts with. Units are capped as well as USD, as a unit with no usdPerUnit rate counts as $0. */
+export const DEFAULT_BUDGETS = {
+  perSessionUsd: 5,
+  perSessionUnits: { 'ludo:credits': 100, 'pixellab:generations': 100 },
+  perDayUsd: 10,
+  perDayUnits: { 'ludo:credits': 200, 'pixellab:generations': 200 },
+};
+
 export type ProjectConfig = z.infer<typeof ProjectConfig>;
 
 // -----------------------------------------------------------------------------

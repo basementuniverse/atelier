@@ -47,13 +47,11 @@ A local MCP server for producing 2D game art with AI. It owns everything that ma
 ## Setup
 
 ```bash
-cd ~/Projects/atelier
-npm install          # also builds dist/
-npm link             # puts `atelier` on your PATH
-cp .env.example .env # then paste API keys into .env
+npm install -g @basementuniverse/atelier
+atelier env          # creates ~/.config/atelier/.env; paste API keys into it
 ```
 
-**All credentials live in one file: `.env` in this folder** (gitignored). Override the location with `ATELIER_ENV_FILE`.
+(The unscoped `atelier` on npm is an unrelated package.) **All credentials live in that one file**, outside every game's repo. Override the location with `ATELIER_ENV_FILE`. New projects start with spending caps (`budgets` in `art/atelier.json`). To run from source, see [SETUP.md](docs/SETUP.md).
 
 ### Connect it to Claude
 
@@ -70,7 +68,7 @@ Or check a `.mcp.json` into the game repo:
 { "mcpServers": { "atelier": { "command": "atelier", "args": ["mcp"] } } }
 ```
 
-Without `npm link`: `"command": "node", "args": ["/home/gordon/Projects/atelier/dist/cli.js", "mcp", "--project", "/path/to/game"]`. `npx /home/gordon/Projects/atelier mcp` also works, but starts more slowly.
+Without a global install: `"command": "npx", "args": ["-y", "@basementuniverse/atelier", "mcp", "--project", "/path/to/game"]`.
 
 For widgets, add that form (with `--project`) to Claude Desktop's chat, one entry per game: see [SETUP.md](docs/SETUP.md) step 6.
 
@@ -147,7 +145,7 @@ Open `<id>.preview.html` straight from disk to see every animation playing throu
 ## CLI
 
 ```
-atelier mcp | web | init | status | normalise <asset> | sheet <asset> | qa <asset> | export <asset> | export-project | usage | balance [provider] [--json]   [--project <dir>]
+atelier mcp | web | env | init | status | normalise <asset> | sheet <asset> | qa <asset> | export <asset> | export-project | usage | balance [provider] [--json]   [--project <dir>]
 ```
 
 ## Development
@@ -175,3 +173,7 @@ Logs go to stderr only, because stdout is the MCP transport.
 - **fal** (`https://queue.fal.run`, `Authorization: Key …`). Image → 3D for `generate_model`: `fal-ai/trellis-2` (default), `fal-ai/hunyuan3d/v2`, `fal-ai/sam-3/3d-objects`, through fal's queue API, costed from list prices. Not yet run live.
 
 Raw requests, responses and job payloads are saved under `sources/`, so any mismatch with a live API is easy to see. SPEC.md §9 lists what still has to be confirmed live.
+
+## Licence
+
+[MIT](LICENSE). Art you generate is covered by each provider's own terms.

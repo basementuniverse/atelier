@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createServer } from './mcp/server.js';
 import { Project } from './core/project.js';
-import { envFilePath, keyStatus, loadEnv, log } from './core/env.js';
+import { createEnvFile, envFileExposed, envFilePath, keyStatus, loadEnv, log } from './core/env.js';
 import { assetContactSheet, normaliseAsset } from './core/ops.js';
 import { budgetStatus } from './core/costs.js';
 import { balances, formatBalances } from './core/balance.js';
@@ -27,6 +27,7 @@ const HELP = `atelier — game art MCP server
 Usage:
   atelier mcp      [--project <dir>]      Run the MCP server on stdio (and the web app)
   atelier web      [--project <dir>] [--port n]   Run only the companion web app
+  atelier env      Create the credentials file if there's none, and say where it is
   atelier init     [--project <dir>] [--render pixel|painted|prerendered-3d] [--mirror flip|generate]
   atelier status   [--project <dir>]
   atelier normalise <asset> [--project <dir>]
@@ -60,8 +61,21 @@ async function main() {
   const [command, arg] = positionals;
   const root = path.resolve(values.project ?? process.env.ATELIER_PROJECT ?? process.cwd());
   const project = new Project(root);
+  if ((command === 'mcp' || command === 'web' || command === 'work') && project.isInitialised()) {
+    try {
+      for (const s of project.ignoredSettings()) log(`ignored: ${s}`);
+    } catch {
+      // a broken atelier.json is reported by whatever needs it
+    }
+  }
 
   switch (command) {
+    case 'env': {
+      const { file, created } = createEnvFile();
+      console.log(`${created ? 'Created' : 'Already there:'} ${file}${created ? '\nPaste your API keys into it, then restart the MCP server.' : ''}`);
+      if (!created && envFileExposed(file)) console.error(`Other users of this machine can read it. Run: chmod 600 ${JSON.stringify(file)}`);
+      return;
+    }
     case 'mcp': {
       const server = createServer(root, { startWeb: true });
       await server.connect(new StdioServerTransport());
