@@ -216,7 +216,7 @@ export function AssistantPanel({ onClose }) {
     </div>
     <div class="chat-list" ref=${list} onScroll=${e => (stick.current = e.target.scrollHeight - e.target.scrollTop - e.target.clientHeight < 40)}>
       ${unavailable &&
-      html`<div class="notice">The assistant needs an Anthropic API key: add <code>ANTHROPIC_API_KEY</code> to Atelier's <code>.env</code> (SETUP, step 4i), then restart. Its use is billed by the API, apart from a Claude subscription.</div>`}
+      html`<div class="notice">The assistant needs an Anthropic API key: add <code>ANTHROPIC_API_KEY</code> to Atelier's <code>.env</code> (Setup, Anthropic), then restart. Its use is billed by the API, apart from a Claude subscription.</div>`}
       ${!unavailable && !items.length &&
       html`<div class="chat-empty muted">
         <p>Ask about this page, what to do next, or ask for something to be made. Free tools run at once; anything that spends money waits for your OK here.</p>

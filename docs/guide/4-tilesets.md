@@ -14,7 +14,7 @@ This page covers:
 
 ## Recipe: top-down terrain that autotiles (PixelLab)
 
-> Using Atelier, make a **<16>** px tileset `**<beach>**`: lower terrain "**<shallow ocean water>**", upper terrain "**<sandy beach>**", short names **<water>** and **<sand>**. Normalise it, check the seams and export it.
+> Using Atelier, make a **\<16\>** px tileset `<beach>`: lower terrain "**\<shallow ocean water\>**", upper terrain "**\<sandy beach\>**", short names **\<water\>** and **\<sand\>**. Normalise it, check the seams and export it.
 
 What you get from **`generate_tileset`** is a **Wang corner set**: 16 tiles, one for every combination of the two terrains at the tile's four corners.
 
@@ -41,7 +41,7 @@ Then:
 
 ## Recipe: more than two terrains (chained sets)
 
-> Using Atelier, make a **<16>** px tileset `**<meadow>**` of **<sand>** to "**<short green grass>**", chained onto `**<beach>**`.
+> Using Atelier, make a **\<16\>** px tileset `<meadow>` of **\<sand\>** to "**\<short green grass\>**", chained onto `<beach>`.
 
 Make one tileset per pair of terrains that touch (water/sand, then sand/grass) and **chain** each onto the one before: `generate_tileset { chainFrom: "beach" }`.
 
@@ -49,13 +49,13 @@ Make one tileset per pair of terrains that touch (water/sand, then sand/grass) a
 - **It keeps its name** (`sand`), so the autotile lookup sees one terrain across both sets.
 - **PixelLab is given the earlier set's pure tile** as the reference for it, and the base tile id it gave that terrain, so the two sets meet along it.
 - **Chained into the same asset** (`assetId: "beach"` again), the sets share one sheet, and the shared terrain's tile you already have is kept, not replaced.
-- **Before Phase 17:** sets made earlier have no base tile id recorded, so a chain onto them uses the tile image alone.
+- **Chaining is [experimental](README.md#what-has-been-tested):** check the seam between the two sets.
 
 ## Recipe: hexes, roads and building kits (tiles pro)
 
-> Using Atelier, make **<32>** px **<hex>** tiles `**<coast>**`: **<sand to sea>**, as a terrain set.
+> Using Atelier, make **\<32\>** px **\<hex\>** tiles `<coast>`: **\<sand to sea\>**, as a terrain set.
 
-**`generate_tiles_pro`** (PixelLab's `/create-tiles-pro`, a job of a minute or two) makes tiles `generate_tileset` can't:
+**`generate_tiles_pro`** (PixelLab's `/create-tiles-pro`, a job of a minute or two, [experimental](README.md#what-has-been-tested)) makes tiles `generate_tileset` can't:
 
 | `shape` / `feature` | You get |
 | --- | --- |
@@ -69,7 +69,7 @@ Each connectable tile keeps its mask (which edges or corners join), shown on the
 
 ## Recipe: tiles from a 3D model
 
-> Using Atelier, render `**<wall>**`'s model into **<32>** px tiles `**<walls>**`, facing **<s and e>**.
+> Using Atelier, render `<wall>`'s model into **\<32\>** px tiles `<walls>`, facing **\<s and e\>**.
 
 **`tile_from_model`** (free) renders a module (a wall, a cliff, a fence, a bridge) made with `generate_model` or boxes on the Model page into a tileset's tiles at the tileset's camera, one tile per turn (`tiles: [{ name: "wall-s", yaw: 0 }, { name: "wall-e", yaw: 90 }]`). Every turn shares one scale and one ground point: the module's outline fits the tile, its lowest point on the bottom edge (`anchor: "center"` for flat ground). Normalise and QA them as any tiles.
 
@@ -77,13 +77,13 @@ Each connectable tile keeps its mask (which edges or corners join), shown on the
 
 In a game with `projection: side`, `generate_tileset` makes platform tiles by default (or pass `sidescroller: true`):
 
-> Make a **<16>** px platform tileset `**<cave-platforms>**` of "**<dark cave stone>**" with a top layer of "**<green moss>**".
+> Make a **\<16\>** px platform tileset `<cave-platforms>` of "**\<dark cave stone\>**" with a top layer of "**\<green moss\>**".
 
-`lower` is the platform material and `transition` is the top layer. Tiles are named from the corners PixelLab reports, the same way as Wang tiles; how PixelLab describes sidescroller corners hasn't been checked live yet. Look at the contact sheet and tag the tiles you need (see [Game fields](#game-fields-solid-hazard)).
+`lower` is the platform material and `transition` is the top layer. Tiles are named from the corners PixelLab reports, the same way as Wang tiles. This is [experimental](README.md#what-has-been-tested): look at the contact sheet and tag the tiles you need (see [Game fields](#game-fields-solid-hazard)).
 
 ## Recipe: import a tile sheet you already have
 
-> Import `**<art/style/refs/dungeon-tiles.png>**` as a **<16>** px tileset `**<dungeon>**` (**<1>** px spacing, **<0>** px margin).
+> Import `<art/style/refs/dungeon-tiles.png>` as a **\<16\>** px tileset `<dungeon>` (**\<1\>** px spacing, **\<0\>** px margin).
 
 `import_tileset` slices the sheet into one tile per non-empty cell, named `t-<row>-<col>`, or by `names` in reading order. It handles gaps between tiles (`spacing`), a border around the sheet (`margin`) and tiles taller than wide (`tileHeight`). Empty cells are skipped unless you pass `keepEmpty`.
 
@@ -93,7 +93,7 @@ Imported tiles have no terrain corners, so there's no autotile lookup. Lay them 
 
 For painted games (Ludo has no tileset endpoint), or to add a tile to any tileset:
 
-> Generate a `**<moss>**` tile for `**<floor>**`: "**<cracked stone floor with moss in the cracks>**".
+> Generate a `<moss>` tile for `<floor>`: "**\<cracked stone floor with moss in the cracks\>**".
 
 This is `generate_image` with the tile's name as `animation`. The prompt automatically asks for a seamless, edge-to-edge tile with an opaque background. For a new tileset, Claude first creates the asset with `asset_create { kind: "tileset", canvas: <tile size>, directions: "1" }`. QA then checks that the tile repeats seamlessly.
 
@@ -101,7 +101,7 @@ This is `generate_image` with the tile's name as `animation`. The prompt automat
 
 Tiles can carry custom fields that are copied onto the tile definitions the game loads. `tile-map`'s `getLayerRectangles` reads them, for example to build collision from solid tiles.
 
-> On `**<dungeon>**`, set `solid: true` on **<t-1-1, t-1-2, t-1-3>** and `hazard: "spikes"` on **<t-4-2>**.
+> On `<dungeon>`, set `solid: true` on **\<t-1-1, t-1-2, t-1-3\>** and `hazard: "spikes"` on **\<t-4-2\>**.
 
 Claude does this with `asset_update`: `{ tileset: { tiles: { "t-1-1": { fields: { solid: true } } } } }`. Re-export afterwards.
 

@@ -16,7 +16,7 @@ Effects always apply in the same order, whatever order you add them: palette swa
 
 ## Recipe: the usual finishing set for a character
 
-> Give `**<hero>**` a 1 px dark outline (**<#1a1020>**) and a ground shadow. Add a white hit flash for **<walk and idle>**, and a feet collision box. Re-normalise and show me the sheet.
+> Give `<hero>` a 1 px dark outline (**\<#1a1020\>**) and a ground shadow. Add a white hit flash for **\<walk and idle\>**, and a feet collision box. Re-normalise and show me the sheet.
 
 - **`outline`**: `width` in px, `colour`, and `corners: true` for rounder outlines. `inner: true` recolours the sprite's own edge instead of growing it, which helps when the canvas is tight. **Outer outlines need spare canvas:** QA reports pixels pushed past the edge.
 - **`drop_shadow`**: an ellipse on the baseline, as wide as the body (`opacity` defaults to 0.35). It needs a few rows below the baseline; if there's no room, it's raised. In pixel art it's a hard-edged checkerboard, not soft alpha. For UI and icons, use `shape: "offset"` with an `offset` like `{x: 1, y: 1}`. For an asset rendered from a 3D model, `shape: "model"` uses the shadow the model itself casts, rendered beside each direction ([page 11](11-models.md#recipe-the-models-own-shadow)).
@@ -28,14 +28,14 @@ To remove one: "remove the outline from `hero`" (`remove: true`).
 
 ## Recipe: silhouettes and highlights
 
-> Add a black silhouette variant to `**<hero>**` for drawing it behind walls, and a yellow outline variant called `**<selected>**` for when it's selected.
+> Add a black silhouette variant to `<hero>` for drawing it behind walls, and a yellow outline variant called `<selected>` for when it's selected.
 
 - **`silhouette`** adds `<animation>-silhouette`, flat colour. It also suits locked items and "who's that?" reveals. Silhouettes don't get the drop shadow unless you pass `shadow: true`.
 - **`outline { as: "variant", name: "selected", colour: "#ffd23f" }`** adds `walk-selected` and so on.
 
 ## Recipe: recolours (palette swaps)
 
-> Make a red version of `**<goblin>**` called `**<goblin-red>**`: green skin → **<red>**, keep the shading.
+> Make a red version of `<goblin>` called `<goblin-red>`: green skin → **\<red\>**, keep the shading.
 
 - **`palette_swap`** maps exact colours, from → to. Run `palette_extract` first to list the asset's colours, or let Claude read them off the sheet. **`tolerance`** lets nearby shades follow while keeping their offset, so the shading survives. **`hue`**, **`saturation`** and **`lightness`** shift everything at once.
 - **`as: "asset"`** (the default) makes a separate asset with the source's frames and the swap built in. Running the same swap again refreshes it from the source, for example after you change the original's walk.
@@ -44,7 +44,7 @@ To remove one: "remove the outline from `hero`" (`remove: true`).
 
 ## Recipe: painted art to pixel art
 
-> Pixelate `**<hero>**` with **<2>** px cells and **<24>** colours, and show me the sheet.
+> Pixelate `<hero>` with **\<2\>** px cells and **\<24\>** colours, and show me the sheet.
 
 `pixelate` turns painted frames into pixel art, for nothing. Every `pixelSize` × `pixelSize` cell of a frame becomes one flat colour with a hard edge, then the colours snap to the style guide's palette. Without a palette, the asset gets one of its own, shared by all its frames.
 
@@ -60,7 +60,7 @@ Small painted sprites suit it best, and a sprite with strong shapes survives bet
 
 ## Collision shapes
 
-> Give `**<hero>**` a feet collision box. Give `**<barrel>**` a circle with a 1 px inset. Give `**<rock>**` a polygon of at most 6 points.
+> Give `<hero>` a feet collision box. Give `<barrel>` a circle with a 1 px inset. Give `<rock>` a polygon of at most 6 points.
 
 `collision_shape` measures the normalised frames (before effects, so the shadow doesn't count) over the chosen animations, by default the default animation, and all directions.
 
@@ -78,7 +78,7 @@ On export it becomes a fourth content item, `<id>-collision`, relative to the sp
 
 ### Per animation and direction
 
-> Give `**<knight>**`'s `**<attack>**` its own box per direction, on frames **<3 and 4>** only.
+> Give `<knight>`'s `<attack>` its own box per direction, on frames **\<3 and 4\>** only.
 
 An attack's reach, a crouch's lower box, or a long body that turns with the sprite: `collision_shape { animation: 'attack' }` gives that animation its own shape, kept beside the asset's.
 
@@ -94,8 +94,6 @@ The same `<id>-collision` item carries them under `animations`, beside the asset
 ```
 
 `frames` there are 0-based, as the game counts them. Use an animation's direction shape if it has one, else its `shape`, else the asset's. The preview page and the web app's export preview draw whichever applies on each frame.
-
-Next: [Review and export](6-review-export.md).
 
 ## Normal maps
 
@@ -114,7 +112,7 @@ This suggests form, rather than measuring it: there's no 3D here, only the outli
 
 ### Measured depth
 
-For about $0.001 a frame, Replicate's depth model measures the form instead. A chest gets a separate lid, front and side, a table's legs stand apart from its top, and a 64 px character gets a head and arms. It needs a Replicate key (SETUP §4d).
+For about $0.001 a frame, Replicate's depth model measures the form instead. A chest gets a separate lid, front and side, a table's legs stand apart from its top, and a 64 px character gets a head and arms. It needs a Replicate key ([SETUP](../SETUP.md#replicate)).
 
 > Using Atelier, give `hero` normal maps from depth and show me how it looks lit.
 
@@ -128,3 +126,5 @@ For about $0.001 a frame, Replicate's depth model measures the form instead. A c
 An asset rendered from its own 3D model ([page 11](11-models.md)) can take the model's surface directions instead, free and exact: `normal_map { method: 'model' }`. Directions that weren't rendered from the model use the bevel.
 
 `export_asset` then writes `<id>-normals.png`, in exactly the same cells as the colour sheet, with `<id>-normals-sheet` and `<id>-normals-atlas` content items. Each frame also names its normal map as the sprite's `normals` layer, so with `@basementuniverse/sprite` 1.5 or newer the game gets the current frame's normals with `sprite.getImage('normals')` and lights it itself (the sprite doesn't draw them).
+
+Next: [Review and export](6-review-export.md).

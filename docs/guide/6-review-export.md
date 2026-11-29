@@ -4,7 +4,7 @@ This page covers the second half of every recipe: lining frames up, checking the
 
 ## Normalise
 
-> Normalise `**<hero>**`.
+> Normalise `<hero>`.
 
 `normalise_frames` turns `raw/` (frames as drawn) into `frames/` (game-ready):
 
@@ -23,7 +23,7 @@ Run it again after anything that changes frames or geometry: regenerating, editi
 
 ## QA
 
-> Run QA on `**<hero>**`.
+> Run QA on `<hero>`.
 
 **`qa_report`** runs every check and returns pass, warn or fail:
 
@@ -50,7 +50,7 @@ Claude reviews the contact sheets itself, and tells you about warnings before go
 
 ## Your review in the web app
 
-> Ask me to review `**<hero>**`, focusing on **<the walk's feet>**.
+> Ask me to review `<hero>`, focusing on **\<the walk's feet\>**.
 
 `human_review` opens the asset page in the built-in browser, and Claude waits for you. On the page you can:
 
@@ -94,7 +94,7 @@ With no Claude session running, `atelier web` in the game folder serves it on it
 
 ## Export
 
-> Export `**<hero>**`. Then open the preview.
+> Export `<hero>`. Then open the preview.
 
 In Claude Desktop's chat the export plays right in the conversation; elsewhere, open the HTML preview below or the web app's **Export preview** page.
 

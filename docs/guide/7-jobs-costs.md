@@ -9,9 +9,26 @@ Prices change, so check each provider's site. As a rough guide:
 | Provider | Unit | Typical cost |
 | --- | --- | --- |
 | PixelLab | Generations from your subscription, or credits | Characters, animations (per direction) and tilesets each use generations; `pro` character mode uses 10–25 per character. The ledger records what each call used. |
-| Ludo | Credits from a Pro or Studio plan | Seen live: an image, a rotation or a background removal 0.5; an animation about 4.5 per direction; a motion preset about 2 a second, so 6 for a walk; a 3D model 4 (`prop`) or 15 (`hero`), then 0.5 for each direction rendered from it. Each response reports what it charged. |
+| Ludo | Credits from a Pro or Studio plan | An image, a rotation or a background removal is about 0.5; an animation about 4.5 per direction; a motion preset about 2 a second, so 6 for a walk; a 3D model 4 (`prop`) or 15 (`hero`), then 0.5 for each direction rendered from it. Each response reports what it charged. |
 | OpenAI | USD, from token usage | About $0.013 per image at `quality: medium`, more at `quality: high` |
 | Replicate | USD per run | A layer split is about $0.03 + $0.01 per layer; a background removal about $0.02; depth for a normal map about $0.001 a frame |
+
+What that comes to for some whole pieces of work, at those prices:
+
+| Work | Roughly |
+| --- | --- |
+| A prop, picked from 4 variations | $0.05 (OpenAI) or 2 Ludo credits |
+| A pixel character standing in 8 directions | 1 PixelLab generation (10–25 in pro mode) |
+| A walk from a shared skeleton, 4 directions (3 drawn) | 9 PixelLab generations, plus 0.3 to find its joints once |
+| A 16-tile terrain set | 1 PixelLab generation |
+| A painted character standing in 8 directions (5 drawn) | 2.5 Ludo credits |
+| A painted walk in 8 directions (5 drawn) | about 22 Ludo credits |
+| A mockup split into 8 layers, and its props cut out | $0.11 (Replicate); the cutting is free |
+| A vehicle in 32 directions, from a 3D model | $0.30 (fal) for the model; the directions are free |
+| Every library motion on a character that has a model | 1 Ludo credit to rig it; the motions are free |
+| A sprite sheet you already have, through to export | Free |
+
+Retries and second thoughts cost extra, and most art takes a few.
 
 **Free:** normalising, QA, effects, palette work, `pixelate`, `asset_revert`, collision shapes, bevel normal maps, cut-outs, contact sheets, GIFs, export, mirrored directions and everything in the web app.
 
@@ -27,14 +44,14 @@ Prices change, so check each provider's site. As a rough guide:
 
 ## Budgets
 
-> Set Atelier's budget to **$<3>** per session and **<100>** Ludo credits.
+> Set Atelier's budget to **$\<3\>** per session and **\<100\>** Ludo credits.
 
 A new project starts with caps: $5, 100 Ludo credits and 100 PixelLab generations a session, and twice that a day. Budgets are in `art/atelier.json` and apply **per session**, which is one run of the MCP server, usually one Claude Code session:
 
 - `perSessionUsd` caps the estimated dollar spend.
 - `perSessionUnits` caps raw units: `ludo:credits`, `pixellab:generations`.
 - `usdPerUnit` turns units into dollars for the USD cap and the dashboard. Work it out as plan price ÷ credits.
-- `perDayUsd` and `perDayUnits` cap a calendar day. They're added up from the ledger, so unlike the per-session caps they hold across restarts. Paid recipes run from the web app only once `perDayUsd` is set ([page 15](15-workflow.md)).
+- `perDayUsd` and `perDayUnits` cap a calendar day. They're added up from the ledger, so unlike the per-session caps they hold across restarts. Paid recipes run from the web app only while `perDayUsd` is set ([page 15](15-workflow.md)).
 
 The web app's **Settings** page sets `perDayUsd` and `perSessionUsd` too, and shows the spend, keys, balances and the cost ledger. Home shows today's spend against the daily cap.
 
@@ -52,7 +69,7 @@ A queue run has its own budget, and each task can have a cap: see [the task queu
 
 Generation tools wait up to `timeoutSec`, then return. **A job that hasn't finished isn't lost.** It stays in the database (`art/.atelier/atelier.db`), and Claude collects it later:
 
-> Collect `**<hero>**`'s pending jobs. / Wait for job `**<gen_…>**`.
+> Collect `<hero>`'s pending jobs. / Wait for job `<gen_…>`.
 
 - `job_wait` / `asset_collect` wait for and import the results.
 - `job_status` lists what's still pending.
@@ -64,11 +81,7 @@ Human requests (`hum_…`) work the same way: Claude gives you the link, opens i
 
 ## When something goes wrong
 
-**Every paid call keeps its evidence.** The exact request, response and job payloads are saved under `art/assets/<id>/sources/<genId>/`. If a provider changes its response format, or a first live call returns something unexpected, Atelier keeps the files, and Claude can fix the parsing from them:
-
-> The last `**<generate_character>**` on `**<hero>**` returned no images. Look at `art/assets/hero/sources/` and fix Atelier's parsing.
-
-That's a code change to Atelier, so do it in a Claude session in the Atelier repo rather than the game's.
+**Every paid call keeps its evidence.** The exact request, response and job payloads are saved under `art/assets/<id>/sources/<genId>/`. So if a provider changes its response format, or returns something Atelier doesn't expect, what you paid for isn't lost. [Open an issue](https://github.com/basementuniverse/atelier/issues) with the response file. It holds your prompt and links to your images, so look through it before you share it. If you work on Atelier yourself, those files are all Claude needs to fix the parsing.
 
 **Paid work is never resent blindly.** If a connection drops while a paid request is being sent, Atelier doesn't retry it, because it may already have arrived. It says so ("may or may not have reached…"). Check the provider's site or `usage_balance` before asking again.
 
@@ -90,7 +103,7 @@ The full troubleshooting table is in [SETUP.md](../SETUP.md#troubleshooting).
 
 **Go back to an earlier generation.** Every generation's images stay in `sources/`, so nothing you paid for is lost when a new one replaces it.
 
-> Show me `**<hero>**`'s generations. / Put `**<hero>**`'s walk back to `**<gen_…>**`.
+> Show me `<hero>`'s generations. / Put `<hero>`'s walk back to `<gen_…>`.
 
 `asset_revert` without a `genId` lists what can be restored. With one, it puts those images back in `raw/`, for free, with no call to a provider, and normalises them again. The ids are also on the web app's History page.
 
@@ -109,4 +122,4 @@ The full troubleshooting table is in [SETUP.md](../SETUP.md#troubleshooting).
 - Commit `art/` often. Git is the undo for imported frames and records, and `sources/` is gitignored, so it's only on your machine.
 - `asset_history` shows every operation, with the prompts used.
 
-Next: the [tool reference](reference.md).
+Next: [Skeletons](8-skeletons.md).

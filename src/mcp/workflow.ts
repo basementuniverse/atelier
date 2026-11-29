@@ -67,7 +67,7 @@ export function registerWorkflow(server: McpServer, project: Project) {
   server.registerResource(
     'playbook',
     PLAYBOOK_URI,
-    { title: 'Atelier playbook', description: 'What the live runs taught: which generator for which body, Ludo durations, the prompts that worked. Read it at the start of a session.', mimeType: 'text/markdown' },
+    { title: 'Atelier playbook', description: 'What testing with real providers taught: which generator for which body, Ludo durations, the prompts that worked. Read it at the start of a session.', mimeType: 'text/markdown' },
     async uri => ({ contents: [{ uri: uri.href, mimeType: 'text/markdown', text: playbook() }] })
   );
 }

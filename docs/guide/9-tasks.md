@@ -1,10 +1,8 @@
-# The task queue
+# 9. The task queue
 
-**Covers:** writing tasks for Claude in the web app while no conversation is running, showing what you mean by drawing on frames, changing joints and motions, describing a new asset, ordering and pricing a batch, having Claude do them all with one prompt, and accepting, reopening or rejecting what comes back.
+This page covers writing tasks for Claude in the web app while no conversation is running, showing what you mean by drawing on frames, changing joints and motions, describing a new asset, ordering and pricing a batch, having Claude do them all with one prompt, and accepting, reopening or rejecting what comes back.
 
 **Why use it:** without the queue, every change starts as a message, one conversation at a time, and feedback you give when nobody is waiting goes nowhere. With it, you can look through a game's assets in the web app, line up a session's worth of changes, point at exactly what's wrong, and hand it all over in one go, with a budget.
-
-**Status:** built and tested offline, and every page checked in a browser. A live queue run (Claude and provider credit) hasn't been done yet. Which provider keeps the style best for paint-overs, and how far the mask should grow, are still to be measured live.
 
 ## How it works
 
@@ -71,7 +69,7 @@ To add marks to a task you already wrote, click **Mark up on the asset** on its 
 
 **Check what Claude will see.** On the task's page, **Preview what Claude sees** shows exactly what `task_get` gives Claude: the scope's frames, each marked frame with its numbered marks, the mask over its frame, the paint-over beside and over its frame, and the references.
 
-With a paint-over, Claude uses `edit_image { paintover }`: the paint is laid over the frame, its area (grown a few pixels) becomes the mask, and the provider redraws that area cleanly in the sprite's style. OpenAI and Ludo can do this; PixelLab can't.
+With a paint-over, Claude uses `edit_image { paintover }`: the paint is laid over the frame, its area (grown a few pixels) becomes the mask, and the provider redraws that area cleanly in the sprite's style. OpenAI and Ludo can do this; PixelLab can't. Paint-overs are [experimental](README.md#what-has-been-tested).
 
 ## Recipe: change joints or a motion
 
@@ -105,7 +103,7 @@ On the Production page, click **New asset**:
 
 On Work → Queue, drag the tasks into the order you want, tick some (or none, for all of them), type a budget and click **Copy prompt**. Paste it into a conversation with Atelier connected:
 
-> Using Atelier, complete the queued tasks within a budget of **$<2>**.
+> Using Atelier, complete the queued tasks within a budget of **$\<2\>**.
 
 Clients that list MCP prompts also offer **complete-queued-tasks**, with `budgetUsd`, `assetId`, `limit` and `tasks`.
 
@@ -123,7 +121,7 @@ Claude doesn't stop to ask you anything mid-run. A question blocks that task and
 
 From a terminal, `atelier work --budget 3` does the same and prints the progress. To run the queue every night, set **Run the queue daily at** on the Settings page (e.g. `02:30`; it applies to this machine only): while the web app is running, a run starts at that time if anything is queued.
 
-It needs Claude Code installed and signed in ([SETUP](../SETUP.md#4i-anthropic-the-web-apps-assistant-optional)). It uses this install of Atelier and your own Claude Code settings, never the game's `.mcp.json` or `.claude/` settings. Claude Code's use is billed to your Claude account; Atelier's budget caps the provider spend. Unattended runs never wait on a human step: they block the task with a question instead.
+It needs Claude Code installed and signed in ([SETUP](../SETUP.md#claude-code-for-unattended-queue-runs)). It uses this install of Atelier and your own Claude Code settings, never the game's `.mcp.json` or `.claude/` settings. Claude Code's use is billed to your Claude account; Atelier's budget caps the provider spend. Unattended runs never wait on a human step: they block the task with a question instead.
 
 ## Recipe: review the results
 
@@ -175,7 +173,7 @@ Three budgets apply to a queue run, on top of the per-session ones in [Jobs and 
 | `policy.maxUsd` | the task's "spend at most" | for that task |
 | `budgets.perDayUsd`, `perDayUnits` | `atelier.json` | for the calendar day, across restarts |
 
-> Set Atelier's daily budget to **$<5>** and **<200>** Ludo credits.
+> Set Atelier's daily budget to **$\<5\>** and **\<200\>** Ludo credits.
 
 ## Files
 
@@ -189,3 +187,5 @@ art/.atelier/snapshots/<id>/  the frames when Claude claimed it, for before/afte
 ```
 
 `task.json` has a `rev` that goes up on every write. If the web app and Claude both change a task at once, the second write is refused and the page asks you to reload, so nothing is overwritten.
+
+Next: [Reference images](10-references.md).

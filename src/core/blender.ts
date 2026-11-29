@@ -11,8 +11,7 @@ import type { PassImage } from '../../web/render/raster.js';
 
 /**
  * Blender as a render engine (SPEC §12 Phase 14; atelier.json render.engine
- * "blender"): the Recycling Centre's render_glb.py look, with Cycles light and
- * real shadows, placed exactly as the built-in renderer places a model, so
+ * "blender"): Cycles light and real shadows, placed exactly as the built-in renderer places a model, so
  * either engine's frames land on the same pixels. One Blender run renders
  * every view of a call.
  */
@@ -58,7 +57,7 @@ export async function renderBlender(
 ): Promise<BlenderRender> {
   const shadowViews = opts.shadow ? [...views, ...(opts.shadowViews ?? []).filter(v => !views.some(w => w.name === v.name))] : [];
   const blender = opts.blender ?? blenderPath();
-  if (!blender) throw new Error('render.engine is "blender" but Blender isn\'t installed or won\'t run. Install it (docs/SETUP.md), set ATELIER_BLENDER in the .env file to its path, or set render.engine back to "builtin".');
+  if (!blender) throw new Error('render.engine is "blender" but Blender isn\'t installed or won\'t run. Install it (https://github.com/basementuniverse/atelier/blob/main/docs/SETUP.md#optional-extras), set ATELIER_BLENDER in the .env file to its path, or set render.engine back to "builtin".');
   const glb = modelPath(project, asset, record);
   const model = await loadModel(glb);
   const dir = path.join(project.internalDir, 'blender', newId('br'));

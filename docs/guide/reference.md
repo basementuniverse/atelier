@@ -1,6 +1,6 @@
 # Tool reference
 
-Every Atelier tool, grouped by task, with the parameters you're most likely to ask for. You don't call these yourself (Claude does), but naming a tool or parameter is the most precise way to ask for something. For the full parameter lists, ask Claude, or see [SPEC.md](../SPEC.md) §10.
+Every Atelier tool, grouped by task, with the parameters you're most likely to ask for. You don't call these yourself (Claude does), but naming a tool or parameter is the most precise way to ask for something. For the full parameter lists, ask Claude, or look at the tools in your MCP client. Every tool also carries MCP annotations (read-only, destructive, open-world) and what it costs, which some clients use to ask before a call.
 
 ## Project and style
 
@@ -15,7 +15,7 @@ Every Atelier tool, grouped by task, with the parameters you're most likely to a
 | `style_guide_derive` | Measures reference images and applies the palette, references and scaling; Claude then writes the wording from the images. Proposes each kind's camera pitch from fitted models | `files`, `maxColors`, `name`, `dryRun` |
 | `palette_extract` | Builds a palette from an asset or image files | `assetId` or `files`, `maxColors`, `apply` |
 | `web_app` | Starts the web app and returns its link, with the token that lets a browser in | |
-| resource `atelier://playbook` | `docs/playbook.md`: what the live runs taught. Claude reads it at the start of a session | |
+| resource `atelier://playbook` | `docs/playbook.md`: what testing with real providers taught. Claude reads it at the start of a session | |
 
 **Widgets** ([page 14](14-widgets.md)): where the client renders them (Claude Desktop's chat), `contact_sheet`, `normalise_frames`, `preview_gif`, `qa_report`, `generate_variations`, `human_pick`, `human_review`, `human_mask`, `human_pose`, `human_annotate`, `annotate_frames`, `extract_objects { dryRun }`, `task_list`, `usage_report`, `usage_balance` and `export_asset` also show an interactive view in the conversation, with a Full screen link where the client offers it. The `ui_*` tools (`ui_frames`, `ui_candidates`, `ui_state`, `ui_request`, `ui_request_submit`, `ui_pose_preview`, `ui_tasks_select`, `ui_objects`, `ui_export_preview`) are for those views only: they're hidden from Claude.
 
@@ -106,7 +106,7 @@ See [3D motions](12-motions.md).
 
 `render_model` takes `motion` or `clip` and `at` (0–1) to show the rig posed. The rig is turned by its own front (`model.rig.front`), not the model's. See [Animated 3D characters](13-animated-models.md). `animate_from_skeleton`, `skeleton_render_guides`, `animate_transfer_motion` and `export_cutout` take 3D motions too.
 
-## Importing and cutting out (free)
+## Importing, cutting out and tiles (free unless marked)
 
 | Tool | Does | Key parameters |
 | --- | --- | --- |
@@ -154,7 +154,7 @@ Art direction for other assets, never exported. See [Reference images](10-refere
 | `silhouette` | `<anim>-silhouette` variants | `colour`, `opacity` |
 | `palette_swap` | A recolour (new asset, bake or variant) | `map`, `tolerance`, `hue`, `saturation`, `lightness`, `as`, `newId` |
 | `normal_map` | Normal maps for every frame, rebuilt by each normalise; `method: 'depth'` is paid, once per frame; `method: 'model'` takes the model's own normals for directions rendered from it | `method`, `strength`, `bevel`, `detail`, `relief`, `flipY`, `animations`, `remove` |
-| `collision_shape` | A collision shape for the asset, or (Phase 19) one animation's own: per direction (flips mirrored), on chosen frames; all in `<id>-collision` | `shape` (`box`, `feet`, `circle`, `polygon`), `animations`, `animation`, `perDirection`, `frames`, `directions`, `direction`, `feet`, `inset`, `maxPoints`, `set`, `remove` |
+| `collision_shape` | A collision shape for the asset, or one animation's own: per direction (flips mirrored), on chosen frames; all in `<id>-collision` | `shape` (`box`, `feet`, `circle`, `polygon`), `animations`, `animation`, `perDirection`, `frames`, `directions`, `direction`, `feet`, `inset`, `maxPoints`, `set`, `remove` |
 | `attachment_keyframes` | An attachment point that moves frame by frame in one animation: by hand, or following a skeleton joint; exported as `sprite`'s `attachmentPointKeyframes` | `point`, `animation`, `directions`, `keyframes` (`frame`, `x`, `y`), `joint` (e.g. `RIGHT ARM`), `offset`, `remove` |
 
 All effect tools take `remove: true` to undo.
@@ -309,12 +309,18 @@ art/assets/<id>/depth/                normal_map depth, kept by frame hash
 art/assets/<id>/models/               3D models: generate_model's GLBs, the box editor's, rig-<gen>.glb (rig_model) and clips/ (model_clip)
 art/assets/<id>/shadow/<anim>/<dir>/  the model's shadow beside each render (drop_shadow { shape: 'model' })
 art/motions/<id>.json                 3D motions this game uses (copied from the library when first used)
-~/.config/atelier/.env                  API keys and program paths ($ATELIER_ENV_FILE, $ATELIER_CONFIG_DIR)
-~/.config/atelier/schedules.json        this machine's daily queue runs
-~/.local/share/atelier/library/motions/  the motion library shared by every game ($ATELIER_LIBRARY_DIR)
 art/assets/<id>/masks/                masks from the mask painter
 art/assets/<id>/guides/<anim>/<dir>/  skeletons drawn per frame
 art/assets/<id>/sources/<genId>/      raw provider requests and responses (gitignored)
 art/exports/<id>/                     sheet, content list, preview (and <id>-normals.png, <id>-cutout.png)
 art/.atelier/                         provenance log; database (gitignored)
+```
+
+Outside the game, for this user:
+
+```
+~/.config/atelier/.env   API keys and program paths ($ATELIER_ENV_FILE, $ATELIER_CONFIG_DIR)
+~/.config/atelier/schedules.json   this machine's daily queue runs
+~/.local/share/atelier/library/motions/   the motion library shared by every game ($ATELIER_LIBRARY_DIR)
+~/.local/state/atelier/   running web apps and their tokens ($ATELIER_STATE_DIR)
 ```
