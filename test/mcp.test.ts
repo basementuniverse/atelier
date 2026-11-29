@@ -7,6 +7,7 @@ import { Providers } from '../src/providers/registry.js';
 import { tempDir } from './helpers.js';
 import { Project } from '../src/core/project.js';
 import { startWebServer } from '../src/web/server.js';
+import { pageUrl } from '../src/web/access.js';
 import { fakeLudo, fakeReplicate } from './fakes.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -214,10 +215,10 @@ describe('MCP server', () => {
     expect((vars.content as any[]).some(c => c.type === 'image')).toBe(true);
 
     const pick = await client.callTool({ name: 'human_pick', arguments: { assetId: 'chest' } });
-    const url = textOf(pick).match(/http:\/\/127\.0\.0\.1:\d+\/#\/request\/(hum_\w+)/)!;
+    const url = textOf(pick).match(/http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]+#\/request\/(hum_\w+)/)!;
     expect(url).toBeTruthy();
     const id = url[1];
-    const base = url[0].split('/#')[0];
+    const base = url[0].split('/?')[0];
     const status = await client.callTool({ name: 'job_status', arguments: {} });
     expect(JSON.parse(textOf(status)).humanRequests[0].id).toBe(id);
 
@@ -254,8 +255,8 @@ describe('MCP server', () => {
     expect(JSON.stringify(list)).toMatch(/lamp/);
 
     const ask = await client.callTool({ name: 'human_mask', arguments: { assetId: 'lamp', focus: 'the flame' } });
-    const url = textOf(ask).match(/http:\/\/127\.0\.0\.1:\d+\/#\/request\/(hum_\w+)/)!;
-    const [base, id] = [url[0].split('/#')[0], url[1]];
+    const url = textOf(ask).match(/http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]+#\/request\/(hum_\w+)/)!;
+    const [base, id] = [url[0].split('/?')[0], url[1]];
     const mask = blank(8, 30);
     fillRect(mask, 2, 0, 4, 6, [255, 45, 111]);
     await fetch(`${base}/api/requests/${id}`, {
@@ -309,12 +310,12 @@ describe('MCP server', () => {
     const running = await startWebServer(project, Providers.of({}), { port: 0, kind: 'web' });
     try {
       const client = await connect(root);
-      expect(textOf(await client.callTool({ name: 'web_app', arguments: {} }))).toBe(running.url);
+      expect(textOf(await client.callTool({ name: 'web_app', arguments: {} }))).toBe(pageUrl(running.url, root));
       const started = Date.now();
       // timeoutSec is no longer accepted: the tool must never wait for the user
       const review = await client.callTool({ name: 'human_review', arguments: { assetId: 'hero', timeoutSec: 600 } });
       expect(Date.now() - started).toBeLessThan(2000);
-      expect(textOf(review)).toMatch(new RegExp(`URL: ${running.url}/#/request/hum_\\w+`));
+      expect(textOf(review)).toMatch(new RegExp(`URL: ${running.url}/\\?token=[\\w-]+#/request/hum_\\w+`));
       expect(textOf(review)).toMatch(/give the user this URL/);
       await client.close();
     } finally {

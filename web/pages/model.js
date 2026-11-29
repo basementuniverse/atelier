@@ -11,6 +11,7 @@ import { h } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import htm from 'htm';
 import { fitScale, viewCamera } from '/render/camera.js';
+import { apiHeaders } from '../session.js';
 import { loadScene } from '/render/gltf.js';
 import { frontMatrix, groundScene, render, scenePoints } from '/render/raster.js';
 import { bleedTexture, primitiveMeshes } from '/render/primitives.js';
@@ -22,7 +23,7 @@ const html = htm.bind(h);
 async function api(path, opts = {}) {
   const res = await fetch(`/api/${path}`, {
     method: opts.method ?? 'GET',
-    headers: opts.body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    headers: apiHeaders(opts.body !== undefined),
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
   });
   const data = await res.json();

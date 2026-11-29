@@ -1,0 +1,5 @@
+# The same bytes on every system: the widget is built from these files and
+# carries a hash of them
+* text=auto eol=lf
+*.png binary
+*.glb binary

@@ -172,7 +172,7 @@ The saved model replaces the asset's model, with its fit set to the view you pla
 | A direction is cut off | The model reaches past the canvas: raise the pivot and baseline, enlarge the canvas, or pass a smaller `model.scale`. |
 | A redraw's outline strayed | Redraw that direction again, or render it with `output: 'direct'`. |
 | The audit says a still was drawn as another direction | Rename it to that direction, keep it as a reference, or draw the direction again. If every still is off the same way, fix the front instead. |
-| "render.engine is "blender" but Blender isn't installed" | Install Blender ([SETUP](../SETUP.md)), set `render.blender` to its path, or set `render.engine` back to `builtin`. |
+| "render.engine is "blender" but Blender isn't installed" | Install Blender ([SETUP](../SETUP.md)), set `ATELIER_BLENDER` in `.env` to its path, or set `render.engine` back to `builtin`. |
 | "no model shadow" after normalising | That direction wasn't rendered from the model: render it (`generate_rotation { method: 'model' }`). |
 | "Replicate's Qwen edit takes no mask" | Masked edits go to `openai`, `ludo` or `pixellab`. |
 | "needs KHR_draco_mesh_compression" | The GLB is compressed. Re-export it uncompressed (Blender's glTF export with compression off). |

@@ -45,7 +45,7 @@ import { defaultOutput, fitModelView, generateModel, modelOf, modelSheet, render
 import { budgetStatus } from '../core/costs.js';
 import { balances, formatBalances } from '../core/balance.js';
 import { formatIssues, qaReport, qaWalkCycle } from '../core/qa.js';
-import { cancelRequest, createAnnotateRequest, createLookRequest, createMaskRequest, createModelRequest, createPickRequest, createPoseRequest, createReviewRequest, requestUrl, waitForRequest } from '../core/human.js';
+import { cancelRequest, createAnnotateRequest, createLookRequest, createMaskRequest, createModelRequest, createPickRequest, createPoseRequest, createReviewRequest, waitForRequest } from '../core/human.js';
 import { drawOnFrames, numbered, qaAnnotations, type AnnotationDraft } from '../core/annotate.js';
 import { decomposeLayers, extractObjects, layerSheet, listLayerSets, resolveImage } from '../core/layers.js';
 import { createReference, extractReference, generateReference, referenceSheet, sheetViews } from '../core/refsheets.js';
@@ -79,6 +79,8 @@ import { IMAGE_PROVIDERS, Providers } from '../providers/registry.js';
 import { redactImages } from '../providers/images.js';
 import { startWebServer, type WebServer } from '../web/server.js';
 import { defaultPort, findServing, listInstances } from '../web/registry.js';
+import { pageUrl } from '../web/access.js';
+import { annotated, annotationsOf } from './annotations.js';
 import { fitWithin } from '../image/raw.js';
 import { contactSheet } from '../image/sheet.js';
 import { assetVersion, clientHasWidgets, registerApps, uiMeta } from './apps.js';
@@ -98,23 +100,24 @@ import { recipe as recipeOf } from '../core/recipes/index.js';
 const VERSION = '0.2.0';
 
 /**
- * Watch tool registrations, so the version the server reports changes with
- * any tool's schema (QA 7.6: a client kept showing animate_from_model's old
+ * Watch tool registrations: give each tool its annotations, and keep what was
+ * registered, so the version the server reports changes with any tool's schema (QA 7.6: a client kept showing animate_from_model's old
  * schema after an update). Returns the hash of what was registered so far.
  */
 function watchSchemas(server: McpServer): () => string {
   const seen: string[] = [];
   const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
   (server as unknown as { registerTool: (...args: unknown[]) => unknown }).registerTool = (...args: unknown[]) => {
-    const [name, config] = args as [string, { title?: string; description?: string; inputSchema?: z.ZodRawShape }];
+    const name = args[0] as string;
+    const config = annotated(name, args[1] as { title?: string; description?: string; inputSchema?: z.ZodRawShape; _meta?: Record<string, unknown> });
     let schema: unknown;
     try {
       schema = config.inputSchema ? z.toJSONSchema(z.object(config.inputSchema), { unrepresentable: 'any' }) : null;
     } catch {
       schema = Object.keys(config.inputSchema ?? {});
     }
-    seen.push(JSON.stringify([name, config.title, config.description, schema]));
-    return register(...args);
+    seen.push(JSON.stringify([name, config.title, config.description, schema, annotationsOf(name)]));
+    return register(name, config, ...args.slice(2));
   };
   return () => crypto.createHash('sha256').update([...seen].sort().join('\n')).digest('hex').slice(0, 10);
 }
@@ -338,7 +341,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   /** The web app's URL for a hash route, for a widget's link; undefined when it can't start */
   const webLink = async (route: string): Promise<string | undefined> => {
     try {
-      return `${(await ensureWeb()).url}/#/${route}`;
+      return pageUrl((await ensureWeb()).url, project.root, route);
     } catch {
       return undefined;
     }
@@ -474,7 +477,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         const budget = budgetStatus(project);
         let webUrl: string | undefined;
         try {
-          webUrl = (await ensureWeb()).url;
+          webUrl = pageUrl((await ensureWeb()).url, project.root);
         } catch (e) {
           webUrl = `unavailable: ${e instanceof Error ? e.message : e}`;
         }
@@ -1443,7 +1446,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: "Change Ludo's sheets of an animation (Ludo)",
       description:
-        "Phase 21. Change an animation Ludo drew (animate_from_prompt, animate_transfer_motion, animate_from_model with output video or ludo) from the sheets Ludo returned, which it accepts for 7 days. mode: prompt (re-prompt the motion: one short change, up to 5 references; hydra 3 credits/s, griffin-hd a flat 10), outpaint (more room round a figure that leaves the frame; 1 credit a second of the source), fix_loop (mends only the loop's seam, for a sheet Ludo flagged bad_loop; 1 credit/s), improve (finer detail, only for a sheet drawn on hydra; 1 credit/s), adjust (free: the same video cut again, e.g. another frame count or loop trimming), rotate (the same motion and timing drawn from another view, each new direction starting from its raw still; hydra 3 credits/s for at least 3 s). Every mode but fix_loop and adjust starts from the original sheet, not an earlier edit (Ludo: edits of edits drift). Each direction's new sheet replaces its frames in raw/, fitted as the original was; the cost is checked against the budget first. Returns the frames.",
+        "Change an animation Ludo drew (animate_from_prompt, animate_transfer_motion, animate_from_model with output video or ludo) from the sheets Ludo returned, which it accepts for 7 days. mode: prompt (re-prompt the motion: one short change, up to 5 references; hydra 3 credits/s, griffin-hd a flat 10), outpaint (more room round a figure that leaves the frame; 1 credit a second of the source), fix_loop (mends only the loop's seam, for a sheet Ludo flagged bad_loop; 1 credit/s), improve (finer detail, only for a sheet drawn on hydra; 1 credit/s), adjust (free: the same video cut again, e.g. another frame count or loop trimming), rotate (the same motion and timing drawn from another view, each new direction starting from its raw still; hydra 3 credits/s for at least 3 s). Every mode but fix_loop and adjust starts from the original sheet, not an earlier edit (Ludo: edits of edits drift). Each direction's new sheet replaces its frames in raw/, fitted as the original was; the cost is checked against the budget first. Returns the frames.",
       inputSchema: {
         assetId: z.string(),
         animation: z.string(),
@@ -1476,7 +1479,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     {
       title: 'Upscale a still (Ludo)',
       description:
-        "Phase 21. Ludo's upscale (0.5 credits): a still at up to 4× its size, kept in sources/ as the larger picture behind it; raw/ doesn't change. generate_rotation, the proxy and model routes and animate_transfer_motion send the largest picture they can find for a still, so after this they send the upscale instead of a small canvas-sized still (they warn when a still is under 256 px with nothing larger behind it). The source must be under 3 megapixels and 2048 px.",
+        "Ludo's upscale (0.5 credits): a still at up to 4× its size, kept in sources/ as the larger picture behind it; raw/ doesn't change. generate_rotation, the proxy and model routes and animate_transfer_motion send the largest picture they can find for a still, so after this they send the upscale instead of a small canvas-sized still (they warn when a still is under 256 px with nothing larger behind it). The source must be under 3 megapixels and 2048 px.",
       inputSchema: {
         assetId: z.string(),
         image: z.string().optional().describe('a frame reference ("raw:stand/w") or a PNG path; default the default animation\'s first generated direction'),
@@ -2006,7 +2009,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         if (id.startsWith('hum_')) {
           const req = await waitForRequest(project, id, timeout);
           if (req.status === 'pending') {
-            return [text(`Still waiting for the user: ${requestUrl((await ensureWeb()).url, req)}\nCall job_wait again later.`)];
+            return [text(`Still waiting for the user: ${pageUrl((await ensureWeb()).url, project.root, `request/${req.id}`)}\nCall job_wait again later.`)];
           }
           const out: Content[] = [text({ id: req.id, kind: req.kind, status: req.status, result: req.result })];
           if (req.status === 'done' && req.kind === 'mask' && typeof req.result?.mask === 'string') {
@@ -3102,7 +3105,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   ): Promise<Reply> => {
     const web = await ensureWeb(); // before creating the request, so it's never orphaned
     const req = await create();
-    const url = requestUrl(web.url, req);
+    const url = pageUrl(web.url, project.root, `request/${req.id}`);
     const task = (project.db().request(req.id)?.payload as { task?: string } | undefined)?.task;
     const widgets = !!view && clientHasWidgets(server) && !task;
     const lines = widgets
@@ -3323,7 +3326,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
         if (!drawn.images.length) throw new Error(`None of those frames exist at ${stage}: ${drawn.missing.join('; ')}`);
         const web = await ensureWeb();
         const req = createLookRequest(project, { assetId: asset.id, annotations: marks, message: args.message, stage, title: args.title });
-        const url = requestUrl(web.url, req);
+        const url = pageUrl(web.url, project.root, `request/${req.id}`);
         const content = [
           text(
             [
@@ -3347,7 +3350,7 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
   const has = (p: Parameters<Providers['has']>[0]) => providers.has(p);
   const queueUrl = async () => {
     try {
-      return `${(await ensureWeb()).url}/#/queue`;
+      return pageUrl((await ensureWeb()).url, project.root, 'queue');
     } catch {
       return undefined;
     }
@@ -3624,10 +3627,10 @@ export function createServer(projectRoot: string, opts: ServerOptions = {}): Mcp
     'web_app',
     {
       title: 'Web app URL',
-      description: 'Start (if needed) and return the URL of the companion web app: dashboard, inbox, assets.',
+      description: 'Start (if needed) and return the URL of the companion web app: dashboard, inbox, assets. Open it as given: its token is what lets the browser in.',
       inputSchema: {},
     },
-    () => run(async () => [text((await ensureWeb()).url)])
+    () => run(async () => [text(pageUrl((await ensureWeb()).url, project.root))])
   );
 
   info.version = `${VERSION}-tools.${schemaHash()}`;

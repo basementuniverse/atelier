@@ -40,7 +40,7 @@ export function QueueRuns() {
     <h2 style="margin:0">Run the queue now</h2>
     <p class="muted" style="margin:0">
       Claude Code works through the ${d.queued} queued task(s) without a conversation: only Atelier's tools, within the budget below (provider spend; Claude Code's own use is billed to your Claude account).
-      ${d.schedule ? ` A run also starts every day at ${d.schedule} when tasks are queued.` : ' Set work.schedule (HH:MM) on the Settings page for a nightly run.'}
+      ${d.schedule ? ` A run also starts every day at ${d.schedule} when tasks are queued.` : ' Set a time on the Settings page for a daily run on this machine.'}
     </p>
     <div class="row">
       <label class="row">Budget $<input type="number" min="0.5" step="0.5" style="width:80px" value=${budget ?? ''} onInput=${e => setBudget(e.target.value)} /></label>

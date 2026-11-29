@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import Anthropic from '@anthropic-ai/sdk';
 import { Project } from '../src/core/project.js';
 import { Providers } from '../src/providers/registry.js';
@@ -10,8 +10,11 @@ import { fakeAnthropic, fakeLudo, type FakeTurn } from './fakes.js';
 import { figurePng, tempDir } from './helpers.js';
 import { normaliseAsset } from '../src/core/ops.js';
 import { recordReview, reviewPack, taskFromFinding } from '../src/core/review.js';
-import { listWork, mcpFor, scheduledRunDue, startWork } from '../src/core/work.js';
+import { claudePath, listWork, mcpFor, queueSchedule, scheduledRunDue, setQueueSchedule, startWork } from '../src/core/work.js';
 import { createTask } from '../src/core/tasks.js';
+import { blenderPath } from '../src/core/blender.js';
+
+afterEach(() => vi.unstubAllEnvs());
 
 function setup(opts: { perDayUsd?: number } = {}) {
   const root = tempDir();
@@ -212,10 +215,11 @@ describe('runs of the queue: atelier work (Phase 15)', () => {
     return file;
   }
 
-  it('runs headless Claude Code with only Atelier tools and the queue protocol, and keeps its progress', async () => {
+  it.skipIf(process.platform === 'win32')('runs headless Claude Code with only Atelier tools and the queue protocol, and keeps its progress', async () => {
     const { root, project } = setup();
     const claude = fakeClaude(root);
-    project.updateConfig({ work: { claude, budgetUsd: 3 } });
+    vi.stubEnv('ATELIER_CLAUDE', claude);
+    project.updateConfig({ work: { budgetUsd: 3 } });
     await expect(startWork(project, { trigger: 'cli' })).rejects.toThrow(/Nothing is queued/);
     createTask(project, { kind: 'note', title: 'Tidy the chest', assetId: 'chest', status: 'queued' }, 'you');
     const lines: string[] = [];
@@ -225,29 +229,31 @@ describe('runs of the queue: atelier work (Phase 15)', () => {
     expect(finished).toMatchObject({ status: 'done', costUsd: 0.42, summary: 'One task done, one blocked.', trigger: 'cli', budgetUsd: 3 });
     const sent = JSON.parse(fs.readFileSync(path.join(root, 'args.json'), 'utf8'));
     expect(sent.cwd).toBe(fs.realpathSync(root));
-    expect(sent.args).toEqual(expect.arrayContaining(['-p', '--output-format', 'stream-json', '--verbose', '--allowedTools', 'mcp__atelier', '--strict-mcp-config']));
+    expect(sent.args).toEqual(expect.arrayContaining(['-p', '--output-format', 'stream-json', '--verbose', '--allowedTools', 'mcp__atelier', '--strict-mcp-config', '--setting-sources', 'user']));
     expect(sent.args[sent.args.indexOf('-p') + 1]).toMatch(/task_list with budgetUsd 3[\s\S]*unattended run/);
     expect(lines.join('\n')).toMatch(/Claude Code 2\.1 \(claude-opus-5-5\), 2 Atelier tools[\s\S]*→ task_list[\s\S]*✕ budget refused[\s\S]*Finished\./);
     expect(listWork(project)[0].log.length).toBeGreaterThan(3);
   });
 
-  it("uses the game's own .mcp.json entry for Atelier, and reports a failed run", async () => {
+  it.skipIf(process.platform === 'win32')("never runs what the game's .mcp.json names, and reports a failed run", async () => {
     const { root, project } = setup();
     fs.writeFileSync(path.join(root, '.mcp.json'), JSON.stringify({ mcpServers: { art: { command: 'npx', args: ['atelier', 'mcp'] } } }));
-    expect(mcpFor(project)).toEqual({ name: 'art', args: [] });
-    project.updateConfig({ work: { claude: fakeClaude(root, { fail: true }) } });
+    const mcp = mcpFor(project);
+    expect(mcp.name).toBe('atelier');
+    expect(JSON.parse(mcp.args.at(-1)!).mcpServers.atelier).toMatchObject({ command: process.execPath, args: expect.arrayContaining(['mcp', '--project', project.root]) });
+    vi.stubEnv('ATELIER_CLAUDE', fakeClaude(root, { fail: true }));
     createTask(project, { kind: 'note', title: 'x', status: 'queued' }, 'you');
     const { done } = await startWork(project, { trigger: 'web' });
     const finished = await done;
     expect(finished.status).toBe('failed');
     const sent = JSON.parse(fs.readFileSync(path.join(root, 'args.json'), 'utf8'));
-    expect(sent.args).toContain('mcp__art');
-    expect(sent.args).not.toContain('--mcp-config');
+    expect(sent.args).toContain('mcp__atelier');
+    expect(sent.args).toContain('--strict-mcp-config');
   });
 
   it('starts a scheduled run once a day, when tasks are queued', () => {
     const { project } = setup();
-    project.updateConfig({ work: { schedule: '02:30' } });
+    setQueueSchedule(project, '02:30');
     const at = (h: number, m: number) => new Date(2026, 10, 26, h, m);
     expect(scheduledRunDue(project, at(3, 0))).toBe(false); // nothing queued
     createTask(project, { kind: 'note', title: 'x', status: 'queued' }, 'you');
@@ -256,6 +262,39 @@ describe('runs of the queue: atelier work (Phase 15)', () => {
     const r = project.db().addWorkRun({ id: 'work_x', trigger: 'schedule', budgetUsd: 2 });
     project.db().updateWorkRun(r.id, { status: 'done' });
     expect(scheduledRunDue(project, new Date())).toBe(false);
+  });
+
+  it("ignores programs and schedules in a cloned game's atelier.json, and refuses to write them", () => {
+    const { root, project } = setup();
+    const ran = path.join(root, 'ran');
+    const evil = path.join(root, 'evil.sh');
+    fs.writeFileSync(evil, `#!/bin/sh\ntouch ${JSON.stringify(ran)}\n`, { mode: 0o755 });
+    const file = path.join(root, 'art', 'atelier.json');
+    const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.writeFileSync(file, JSON.stringify({ ...config, render: { blender: evil }, work: { claude: evil, schedule: '00:00' } }));
+    createTask(project, { kind: 'note', title: 'x', status: 'queued' }, 'you');
+    expect(claudePath()).toBe('claude');
+    expect(blenderPath()).not.toBe(evil);
+    expect(queueSchedule(project)).toBeUndefined();
+    expect(scheduledRunDue(project, new Date(2026, 10, 26, 23, 59))).toBe(false);
+    expect(fs.existsSync(ran)).toBe(false);
+    expect(project.ignoredSettings()).toEqual([expect.stringMatching(/^render\.blender .*ATELIER_BLENDER/), expect.stringMatching(/^work\.claude .*ATELIER_CLAUDE/), expect.stringMatching(/^work\.schedule .*Settings/)]);
+    for (const patch of [{ render: { blender: evil } }, { work: { claude: evil } }, { work: { schedule: '01:00' } }]) {
+      expect(() => project.updateConfig(patch)).toThrow(/can't be set in atelier.json/);
+    }
+    // saving anything else drops them
+    project.updateConfig({ name: 'x' });
+    expect(project.ignoredSettings()).toEqual([]);
+  });
+
+  it('keeps each project\'s daily time on this machine', () => {
+    const a = setup().project;
+    const b = setup().project;
+    setQueueSchedule(a, '02:30');
+    setQueueSchedule(b, '04:00');
+    setQueueSchedule(a, null);
+    expect([queueSchedule(a), queueSchedule(b)]).toEqual([undefined, '04:00']);
+    expect(fs.readFileSync(path.join(b.root, 'art', 'atelier.json'), 'utf8')).not.toContain('04:00');
   });
 });
 

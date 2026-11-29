@@ -151,7 +151,7 @@ describe('MCP Apps', () => {
     const client = await connect(root);
     await walker(root, client);
     const review = await client.callTool({ name: 'human_review', arguments: { assetId: 'hero' } });
-    expect(textOf(review)).toMatch(/URL: http:\/\/127\.0\.0\.1:\d+\/#\/request\/hum_/);
+    expect(textOf(review)).toMatch(/URL: http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]+#\/request\/hum_/);
     expect(textOf(review)).toMatch(/job_wait/);
     await client.close();
   });

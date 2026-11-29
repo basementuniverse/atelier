@@ -1,6 +1,7 @@
 // The assistant's panel (SPEC §12 Phase 15): Claude beside every page, knowing the route, the asset,
 // the viewer's frame and any marks drawn on it. Replies stream in; a call that would spend money
 // stops and waits here for Approve or Decline.
+import { apiHeaders } from '../session.js';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { html, api } from './core.js';
 import { fmtUsd } from '../ui/common.js';
@@ -125,7 +126,7 @@ export function AssistantPanel({ onClose }) {
     setBusy(true);
     setError(undefined);
     try {
-      const res = await fetch(`/api/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const res = await fetch(`/api/${path}`, { method: 'POST', headers: apiHeaders(true), body: JSON.stringify(body) });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? `HTTP ${res.status}`);
       const reader = res.body.getReader();
       const dec = new TextDecoder();

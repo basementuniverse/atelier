@@ -113,7 +113,7 @@ describe('writing VRMA', () => {
     const m = run();
     saveMotion(p, m, 'project');
     const r = exportMotion(p, { id: 'run' });
-    expect(r.file).toMatch(/exports\/motions\/run\.vrma$/);
+    expect(r.file).toBe(path.join(p.exportDir(), 'motions', 'run.vrma'));
     const back = await importMotionFile(p, { file: r.file, id: 'run-back', into: 'project' });
     expect(back.rig).toBe('vrma');
     const b = getMotion(p, 'run-back').motion;

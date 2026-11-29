@@ -172,11 +172,11 @@ Every asset has a fixed canvas in final game pixels, and every frame is fitted t
 
 Painted styles are drawn at about 1024 px and shrunk, so small canvases lose their detail. Leave a few pixels of margin if you'll add an outline or shadow.
 
-## Set a budget before the first paid call
+## Check the budget before the first paid call
 
 > Set Atelier's budget to **$<3>** per session, **<100>** Ludo credits and **<30>** PixelLab generations.
 
-`project_config_update` writes `budgets` to `art/atelier.json`. A session is one run of the MCP server. Once a cap is reached, paid calls are refused until you raise it or restart. See [Jobs and costs](7-jobs-costs.md).
+A new project already has caps ([page 7](7-jobs-costs.md#budgets)); this changes them. `project_config_update` writes `budgets` to `art/atelier.json`. A session is one run of the MCP server. Once a cap is reached, paid calls are refused until you raise it or restart. See [Jobs and costs](7-jobs-costs.md).
 
 ## Checklist
 

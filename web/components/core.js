@@ -3,6 +3,7 @@ import { h } from 'preact';
 import htm from 'htm';
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import { fmtUsd } from '../ui/common.js';
+import { apiHeaders } from '../session.js';
 
 export const html = htm.bind(h);
 
@@ -11,11 +12,11 @@ export const html = htm.bind(h);
 export async function api(path, opts = {}) {
   const res = await fetch(`/api/${path}`, {
     method: opts.method ?? 'GET',
-    headers: opts.body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    headers: apiHeaders(opts.body !== undefined),
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data?.error ?? `HTTP ${res.status}`), { status: res.status });
   return data;
 }
 
@@ -26,7 +27,7 @@ export function useApi(path, { interval } = {}) {
     try {
       setState({ data: await api(path), error: undefined });
     } catch (e) {
-      setState(s => ({ data: s.data, error: e.message }));
+      setState(s => ({ data: s.data, error: e.message, code: e.status }));
     }
   }, [path]);
   useEffect(() => {

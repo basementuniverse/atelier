@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Body, Motion } from './schema.js';
+import { getSetting } from './env.js';
 import { yawOf } from './directions.js';
 import { motionSeconds, plantedAt, poseAtFrame } from './motions.js';
 import { passPng } from './render.js';
@@ -71,7 +72,7 @@ function scaleBody(body: Body, k: number): RenderBody {
 
 /** ffmpeg, if there is one: $ATELIER_FFMPEG or on the PATH */
 export function ffmpegPath(): string | undefined {
-  const candidate = process.env.ATELIER_FFMPEG || 'ffmpeg';
+  const candidate = getSetting('ATELIER_FFMPEG') ?? 'ffmpeg';
   try {
     const r = spawnSync(candidate, ['-version'], { stdio: 'ignore', timeout: 5000 });
     return r.status === 0 ? candidate : undefined;

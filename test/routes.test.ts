@@ -16,6 +16,7 @@ import { addDirectionNote, saveTemplate } from '../src/core/direction.js';
 import { importTileSheet } from '../src/core/tiles.js';
 import { ensureSceneAsset, extractObjects } from '../src/core/layers.js';
 import { startWebServer, type WebServer } from '../src/web/server.js';
+import { pageUrl } from '../src/web/access.js';
 import { deleteMotion, motionFrom2D, saveMotion } from '../src/core/motions.js';
 import { MOTION_TEMPLATES, humanoid } from '../src/core/skeleton.js';
 import { tempDir, walkFrames } from './helpers.js';
@@ -82,7 +83,7 @@ beforeAll(async () => {
   await createKit(project, { id: 'herokit', bodies: ['hero'], head: { asset: 'hero-head', neck: { x: 32, y: 20 }, scale: 2 } });
   web = await startWebServer(project, Providers.of({}), { port: 0 });
 
-  (window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM.setURL(`${web.url}/`);
+  (window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM.setURL(pageUrl(web.url, project.root));
   HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
     return fakeContext(this);
   } as unknown as HTMLCanvasElement['getContext'];

@@ -1,6 +1,6 @@
 # Setting up Atelier
 
-Follow these steps once per machine, then once per game. Commands assume Atelier lives in `~/Projects/atelier`. Once it's set up, **[the guide](guide/README.md)** teaches you how to use it, with recipes and example prompts.
+Follow these steps once per machine, then once per game. Once it's set up, **[the guide](guide/README.md)** teaches you how to use it, with recipes and example prompts.
 
 ## 1. Check prerequisites
 
@@ -12,51 +12,39 @@ git --version
 
 If Node is older, install a current LTS (e.g. `nvm install --lts`).
 
-## 2. Put the repo under git and push it to GitHub
-
-The Phase 0 files were copied in without a `.git` folder, so initialise it yourself:
+## 2. Install Atelier
 
 ```bash
-cd ~/Projects/atelier
-git init -b main
-git add -A
-git commit -m "Phase 0: Atelier MCP server scaffold"
-```
-
-Then create the private GitHub repo. Either:
-
-- **With the GitHub CLI:** `gh repo create atelier --private --source=. --push`
-- **On github.com:** New repository → name `atelier` → **Private** → don't add a README → create. Then:
-
-  ```bash
-  git remote add origin git@github.com:<your-user>/atelier.git
-  git push -u origin main
-  ```
-
-Check that `.env` is **not** in the commit (`git ls-files | grep env` should list only `.env.example`).
-
-## 3. Install, build and test
-
-```bash
-cd ~/Projects/atelier
-npm install      # installs dependencies and builds dist/ (the "prepare" script)
-npm run prepare  # only if ignore-scripts=true or for some other reason the "prepare" script wasn't run automatically
-npm test         # 468 tests, no network needed
-npm link         # puts the `atelier` command on your PATH
+npm install -g @basementuniverse/atelier
 atelier          # prints help
 ```
 
-If `npm link` needs root on your system, either fix npm's global prefix (`npm config set prefix ~/.local`, with `~/.local/bin` on your PATH) or skip linking and use the absolute-path form in step 6.
+If a global install needs root on your system, fix npm's global prefix (`npm config set prefix ~/.local`, with `~/.local/bin` on your PATH), or use `npx @basementuniverse/atelier` wherever these pages say `atelier`. Always include the scope: the unscoped `atelier` on npm is an unrelated package.
+
+## 3. Or run it from source
+
+```bash
+git clone https://github.com/basementuniverse/atelier.git
+cd atelier
+npm install
+npm run build    # npm install does this too, unless ignore-scripts is set
+npm test         # no network needed
+npm link         # puts the `atelier` command on your PATH
+```
 
 ## 4. Create the credentials file
 
-All keys go in **one file: `~/Projects/atelier/.env`**. It is gitignored.
+All keys go in **one file**, outside every game's repo. Create it with:
 
 ```bash
-cp .env.example .env
+atelier env      # creates ~/.config/atelier/.env, readable only by you, and prints where it is
 ```
 
-Open `.env` in an editor. Each provider has one line. Paste each key right after the `=`, with no quotes and no spaces. Real environment variables override the file, and `ATELIER_ENV_FILE=/path/to/file` moves it.
+Open it in an editor. Each provider has one line. Paste each key right after the `=`, with no quotes and no spaces. Real environment variables override the file. Atelier uses the first of these:
+
+1. the file `ATELIER_ENV_FILE` names;
+2. `.env` in the config folder: `ATELIER_CONFIG_DIR`, else `$XDG_CONFIG_HOME/atelier`, else `~/.config/atelier`;
+3. when that doesn't exist, the `.env` in a git checkout of Atelier (never inside an installed package, which an update replaces).
 
 After any change, `atelier status` shows which keys Atelier can see (`true`/`false`). It never prints the keys.
 
@@ -136,8 +124,8 @@ fal has no balance endpoint for keys, so `atelier balance` shows a note instead 
 
 - `ATELIER_LIBRARY_DIR=/path/to/library`: where the motion library shared by every game lives (Phase 8). Default `~/.local/share/atelier/library` (or `$XDG_DATA_HOME/atelier/library`). Motions are in its `motions/` folder, one JSON file each; back it up, or keep it in a private repo, since it's yours across games. Leave it unset to use the default. If you do set it, use an absolute path or one starting with `~/`; Atelier refuses a relative path, because it would land inside whichever game Atelier is running from. `ATELIER_STATE_DIR` (the list of running web apps, default `~/.local/state/atelier`) follows the same rule.
 - `ffmpeg` on the PATH (or `ATELIER_FFMPEG=/path/to/ffmpeg`): optional. With it, the mannequin videos `animate_transfer_motion { motion }` sends Ludo are MP4; without it they're animated GIFs. `sudo apt install ffmpeg` on Ubuntu.
-- **Blender** (optional, Phase 14): with it, models can be rendered into frames by Cycles, with soft light and the model's own soft shadow (the Recycling Centre's `render_glb.py` look), instead of the built-in renderer. Install it (`sudo snap install blender --classic` on Ubuntu, or from <https://www.blender.org/download/>); version 4 or later. Atelier finds it as `render.blender` in `atelier.json`, else `ATELIER_BLENDER=/path/to/blender`, else `blender` on the PATH. Then set `"render": { "engine": "blender" }` in `atelier.json` (or ask Claude to), or pick Blender per render on the Model page. Without it, everything works on the built-in renderer.
-- `ATELIER_GAME_COMPONENTS=/home/gordon/Projects/game-components`: preview pages fall back to these `build/` files when a game has no `node_modules` copy of the packages.
+- **Blender** (optional, Phase 14): with it, models can be rendered into frames by Cycles, with soft light and the model's own soft shadow (the Recycling Centre's `render_glb.py` look), instead of the built-in renderer. Install it (`sudo snap install blender --classic` on Ubuntu, or from <https://www.blender.org/download/>); version 4 or later. Atelier finds it as `ATELIER_BLENDER=/path/to/blender` in `.env`, else `blender` on the PATH. A game's `atelier.json` can't choose the program. Then set `"render": { "engine": "blender" }` in `atelier.json` (or ask Claude to), or pick Blender per render on the Model page. Without it, everything works on the built-in renderer.
+- `ATELIER_GAME_COMPONENTS=/path/to/game-components`: preview pages fall back to these `build/` files when a game has no `node_modules` copy of the packages.
 
 ### 4g. Checking balances
 
@@ -148,9 +136,9 @@ atelier balance --json     # the same, plus each provider's raw response
 
 The web app's dashboard shows the same bars. Balance checks are free at every provider.
 
-### 4h. Budgets (recommended before the first paid run)
+### 4h. Budgets (check before the first paid run)
 
-Budgets live in each game's `art/atelier.json` and apply per session (one MCP server process). Ask Claude to set them, e.g. "set Atelier's budget to $3 per session and 100 Ludo credits", or edit the file:
+Budgets live in each game's `art/atelier.json`. A new project starts with caps of $5, 100 Ludo credits and 100 PixelLab generations per session (one MCP server process), and twice that per day. Projects made before 29 Nov 2026 have none until you set them. Ask Claude to change them, e.g. "set Atelier's budget to $3 per session and 100 Ludo credits", or edit the file:
 
 ```json
 "budgets": {
@@ -162,7 +150,7 @@ Budgets live in each game's `art/atelier.json` and apply per session (one MCP se
 }
 ```
 
-`usdPerUnit` turns Ludo credits (and PixelLab subscription generations, if you like) into dollars for the USD cap and the dashboard. Work the value out from your plan's price ÷ credits. Once a cap is reached, paid calls are refused until you raise it or restart the server. `perDayUsd` and `perDayUnits` are optional caps per calendar day, added up from the ledger, so they hold across restarts: set them if you'll run the [task queue](guide/9-tasks.md) unattended.
+A unit with no `usdPerUnit` rate counts as $0 against the dollar caps, which is why units have caps of their own. `usdPerUnit` turns Ludo credits (and PixelLab subscription generations, if you like) into dollars for the USD cap and the dashboard. Work the value out from your plan's price ÷ credits. Once a cap is reached, paid calls are refused until you raise it or restart the server. `perDayUsd` and `perDayUnits` are caps per calendar day, added up from the ledger, so they hold across restarts: keep them if you'll run the [task queue](guide/9-tasks.md) unattended.
 
 ### 4i. Anthropic (the web app's assistant, optional)
 
@@ -174,7 +162,7 @@ The web app's **Ask Claude** panel (Phase 15) calls the Anthropic API directly. 
 
 The assistant uses Claude Opus 5.5 by default, at medium effort. Its spend goes in the ledger as `anthropic`, capped at $5 a day (`assistant.perDayUsd`) as well as by the budgets; change the model, effort and cap on the web app's Settings page. Provider calls it makes count against the budgets as usual, and each paid one waits for your Approve in the panel.
 
-**Unattended queue runs** (`atelier work`, and Run the queue now on Work → Queue) use Claude Code instead: install it (<https://docs.claude.com/claude-code>) and sign in once with `claude`. They're billed to your Claude account or API key the way Claude Code is; Atelier caps only the provider spend.
+**Unattended queue runs** (`atelier work`, and Run the queue now on Work → Queue) use Claude Code instead: install it (<https://docs.claude.com/claude-code>) and sign in once with `claude` (`ATELIER_CLAUDE=/path/to/claude` in `.env` if it isn't on the PATH; on Windows, give the path to `claude.exe`, as a `claude.cmd` can't be started). A run loads your own Claude Code settings but not the game's (`.mcp.json`, `.claude/settings.json`), and a daily run is turned on per machine, so a cloned game can't start programs or runs by itself. They're billed to your Claude account or API key the way Claude Code is; Atelier caps only the provider spend.
 
 ## 5. Prepare a game project
 
@@ -219,14 +207,14 @@ claude mcp add atelier -- atelier mcp
 }
 ```
 
-Desktop apps often don't inherit your shell's PATH (common with nvm). If the server fails to start, use absolute paths. Find them with `which node`:
+Desktop apps often don't inherit your shell's PATH (common with nvm). If the server fails to start, use absolute paths. Find them with `which node` and `npm root -g` (Atelier is in `@basementuniverse/atelier` there):
 
 ```json
 {
   "mcpServers": {
     "atelier": {
-      "command": "/home/gordon/.nvm/versions/node/v22.x.x/bin/node",
-      "args": ["/home/gordon/Projects/atelier/dist/cli.js", "mcp", "--project", "/home/gordon/Projects/my-game"]
+      "command": "/path/to/node",
+      "args": ["/path/to/atelier/dist/cli.js", "mcp", "--project", "/path/to/my-game"]
     }
   }
 }
@@ -238,8 +226,8 @@ Desktop apps often don't inherit your shell's PATH (common with nvm). If the ser
 {
   "mcpServers": {
     "atelier-my-game": {
-      "command": "/home/gordon/.nvm/versions/node/v22.x.x/bin/node",
-      "args": ["/home/gordon/Projects/atelier/dist/cli.js", "mcp", "--project", "/home/gordon/Projects/my-game"]
+      "command": "/path/to/node",
+      "args": ["/path/to/atelier/dist/cli.js", "mcp", "--project", "/path/to/my-game"]
     }
   }
 }
@@ -247,15 +235,16 @@ Desktop apps often don't inherit your shell's PATH (common with nvm). If the ser
 
 Then quit and reopen Claude Desktop (it reads the file on start, and keeps widgets cached until it restarts). Each game's server starts that game's web app on its own port, so two games can be open side by side. Everything works in clients without widgets too: they show the text results and the web app's links.
 
-**Check it:** ask Claude to "run Atelier's project_status". It should report `initialised: true`, your keys (`pixellab: true`, …) and a `webApp` URL such as `http://127.0.0.1:4903`. In Claude Desktop's chat, "show me Atelier's usage report" should also show the spend meters as a widget.
+**Check it:** ask Claude to "run Atelier's project_status". It should report `initialised: true`, your keys (`pixellab: true`, …) and a `webApp` link such as `http://127.0.0.1:4903/?token=…`. In Claude Desktop's chat, "show me Atelier's usage report" should also show the spend meters as a widget.
 
 ### The companion web app
 
 The MCP server also serves a small web app on `127.0.0.1`. Each game gets its own port, worked out from the project's path (somewhere in 4870–4969), so its URL stays the same between sessions. It has a dashboard (spend, caps, balance bars, jobs), an inbox of things waiting for you, a gallery for picking variations, an asset page with playback, onion skin, and click-to-place pivot, baseline and attachment points, a mask painter for marking the part of a frame an edit may change, a style guide page, and the history of every generation and operation.
 
+- **Open it from a link Atelier gives you** (from Claude, or printed by `atelier web`). The link carries a token that lets that browser in, so other users and programs on your machine, and other sites, can't use the app or spend with your keys. The browser remembers it for that game: bookmarks and open tabs keep working, across restarts too. Opened without it, the page says so. Tokens are in `~/.local/state/atelier/tokens/`, readable only by you; delete one to make every browser need a new link. Treat a link like a password.
 - Claude gives you the link and opens it in the desktop app's built-in browser when it needs you (`human_pick`, `human_review`, `human_mask`). You can also open it yourself in any browser.
 - With several games open, the project name at the top of the page is a switcher: it lists the other running games and how many requests are waiting in each. The Inbox also says when something is waiting in another game.
-- With no MCP server running, `atelier web` (in the game folder) serves it on its own. If the game's web app is already running, `atelier web` just prints its URL.
+- With no MCP server running, `atelier web` (in the game folder) serves it on its own. If the game's web app is already running, `atelier web` just prints its link.
 - **Export preview** on an exported asset's page plays the export through the real packages; `/widgets` shows any of Atelier's widgets as Claude Desktop would, for trying them without it (free tools only).
 - To pin the port or turn the web app off, set `web.port` / `web.enabled` in `art/atelier.json`. Games set up before 29 Oct 2026 have `"port": 4870` in that file; delete the line to get the per-game port.
 
@@ -413,10 +402,10 @@ hero.direction = 'se';
 ## 9. Updating Atelier
 
 ```bash
-cd ~/Projects/atelier
-git pull
-npm install        # rebuilds dist/
+npm install -g @basementuniverse/atelier@latest
 ```
+
+From source: `git pull`, then `npm install && npm run build`.
 
 Then restart the MCP server: restart Claude Code, or toggle the server in Desktop.
 
@@ -427,12 +416,13 @@ Then restart the MCP server: restart Claude Code, or toggle the server in Deskto
 | Symptom | Fix |
 | --- | --- |
 | A folder named `~` appears in a game | Older Atelier versions didn't expand `~` in `.env` folder settings such as `ATELIER_LIBRARY_DIR`. Update Atelier, move the folder's `.local/share/atelier/library` to `~/.local/share/atelier/`, then delete the `~` folder from inside the game (`rm -r ./~`, never `rm -r ~`). |
-| `…_API_KEY is not set` | The key is missing from `~/Projects/atelier/.env`, or the server was started before you added it. Restart it. |
+| `…_API_KEY is not set` | The key is missing from the credentials file (`atelier env` says where it is), or the server was started before you added it. Restart it. |
 | `HTTP 401` | Wrong or expired key. |
 | `HTTP 402` | Out of credits or generations. |
 | `HTTP 429` / `529` | Too many concurrent jobs or requests. Atelier waits and retries until the timeout; anything still running stays pending for `job_wait`. |
 | "couldn't be polled … still pending" | The provider was unreachable or rate-limited when the tool's timeout came. The job is safe; ask Claude to `job_wait` for it later. |
 | "may or may not have reached …" | The connection dropped while a paid request was being sent, so Atelier didn't resend it. Check the provider's site (or `usage_balance`) before asking for it again. |
+| "Open this page from a link" | This browser has no token for this game. Ask Claude for "Atelier's web app", or run `atelier web` in the game's folder, and open the link once. |
 | Review/pick page shows nothing waiting | You're probably looking at another game's web app. Use the project switcher at the top, or open the URL Claude gave you. |
 | "Still running" | Normal for slow jobs. Ask Claude to run `job_wait` for the job (or the asset). |
 | "Budget reached" | Raise `budgets` in `art/atelier.json` (Claude: `project_config_update`) or restart the MCP server. The dashboard shows what was spent. |

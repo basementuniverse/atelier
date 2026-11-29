@@ -3,7 +3,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import type { Project } from './project.js';
 import type { AssetRecord, ModelRecord } from './schema.js';
-import { ATELIER_ROOT, log } from './env.js';
+import { ATELIER_ROOT, getSetting, log } from './env.js';
 import { newId } from './project.js';
 import { lightVector, loadModel, modelPath, type Frame } from './render.js';
 import { decode } from '../image/raw.js';
@@ -19,9 +19,9 @@ import type { PassImage } from '../../web/render/raster.js';
 
 export const BLENDER_SCRIPT = path.join(ATELIER_ROOT, 'scripts', 'blender-render.py');
 
-/** The blender executable: atelier.json render.blender, $ATELIER_BLENDER, or blender on the PATH, if it runs */
-export function blenderPath(project?: Project): string | undefined {
-  const candidates = [project?.config().render.blender, process.env.ATELIER_BLENDER, 'blender'].filter((c): c is string => !!c);
+/** The blender executable: $ATELIER_BLENDER, or blender on the PATH, if it runs. Never from the game's files. */
+export function blenderPath(): string | undefined {
+  const candidates = [getSetting('ATELIER_BLENDER'), 'blender'].filter((c): c is string => !!c);
   for (const c of candidates) {
     try {
       const r = spawnSync(c, ['--version'], { stdio: 'ignore', timeout: 20000 });
@@ -57,8 +57,8 @@ export async function renderBlender(
   opts: { shadow?: boolean; samples?: number; blender?: string; timeoutMs?: number; /** shadows in these views as well (flipped directions) */ shadowViews?: BlenderView[] } = {}
 ): Promise<BlenderRender> {
   const shadowViews = opts.shadow ? [...views, ...(opts.shadowViews ?? []).filter(v => !views.some(w => w.name === v.name))] : [];
-  const blender = opts.blender ?? blenderPath(project);
-  if (!blender) throw new Error('render.engine is "blender" but Blender isn\'t installed or won\'t run. Install it (docs/SETUP.md), set render.blender in atelier.json to its path, or set render.engine back to "builtin".');
+  const blender = opts.blender ?? blenderPath();
+  if (!blender) throw new Error('render.engine is "blender" but Blender isn\'t installed or won\'t run. Install it (docs/SETUP.md), set ATELIER_BLENDER in the .env file to its path, or set render.engine back to "builtin".');
   const glb = modelPath(project, asset, record);
   const model = await loadModel(glb);
   const dir = path.join(project.internalDir, 'blender', newId('br'));

@@ -61,7 +61,7 @@ export function modelOf(project: Project, asset: AssetRecord): ModelRecord | und
   if (asset.model) return asset.model;
   const glb = asset.proxy?.model;
   if (!glb) return undefined;
-  const file = path.relative(project.assetDir(asset.id), path.resolve(project.root, glb.file));
+  const file = path.relative(project.assetDir(asset.id), path.resolve(project.root, glb.file)).split(path.sep).join('/');
   // the proxy's yaw is how far round the model came back; turning it back by that much faces it s
   return { file, source: `ludo:${glb.generator}`, front: { yaw: glb.yaw ? -glb.yaw : 0, source: glb.yaw !== undefined ? 'fit' : 'default' } };
 }

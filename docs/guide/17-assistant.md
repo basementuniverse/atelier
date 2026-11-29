@@ -63,9 +63,10 @@ From a terminal:
 atelier work --budget 3
 ```
 
-To run it every night, set **Run the queue daily at** on the Settings page (`work.schedule`, e.g. `02:30`). While the web app is running, a run starts at that time each day if anything is queued. Results wait on Work for your review in the morning.
+To run it every night, set **Run the queue daily at** on the Settings page (e.g. `02:30`). It applies to this machine only (kept in `~/.config/atelier/schedules.json`, never in the game's repo). While the web app is running, a run starts at that time each day if anything is queued. Results wait on Work for your review in the morning.
 
 - The budget caps provider spend (the run's `task_list { budgetUsd }`); Claude Code's own use is billed to your Claude account.
+- A run uses this install of Atelier and your own Claude Code settings. The game's `.mcp.json` and `.claude/` settings aren't loaded, so a game's repo can't choose what runs.
 - A run never waits on a human step: a task that needs you is blocked with its question.
 - Only one run at a time. One whose process stopped without finishing is marked failed.
 
@@ -78,5 +79,5 @@ To run it every night, set **Run the queue daily at** on the Settings page (`wor
 | "A paid call is waiting for your answer" | Approve or Decline the call in the panel before sending another message |
 | "Stopped after 30 steps" | Say "carry on"; or ask for something narrower |
 | "Nothing is queued" | Queue tasks first (Work → Queue) |
-| A run failed with "couldn't start claude" | Install Claude Code and sign in, or set `work.claude` in `atelier.json` to its path |
-| A run failed at once | Open its log on the card: often Claude Code isn't signed in, or the game's `.mcp.json` entry for Atelier doesn't start |
+| A run failed with "couldn't start claude" | Install Claude Code and sign in, or set `ATELIER_CLAUDE` in `.env` to its path |
+| A run failed at once | Open its log on the card: often Claude Code isn't signed in |

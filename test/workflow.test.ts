@@ -197,6 +197,7 @@ describe('recipes', () => {
     const { client: ludo } = fakeLudo({ imageSize: 32 });
     const providers = Providers.of({ ludo });
     // paid: refused without a daily cap
+    project.updateConfig({ budgets: { perDayUsd: null } });
     await expect(startRecipe(project, providers, 'new-prop', { assetId: 'lamp', count: 3 })).rejects.toThrow(/daily cap/);
     project.updateConfig({ budgets: { perDayUsd: 5, usdPerUnit: { 'ludo:credits': 0.01 } } });
     const r = await startRecipe(project, providers, 'new-prop', { assetId: 'lamp', count: 3 });
@@ -320,6 +321,8 @@ describe('web API', () => {
     expect((await call('/api/runs')).body[0].id).toBe(run.run.id);
     expect((await call('/api/status')).body.runs.last).toMatchObject({ recipe: 'audit-asset', status: 'done' });
 
+    // a new project has a daily cap; emptying it on the Settings page stops paid recipes
+    await call('/api/config', { method: 'PATCH', body: JSON.stringify({ budgets: { perDayUsd: null } }) });
     expect((await call('/api/recipes/new-prop', { method: 'POST', body: JSON.stringify({ args: { assetId: 'crate' } }) })).status).toBe(400);
     const cfg = await call('/api/config', { method: 'PATCH', body: JSON.stringify({ budgets: { perDayUsd: 3 } }) });
     expect(cfg.body.budgets.perDayUsd).toBe(3);

@@ -29,7 +29,7 @@ Prices change, so check each provider's site. As a rough guide:
 
 > Set Atelier's budget to **$<3>** per session and **<100>** Ludo credits.
 
-Budgets are in `art/atelier.json` and apply **per session**, which is one run of the MCP server, usually one Claude Code session:
+A new project starts with caps: $5, 100 Ludo credits and 100 PixelLab generations a session, and twice that a day. Budgets are in `art/atelier.json` and apply **per session**, which is one run of the MCP server, usually one Claude Code session:
 
 - `perSessionUsd` caps the estimated dollar spend.
 - `perSessionUnits` caps raw units: `ludo:credits`, `pixellab:generations`.

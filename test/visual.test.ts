@@ -117,7 +117,7 @@ describe('markup on tasks', () => {
     const paint = blank(raw.width, raw.height);
     fillRect(paint, 2, 2, 4, 4, [10, 200, 10]);
     const marked = await call(`tasks/${created.body.id}/markup`, 'POST', { rev: created.body.rev, paintover: dataUrl(await encode(paint)), paintoverAt: 'walk/s/1' });
-    expect(marked.body.files.paintover).toMatch(/^\/files\/tasks\/.+\/paintover\.png\?v=\w+$/);
+    expect(marked.body.files.paintover).toMatch(/^\/files\/tasks\/.+\/paintover\.png\?k=[\w-]+&v=\w+$/);
     expect((await call(`tasks/${created.body.id}/markup`, 'POST', { rev: created.body.rev, annotations: [] })).status).toBe(409);
     expect((await call(`tasks/${created.body.id}/markup`, 'POST', { mask: 'not a png' })).status).toBe(400);
     const seen = (await call(`tasks/${created.body.id}/preview`)).body;
