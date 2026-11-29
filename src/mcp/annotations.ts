@@ -9,7 +9,8 @@ import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
  * - reads: changes nothing.
  * - adds: makes new things, or rebuilds derived ones (normalised frames,
  *   exports, QA) that can be made again for free.
- * - replaces: may overwrite or remove raw frames, records or settings. A
+ * - replaces: may overwrite or remove raw frames, records (an effect, a shape
+ *   or a fit the user may have set by hand), settings or a named file. A
  *   generation's images come back with asset_revert; imported and locally
  *   edited frames may not, so these count as destructive.
  *
@@ -43,9 +44,7 @@ list({ effect: 'reads', cost: 'free', network: true }, 'usage_balance motion_pre
 
 // local: new things, or derived ones made again
 list({ effect: 'adds', cost: 'free', again: true }, `
-  project_init normalise_frames outline drop_shadow hit_flash silhouette collision_shape attachment_keyframes
-  preview_gif qa_walk_cycle qa_report export_asset export_project export_cutout scene_layout
-  model_score model_fit_view model_hold skeleton_render_guides skeleton_create kit_sweep web_app motion_export`);
+  project_init normalise_frames preview_gif qa_walk_cycle qa_report export_asset export_project scene_layout skeleton_render_guides skeleton_create kit_sweep web_app`);
 list({ effect: 'adds', cost: 'free' }, `
   asset_create reference_create task_create task_claim task_update task_complete
   task_list human_pick human_review human_mask human_pose human_annotate human_model annotate_frames`);
@@ -55,7 +54,9 @@ list({ effect: 'replaces', cost: 'free', again: true }, `
   project_config_update style_guide_update style_guide_derive asset_update asset_set_mirror asset_revert candidate_select
   import_frames import_tileset clean_strays quantise_palette palette_extract palette_swap pixelate animate_retime
   template_save skeleton_animate motion_delete model_texture_edit model_share model_clip_pick tile_from_model
-  kit_create kit_update pose_still motion_blend qa_review direction_audit`);
+  kit_create kit_update pose_still motion_blend qa_review direction_audit
+  outline drop_shadow hit_flash silhouette collision_shape attachment_keyframes export_cutout model_hold model_fit_view
+  model_score motion_export`);
 list({ effect: 'replaces', cost: 'free' }, 'direction_note motion_edit ui_request_submit ui_tasks_select');
 
 // waiting for, collecting and cancelling provider jobs (already paid for)

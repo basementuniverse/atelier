@@ -99,6 +99,16 @@ describe('tool annotations', () => {
     expect(() => annotated('no_such_tool', {})).toThrow(/annotations\.ts/);
   });
 
+  it('call destructive any tool that takes something away or writes to a named file', async () => {
+    const client = await connect(tempDir());
+    const { tools } = await client.listTools();
+    for (const t of tools) {
+      if (t.annotations!.readOnlyHint || t.annotations!.destructiveHint) continue;
+      const taken = Object.keys(t.inputSchema.properties ?? {}).filter(p => ['remove', 'removeTags', 'overwrite', 'replace', 'rename', 'pick', 'file', 'patch', 'delete'].includes(p));
+      expect(taken, t.name).toEqual([]);
+    }
+  });
+
   it('keep the widget on the tools that have one', async () => {
     const client = await connect(tempDir());
     const { tools } = await client.listTools();
