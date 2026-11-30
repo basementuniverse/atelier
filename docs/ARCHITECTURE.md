@@ -2,7 +2,7 @@
 
 How Atelier is built, for people working on it. To use it, see the [guide](guide/README.md).
 
-Comments in the code cite a SPEC by section and phase. That's the design record Atelier was built from. It's no longer kept in the repo, but its last version is in the git history (`docs/SPEC.md`).
+Comments in the code cite the spec (`docs/SPEC.md`) by section and phase.
 
 ## The shape of it
 
